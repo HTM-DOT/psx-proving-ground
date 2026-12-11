@@ -1,0 +1,469 @@
+import * as THREE from 'three';
+import { registry } from '../registry.js';
+
+(function () {
+  'use strict';
+
+  const WEATHER_PRESETS = {
+    day: {
+      id: 'day',
+      label: 'DIA',
+      sky: 0x8ea6be,
+      fogColor: 0x8ea6be,
+      fogNear: 52,
+      fogFar: 225,
+      sunColor: 0xfff0d4,
+      sunIntensity: 1.25,
+      sunPos: [65, 95, 45],
+      hemiSky: 0x9ab4cc,
+      hemiGround: 0x4b443a,
+      hemiIntensity: 0.72,
+      headlights: false,
+      rain: false,
+      gripScale: 1.0,
+      nightMode: false
+    },
+    sunset: {
+      id: 'sunset',
+      label: 'POR DO SOL',
+      sky: 0xc26e4b,
+      fogColor: 0xb8664a,
+      fogNear: 44,
+      fogFar: 205,
+      sunColor: 0xff9a52,
+      sunIntensity: 1.38,
+      sunPos: [-110, 28, -55],
+      hemiSky: 0xd98a64,
+      hemiGround: 0x35252e,
+      hemiIntensity: 0.65,
+      headlights: true,
+      rain: false,
+      gripScale: 1.0,
+      nightMode: false
+    },
+    night: {
+      id: 'night',
+      label: 'NOITE',
+      sky: 0x111827,
+      fogColor: 0x131b2b,
+      fogNear: 24,
+      fogFar: 138,
+      sunColor: 0x7a96c8,
+      sunIntensity: 0.55,
+      sunPos: [-45, 75, 60],
+      hemiSky: 0x263552,
+      hemiGround: 0x101318,
+      hemiIntensity: 0.42,
+      headlights: true,
+      rain: false,
+      gripScale: 0.98,
+      nightMode: true
+    },
+    rain: {
+      id: 'rain',
+      label: 'CHUVA',
+      sky: 0x46525e,
+      fogColor: 0x495561,
+      fogNear: 30,
+      fogFar: 155,
+      sunColor: 0xaab8c8,
+      sunIntensity: 0.78,
+      sunPos: [30, 80, 20],
+      hemiSky: 0x5c6b7a,
+      hemiGround: 0x282d33,
+      hemiIntensity: 0.68,
+      headlights: true,
+      rain: true,
+      gripScale: 0.72,
+      nightMode: false
+    },
+    fog: {
+      id: 'fog',
+      label: 'NEBLINA',
+      sky: 0x9aa4ab,
+      fogColor: 0x9aa4ab,
+      fogNear: 14,
+      fogFar: 82,
+      sunColor: 0xd8dfe6,
+      sunIntensity: 0.85,
+      sunPos: [40, 85, 30],
+      hemiSky: 0xaab4bc,
+      hemiGround: 0x52575c,
+      hemiIntensity: 0.76,
+      headlights: true,
+      rain: false,
+      gripScale: 0.92,
+      nightMode: false
+    }
+  };
+
+  function createWeatherSystem(scene, lights, hudRoot) {
+    // Low-res pixelated rain streak overlay canvas
+    const RW = 320;
+    const RH = 240;
+    const rainCanvas = document.createElement('canvas');
+    rainCanvas.id = 'psx-rain-canvas';
+    rainCanvas.width = RW;
+    rainCanvas.height = RH;
+    rainCanvas.style.position = 'fixed';
+    rainCanvas.style.inset = '0';
+    rainCanvas.style.width = '100%';
+    rainCanvas.style.height = '100%';
+    rainCanvas.style.pointerEvents = 'none';
+    rainCanvas.style.zIndex = '5';
+    rainCanvas.style.imageRendering = 'pixelated';
+    rainCanvas.style.display = 'none';
+    hudRoot.parentNode.insertBefore(rainCanvas, hudRoot);
+
+    const rctx = rainCanvas.getContext('2d');
+    rctx.imageSmoothingEnabled = false;
+
+    const drops = [];
+    for (let i = 0; i < 110; i++) {
+      drops.push({
+        x: Math.random() * RW,
+        y: Math.random() * RH,
+        len: 7 + Math.random() * 9,
+        spd: 170 + Math.random() * 110
+      });
+    }
+
+    let current = WEATHER_PRESETS.day;
+
+    function apply(weatherId) {
+      const p = WEATHER_PRESETS[weatherId] || WEATHER_PRESETS.day;
+      current = p;
+      if (scene) {
+        scene.background = new THREE.Color(p.sky);
+        if (scene.fog) {
+          scene.fog.color.setHex(p.fogColor);
+          scene.fog.near = p.fogNear;
+          scene.fog.far = p.fogFar;
+        }
+      }
+      if (lights && lights.sun) {
+        lights.sun.color.setHex(p.sunColor);
+        lights.sun.intensity = p.sunIntensity;
+        lights.sun.position.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]);
+      }
+      if (lights && lights.hemi) {
+        lights.hemi.color.setHex(p.hemiSky);
+        lights.hemi.groundColor.setHex(p.hemiGround);
+        lights.hemi.intensity = p.hemiIntensity;
+      }
+      rainCanvas.style.display = p.rain ? 'block' : 'none';
+      return p;
+    }
+
+    function update(dt, speedKmh) {
+      if (!current.rain) return;
+      rctx.clearRect(0, 0, RW, RH);
+      rctx.strokeStyle = 'rgba(195, 218, 238, 0.52)';
+      rctx.lineWidth = 1;
+      const windX = -32 - Math.min(80, (speedKmh || 0) * 0.4);
+      rctx.beginPath();
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        d.x += windX * dt;
+        d.y += d.spd * dt;
+        if (d.y > RH + 10) {
+          d.y = -10;
+          d.x = Math.random() * (RW + 60);
+        }
+        if (d.x < -10) d.x += RW + 20;
+        const x0 = Math.round(d.x);
+        const y0 = Math.round(d.y);
+        rctx.moveTo(x0, y0);
+        rctx.lineTo(x0 - 2, y0 + Math.round(d.len));
+      }
+      rctx.stroke();
+    }
+
+    return {
+      PRESETS: WEATHER_PRESETS,
+      apply: apply,
+      update: update,
+      getCurrent: function () { return current; }
+    };
+  }
+
+  function createSandboxDrawer(hudRoot, callbacks) {
+    const drawer = document.createElement('div');
+    drawer.id = 'psx-sandbox-drawer';
+    drawer.className = 'sb-drawer sb-hidden';
+
+    const header = document.createElement('div');
+    header.className = 'sb-header';
+    const title = document.createElement('span');
+    title.className = 'sb-title';
+    title.textContent = 'MENU SANDBOX [TAB]';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'sb-close';
+    closeBtn.textContent = 'X';
+    closeBtn.addEventListener('click', function () { setOpen(false); });
+    header.appendChild(title);
+    header.appendChild(closeBtn);
+    drawer.appendChild(header);
+
+    const body = document.createElement('div');
+    body.className = 'sb-body';
+    drawer.appendChild(body);
+
+    const btnGroups = {};
+
+    function addSection(secTitle, groupKey, items, onPick) {
+      const sec = document.createElement('div');
+      sec.className = 'sb-sec';
+      const lbl = document.createElement('div');
+      lbl.className = 'sb-sec-title';
+      lbl.textContent = secTitle;
+      sec.appendChild(lbl);
+
+      const grid = document.createElement('div');
+      grid.className = 'sb-grid';
+      const list = [];
+
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sb-btn';
+        b.textContent = it.label;
+        b.dataset.val = String(it.value);
+        b.addEventListener('click', function () {
+          onPick(it.value);
+        });
+        grid.appendChild(b);
+        list.push(b);
+      }
+
+      if (groupKey) btnGroups[groupKey] = list;
+      sec.appendChild(grid);
+      body.appendChild(sec);
+    }
+
+    addSection('MAPA / BIOMA', 'map', [
+      { label: 'PROVAS', value: 'proving' },
+      { label: 'SERRA TOUGE', value: 'touge' },
+      { label: 'ARENA DERBY', value: 'derby' },
+      { label: 'MEGA RAMPA', value: 'megaRamp' },
+      { label: 'CIDADE', value: 'cityCross' }
+    ], function (v) { if (callbacks.onSelectMap) callbacks.onSelectMap(v); });
+
+    addSection('VEICULO', 'car', [
+      { label: 'SEDAN 92', value: 'sedan90' },
+      { label: 'GT-T 94', value: 'coupeGT' },
+      { label: 'RALLY 96', value: 'rally96' },
+      { label: '4X4 88', value: 'pickup4x4' },
+      { label: 'T65 CARGA', value: 'truckT65' },
+      { label: 'ONIBUS 88', value: 'bus88' },
+      { label: 'MONSTER', value: 'monster99' },
+      { label: 'BUGGY 04', value: 'buggy04' }
+    ], function (v) { if (callbacks.onSelectCar) callbacks.onSelectCar(v); });
+
+    addSection('CLIMA / HORA VOLUMETRICA', 'weather', [
+      { label: 'DIA', value: 'day' },
+      { label: 'POR DO SOL', value: 'sunset' },
+      { label: 'NOITE', value: 'night' },
+      { label: 'CICLO AUTO', value: 'auto' },
+      { label: 'CHUVA VOL', value: 'rain' }
+    ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); });
+
+    addSection('FROTA IA (CARROS)', 'aiCount', [
+      { label: '0 IA', value: 0 },
+      { label: '1 IA', value: 1 },
+      { label: '2 IA', value: 2 },
+      { label: '3 IA', value: 3 },
+      { label: '4 IA', value: 4 }
+    ], function (v) { if (callbacks.onSelectAICount) callbacks.onSelectAICount(v); });
+
+    addSection('MODO DA IA', 'aiMode', [
+      { label: 'PARADO', value: 'PARADO' },
+      { label: 'TRAFEGO', value: 'TRAFEGO' },
+      { label: 'PERSEGUICAO', value: 'PERSEGUICAO' },
+      { label: 'POLICIA', value: 'POLICIA' },
+      { label: 'DERBY', value: 'DERBY' }
+    ], function (v) { if (callbacks.onSelectAIMode) callbacks.onSelectAIMode(v); });
+
+    addSection('SPAWNAR OBJETOS A FRENTE', null, [
+      { label: '+ BARRIS TNT', value: 'barrel_explosive' },
+      { label: '+ MURO TIJOLOS', value: 'brick_wall' },
+      { label: '+ CAIXAS', value: 'crate' },
+      { label: '+ BARREIRAS', value: 'barrier' },
+      { label: 'RESET OBJETOS', value: 'reset_props' }
+    ], function (v) {
+      if (v === 'reset_props') {
+        if (callbacks.onResetProps) callbacks.onResetProps();
+      } else if (v === 'brick_wall') {
+        if (callbacks.onSpawnBrickWall) callbacks.onSpawnBrickWall();
+      } else if (callbacks.onSpawnProp) {
+        callbacks.onSpawnProp(v);
+      }
+    });
+
+    addSection('OFICINA: PINTURA', 'paintColor', [
+      { label: 'VERMELHO', value: 0xc83228 },
+      { label: 'AZUL', value: 0x2658b8 },
+      { label: 'AMARELO', value: 0xd8a820 },
+      { label: 'VERDE', value: 0x2a7a3e },
+      { label: 'PRETO', value: 0x1e222a },
+      { label: 'PRATA', value: 0xc4ccd4 }
+    ], function (v) { if (callbacks.onSetPaint) callbacks.onSetPaint(v); });
+
+    addSection('OFICINA: SUSPENSAO', 'rideHeightScale', [
+      { label: 'REBAIXADO', value: 0.68 },
+      { label: 'ORIGINAL', value: 1.0 },
+      { label: 'LIFTED 4X4', value: 1.42 }
+    ], function (v) { if (callbacks.onSetRideHeight) callbacks.onSetRideHeight(v); });
+
+    addSection('OFICINA: PNEUS', 'tireCompound', [
+      { label: 'RUA', value: 'street' },
+      { label: 'SLICK', value: 'slick' },
+      { label: 'RALLY', value: 'rally' }
+    ], function (v) { if (callbacks.onSetTireCompound) callbacks.onSetTireCompound(v); });
+
+    addSection('OFICINA: MOTOR / SWAP', 'engineSwap', [
+      { label: 'ASPIRADO', value: 'stock' },
+      { label: 'TURBO BOV', value: 'turbo' },
+      { label: 'V8 SWAP', value: 'v8swap' }
+    ], function (v) { if (callbacks.onSetEngineSwap) callbacks.onSetEngineSwap(v); });
+
+    addSection('OFICINA: PECAS 3D', null, [
+      { label: 'MATA-CACHORRO', value: 'bullbar' },
+      { label: 'GAIOLA', value: 'rollcage' },
+      { label: 'AEROFOLIO', value: 'spoiler' }
+    ], function (v) { if (callbacks.onToggleGaragePart) callbacks.onToggleGaragePart(v); });
+
+    addSection('SANDBOX: TORNADO / GUINCHO / MODOS', null, [
+      { label: 'TORNADO [Z]', value: 'tornado' },
+      { label: 'GUINCHO [U]', value: 'winch' },
+      { label: 'ESPINHOS [J]', value: 'spikes' },
+      { label: 'ONDAS SOBREV.', value: 'survival' },
+      { label: 'MODO FOTO [O]', value: 'photo' }
+    ], function (v) {
+      if (v === 'tornado' && callbacks.onToggleTornado) callbacks.onToggleTornado();
+      else if (v === 'winch' && callbacks.onToggleWinch) callbacks.onToggleWinch();
+      else if (v === 'spikes' && callbacks.onDeploySpikes) callbacks.onDeploySpikes();
+      else if (v === 'survival' && callbacks.onToggleSurvival) callbacks.onToggleSurvival();
+      else if (v === 'photo' && callbacks.onTogglePhoto) callbacks.onTogglePhoto();
+    });
+
+    addSection('TUNING: GRAVIDADE', 'gravity', [
+      { label: 'TERRA 1X', value: 1.0 },
+      { label: 'LUA 0.25X', value: 0.25 },
+      { label: 'MARTE 0.45X', value: 0.45 },
+      { label: 'PESADA 1.8X', value: 1.8 }
+    ], function (v) { if (callbacks.onSetGravity) callbacks.onSetGravity(v); });
+
+    addSection('TUNING: POTENCIA / TURBO', 'power', [
+      { label: 'STOCK 1X', value: 1.0 },
+      { label: 'TURBO 1.5X', value: 1.5 },
+      { label: 'INSANO 2.5X', value: 2.5 }
+    ], function (v) { if (callbacks.onSetPower) callbacks.onSetPower(v); });
+
+    addSection('TUNING: ESCALA DE DANO', 'damage', [
+      { label: 'REAL 1X', value: 1.0 },
+      { label: 'FRAGIL 2.2X', value: 2.2 },
+      { label: 'ZERO 0X', value: 0.0 }
+    ], function (v) { if (callbacks.onSetDamage) callbacks.onSetDamage(v); });
+
+    addSection('PILOTAGEM / RESGATE', 'steerAssist', [
+      { label: 'ASSIST ON', value: true },
+      { label: 'ASSIST OFF', value: false }
+    ], function (v) { if (callbacks.onSetSteerAssist) callbacks.onSetSteerAssist(v); });
+
+    addSection('FREIO ABS / DESVIRAR', 'absEnabled', [
+      { label: 'ABS ON', value: true },
+      { label: 'ABS OFF', value: false },
+      { label: 'DESVIRAR [F]', value: 'flip_now' }
+    ], function (v) {
+      if (v === 'flip_now') {
+        if (callbacks.onFlipUpright) callbacks.onFlipUpright();
+      } else if (callbacks.onSetABS) {
+        callbacks.onSetABS(v);
+      }
+    });
+
+    addSection('CAMBIO / REPLAY [P]', 'transmissionMode', [
+      { label: 'AUTO [G]', value: 'auto' },
+      { label: 'MANUAL [G]', value: 'manual' },
+      { label: 'REPLAY [P]', value: 'replay_now' }
+    ], function (v) {
+      if (v === 'replay_now') {
+        if (callbacks.onToggleReplay) callbacks.onToggleReplay();
+      } else if (callbacks.onSetTransmission) {
+        callbacks.onSetTransmission(v);
+      }
+    });
+
+    addSection('CRASH CAM [K] / TERMICO [I]', 'visionModes', [
+      { label: 'CRASH CAM [K]', value: 'crash_cam' },
+      { label: 'TERMICO [I]', value: 'thermal' }
+    ], function (v) {
+      if (v === 'crash_cam' && callbacks.onToggleCrashCam) callbacks.onToggleCrashCam();
+      else if (v === 'thermal' && callbacks.onToggleThermal) callbacks.onToggleThermal();
+    });
+
+    hudRoot.appendChild(drawer);
+
+    let open = false;
+    function setOpen(v) {
+      open = !!v;
+      drawer.classList.toggle('sb-hidden', !open);
+      if (callbacks.onToggle) callbacks.onToggle(open);
+    }
+
+    function syncState(state) {
+      const mapKeys = {
+        map: state.mapId,
+        car: state.specKey,
+        weather: state.weatherId,
+        aiCount: state.aiCount,
+        aiMode: state.aiMode,
+        gravity: state.gravityScale,
+        power: state.powerScale,
+        damage: state.damageScale,
+        steerAssist: state.steerAssist,
+        absEnabled: state.absEnabled,
+        transmissionMode: state.transmissionMode || 'auto',
+        paintColor: state.paintColor,
+        rideHeightScale: state.rideHeightScale || 1.0,
+        tireCompound: state.tireCompound || 'street'
+      };
+      const keys = Object.keys(mapKeys);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const list = btnGroups[k];
+        if (!list) continue;
+        const valStr = String(mapKeys[k]);
+        for (let j = 0; j < list.length; j++) {
+          list[j].classList.toggle('sb-active', list[j].dataset.val === valStr);
+        }
+      }
+      const vList = btnGroups.visionModes;
+      if (vList) {
+        for (let j = 0; j < vList.length; j++) {
+          const v = vList[j].dataset.val;
+          if (v === 'crash_cam') vList[j].classList.toggle('sb-active', !!state.crashCamEnabled);
+          else if (v === 'thermal') vList[j].classList.toggle('sb-active', !!state.thermalVisionEnabled);
+        }
+      }
+    }
+
+    return {
+      setOpen: setOpen,
+      toggle: function () { setOpen(!open); return open; },
+      isOpen: function () { return open; },
+      syncState: syncState
+    };
+  }
+
+  registry.PSXSandboxWeather = {
+    WEATHER_PRESETS: WEATHER_PRESETS,
+    createWeatherSystem: createWeatherSystem,
+    createSandboxDrawer: createSandboxDrawer
+  };
+})();
+
+export default registry.PSXSandboxWeather;
