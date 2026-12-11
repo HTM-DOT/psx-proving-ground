@@ -3,6 +3,7 @@ import { registry } from '../../registry.js';
 import { makeRng } from './rng.js';
 import { createOpenMaterials } from './materials.js';
 import { createStreamer } from './streamer.js';
+import { createRouter } from './route.js';
 
 // The procedural open world as a map for the engine (replaces the old City Crossing map id).
 // Same interface as the other maps, plus update / respawnPoint / isOutOfBounds.
@@ -25,6 +26,7 @@ function seaMaterial() {
 export function buildOpenWorldMap(scene, texFactory, opts) {
   const { region, detail } = opts;
   const ground = region.ground;
+  const router = createRouter(region.roads);
   const group = new THREE.Group();
   group.name = 'Map_OpenWorld';
   const mats = createOpenMaterials(texFactory);
@@ -167,6 +169,8 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     region,
     update,
     respawnPoint,
+    refreshSpawns,
+    routeToward: router.routeToward,
     isOutOfBounds,
     dispose() {
       streamer.dispose();

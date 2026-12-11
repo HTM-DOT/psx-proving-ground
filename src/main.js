@@ -1345,6 +1345,12 @@ import './game/survival_and_photomode.js';
       syncDrawer();
     }
 
+    // open map: AI spawn points follow the player, so re-center them right before AI cars are placed
+    function freshSpawns(t) {
+      if (t && t.refreshSpawns && playerSim) t.refreshSpawns(playerSim.pos.x, playerSim.pos.z);
+      return t;
+    }
+
     function releasePromoted(entry) {
       pipe.scene.remove(entry.vis.root);
       entry.vis.root.traverse(function (o) { if (o.geometry) o.geometry.dispose(); });
@@ -1428,7 +1434,7 @@ import './game/survival_and_photomode.js';
       if (aiFleet) {
         // Default to 3 cars in Derby mode if user switches to Arena Derby with <= 1 car
         const nextCount = (currentMapId === 'derby' && aiFleet.getCount() < 2) ? 3 : aiFleet.getCount();
-        aiFleet.rebuildFleet(track, nextCount);
+        aiFleet.rebuildFleet(freshSpawns(track), nextCount);
         if (currentMapId === 'derby' && aiFleet.getMode() === 'IDLE') {
           aiFleet.setMode('DERBY');
         }
@@ -1466,7 +1472,7 @@ import './game/survival_and_photomode.js';
 
     spawnPlayer('sedan90', false);
     if (aiFleet) {
-      aiFleet.rebuildFleet(track, 1);
+      aiFleet.rebuildFleet(freshSpawns(track), 1);
       aiFleet.setMode('IDLE');
     }
     applyWeather('day');
@@ -1492,7 +1498,7 @@ import './game/survival_and_photomode.js';
       cycleTargetMode: function () {
         unlockAudio();
         if (aiFleet) {
-          if (aiFleet.getCount() === 0) aiFleet.rebuildFleet(track, 1);
+          if (aiFleet.getCount() === 0) aiFleet.rebuildFleet(freshSpawns(track), 1);
           aiFleet.cycleMode();
           syncDrawer();
         }
@@ -1551,7 +1557,7 @@ import './game/survival_and_photomode.js';
           z: baseSpawn.z,
           yaw: baseSpawn.yaw || 0
         });
-        if (aiFleet) aiFleet.resetPositions();
+        if (aiFleet) { freshSpawns(track); aiFleet.resetPositions(); }
         applyAllTuning();
       },
       toggleMute: function () {
@@ -1651,7 +1657,7 @@ import './game/survival_and_photomode.js';
         onSelectAICount: function (cnt) {
           unlockAudio();
           if (aiFleet) {
-            aiFleet.rebuildFleet(track, cnt);
+            aiFleet.rebuildFleet(freshSpawns(track), cnt);
             aiFleet.setXRay(xrayEnabled);
             aiFleet.setHeadlights(headlightsOn);
             applyAllTuning();
@@ -1661,7 +1667,7 @@ import './game/survival_and_photomode.js';
         onSelectAIMode: function (m) {
           unlockAudio();
           if (aiFleet) {
-            if (aiFleet.getCount() === 0 && m !== 'IDLE') aiFleet.rebuildFleet(track, 2);
+            if (aiFleet.getCount() === 0 && m !== 'IDLE') aiFleet.rebuildFleet(freshSpawns(track), 2);
             aiFleet.setMode(m);
             syncDrawer();
           }
@@ -1740,7 +1746,7 @@ import './game/survival_and_photomode.js';
           } else {
             survivalPhotoMgr.startSurvival(function (wave) {
               if (aiFleet) {
-                aiFleet.rebuildFleet(track, Math.min(4, 1 + wave));
+                aiFleet.rebuildFleet(freshSpawns(track), Math.min(4, 1 + wave));
                 aiFleet.setMode('POLICE');
                 applyAllTuning();
               }
@@ -2644,7 +2650,7 @@ import './game/survival_and_photomode.js';
         survivalPhotoMgr.updateJumpTracker(simDt, playerSim);
         survivalPhotoMgr.updateSurvival(simDt, playerSim, aiSims, function (wave) {
           if (aiFleet) {
-            aiFleet.rebuildFleet(track, Math.min(4, 1 + wave));
+            aiFleet.rebuildFleet(freshSpawns(track), Math.min(4, 1 + wave));
             aiFleet.setMode('POLICE');
             applyAllTuning();
           }

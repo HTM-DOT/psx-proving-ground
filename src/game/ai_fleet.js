@@ -11,6 +11,23 @@ import { clamp } from '../shared/math.js';
     return r;
   }
 
+  function getSpawnForIndex(track, idx) {
+    if (track && track.spawns && Array.isArray(track.spawns.aiSpawns) && track.spawns.aiSpawns.length > 0) {
+      return track.spawns.aiSpawns[idx % track.spawns.aiSpawns.length];
+    }
+    const base = (track && track.spawns && (track.spawns.targetParked || track.spawns.target))
+      ? (track.spawns.targetParked || track.spawns.target)
+      : { x: 0, y: 0.75, z: -28, yaw: Math.PI };
+    const offsetX = idx === 0 ? 0 : ((idx % 2 === 1 ? 1 : -1) * Math.ceil(idx / 2) * 5.2);
+    const offsetZ = -idx * 7.5;
+    return {
+      x: base.x + offsetX,
+      y: base.y || 0.75,
+      z: base.z + offsetZ,
+      yaw: base.yaw != null ? base.yaw : Math.PI
+    };
+  }
+
   // Distinct AI fleet presets across the expanded 5-vehicle roster
   const AI_PRESETS = [
     { specKey: 'coupeGT', paintOverride: 'crashTest', name: 'TARGET 01' },
@@ -20,6 +37,26 @@ import { clamp } from '../shared/math.js';
   ];
 
   const AI_MODES = ['IDLE', 'TRAFFIC', 'CHASE', 'POLICE', 'DERBY'];
+
+  // On maps with a road router (the open world), pursuers follow roads until they are close.
+  function routeTarget(entry, track, tx, tz) {
+    entry.routed = false;
+    if (!track || !track.routeToward) return { x: tx, z: tz };
+    const goal = track.routeToward(entry, entry.sim.pos.x, entry.sim.pos.z, tx, tz);
+    entry.routed = goal.x !== tx || goal.z !== tz;
+    return goal;
+  }
+
+  // While following roads, drive like a road: about 85 km/h, slower into a turn.
+  function limitRoutedSpeed(entry, inp) {
+    if (!entry.routed) return inp;
+    const sim = entry.sim;
+    const spd = Math.hypot(sim.vel.x, sim.vel.z);
+    const turn = Math.abs(inp.steer || 0);
+    const cap = turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24;
+    if (spd > cap) return { throttle: 0, brake: Math.min(1, 0.3 + (spd - cap) * 0.08), steer: inp.steer, handbrake: 0 };
+    return inp;
+  }
 
   // Note: Engine forward vector is (-sin(yaw), 0, -cos(yaw)), so desired yaw = atan2(-dx, -dz)
   function computeSteerToward(sim, tx, tz) {
@@ -68,22 +105,6 @@ import { clamp } from '../shared/math.js';
       vehicles = [];
     }
 
-    function getSpawnForIndex(track, idx) {
-      if (track && track.spawns && Array.isArray(track.spawns.aiSpawns) && track.spawns.aiSpawns.length > 0) {
-        return track.spawns.aiSpawns[idx % track.spawns.aiSpawns.length];
-      }
-      const base = (track && track.spawns && (track.spawns.targetParked || track.spawns.target))
-        ? (track.spawns.targetParked || track.spawns.target)
-        : { x: 0, y: 0.75, z: -28, yaw: Math.PI };
-      const offsetX = idx === 0 ? 0 : ((idx % 2 === 1 ? 1 : -1) * Math.ceil(idx / 2) * 5.2);
-      const offsetZ = -idx * 7.5;
-      return {
-        x: base.x + offsetX,
-        y: base.y || 0.75,
-        z: base.z + offsetZ,
-        yaw: base.yaw != null ? base.yaw : Math.PI
-      };
-    }
 
     function spawnOne(idx, track) {
       const VM = registry.VehicleModels;
@@ -280,7 +301,8 @@ import { clamp } from '../shared/math.js';
         const leadT = clamp(distP / 30, 0.08, 1.1);
         const tx = playerSim.pos.x + playerSim.vel.x * leadT;
         const tz = playerSim.pos.z + playerSim.vel.z * leadT;
-        const nav = computeSteerToward(sim, tx, tz);
+        const goal = routeTarget(entry, track, tx, tz);
+        const nav = computeSteerToward(sim, goal.x, goal.z);
         const sharp = Math.abs(nav.err) > 1.05;
         return {
           throttle: sharp ? 0.48 : 0.94,
@@ -310,7 +332,8 @@ import { clamp } from '../shared/math.js';
           tx = playerSim.pos.x - pFwdX * 1.45 + pRightX * pitLat + playerSim.vel.x * 0.14;
           tz = playerSim.pos.z - pFwdZ * 1.45 + pRightZ * pitLat + playerSim.vel.z * 0.14;
         }
-        const nav = computeSteerToward(sim, tx, tz);
+        const goal = routeTarget(entry, track, tx, tz);
+        const nav = computeSteerToward(sim, goal.x, goal.z);
         const sharp = Math.abs(nav.err) > 1.08;
         return {
           throttle: sharp ? 0.54 : 1.0,
@@ -354,7 +377,8 @@ import { clamp } from '../shared/math.js';
 
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
-        const inp = computeInputForAI(entry, dt, playerSim, allSims, track);
+        entry.routed = false; // set again by routeTarget when this frame follows roads
+        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSims, track));
         // Pass all other vehicles so VehicleSim resolves N-vs-N car-to-car collisions cleanly
         const others = [];
         for (let j = 0; j < allSims.length; j++) {
@@ -398,7 +422,8 @@ import { clamp } from '../shared/math.js';
 
   registry.PSXAIFleet = {
     AI_MODES: AI_MODES,
-    createAIFleetManager: createAIFleetManager
+    createAIFleetManager: createAIFleetManager,
+    getSpawnForIndex: getSpawnForIndex
   };
 })();
 
