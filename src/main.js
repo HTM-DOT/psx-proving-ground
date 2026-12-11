@@ -509,7 +509,10 @@ import './game/survival_and_photomode.js';
       coupeGT: 'GT-T',
       rally96: 'RLY',
       pickup4x4: '4X4',
-      truckT65: 'T65'
+      truckT65: 'T65',
+      bus88: 'BUS',
+      monster99: 'MON',
+      buggy04: 'BGY'
     };
 
     function damageColor(d) {

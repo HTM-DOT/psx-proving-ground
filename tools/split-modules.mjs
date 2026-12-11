@@ -5,6 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, '$1')), '..');
+// src/ now carries hand edits: re-splitting would silently overwrite them
+if (fs.existsSync(path.join(ROOT, 'src/main.js')) && !process.argv.includes('--force')) {
+  console.error('src/ already exists and has hand edits; re-run with --force only to rebuild from reference/.');
+  process.exit(1);
+}
 const html = fs.readFileSync(path.join(ROOT, 'reference/grouder.html'), 'utf8');
 
 const FOLDER = {

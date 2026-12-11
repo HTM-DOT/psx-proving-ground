@@ -128,11 +128,12 @@ export function createHorizon(scene) {
   const tmp = new THREE.Color();
   const hsl = { h: 0, s: 0, l: 0 };
   let lastKey = '';
+  const clearFar = scene.fog ? scene.fog.far : 195;
 
   function haze() {
-    // 0 on a clear day, towards 1 when weather pulls the fog in
-    const far = scene.fog ? scene.fog.far : 195;
-    return Math.min(1, Math.max(0, (195 - far) / 80));
+    // 0 on a clear day, towards 1 when weather pulls the fog in to ~60% of its clear distance
+    const far = scene.fog ? scene.fog.far : clearFar;
+    return Math.min(1, Math.max(0, (clearFar - far) / (clearFar * 0.4)));
   }
 
   function recolor() {
