@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { registry } from './registry.js';
 import { clamp, wrapAngle } from './shared/math.js';
+import { createHorizon } from './render/horizon.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1100,6 +1101,7 @@ import './game/survival_and_photomode.js';
     if (!root.PSXPipeline || !root.VehicleModels || !root.VehiclePhysics) return;
 
     const pipe = root.PSXPipeline.setupRenderer(canvas);
+    const horizon = createHorizon(pipe.scene);
     const texFactory = root.PSXPipeline.createTextureFactory();
     const debrisManager = new root.VehiclePhysics.DetachedDebrisManager(pipe.scene);
     const particles = (root.PSXVolumetricAndReplay && root.PSXVolumetricAndReplay.createVolumetricSmokeSystem)
@@ -1152,6 +1154,7 @@ import './game/survival_and_photomode.js';
     let smoothKbSteer = 0;
 
     function buildActiveMap(mapId) {
+      horizon.setMap(mapId);
       if (root.PSXMapsRegistry && root.PSXMapsRegistry.buildMap) {
         return root.PSXMapsRegistry.buildMap(mapId, pipe.scene, texFactory);
       }
