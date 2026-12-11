@@ -74,7 +74,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
         if (d < 180 || d > 380 || region.terrain.sample(p.x, p.z) < 0.5) continue;
         const q = (p.x >= px ? 1 : 0) + (p.z >= pz ? 2 : 0);
         const sc = Math.abs(d - 270);
-        if (sc < score[q]) { score[q] = sc; quad[q] = { p, yaw: Math.atan2(p.x - e.pts[i - 1].x, p.z - e.pts[i - 1].z) }; }
+        if (sc < score[q]) { score[q] = sc; quad[q] = { p, yaw: Math.atan2(e.pts[i - 1].x - p.x, e.pts[i - 1].z - p.z) }; }
       }
     }
     const found = quad.filter(Boolean);
@@ -112,6 +112,30 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     refreshes++;
   }
 
+  // gadget playgrounds at the generated sites: city plaza, construction site, industrial yard
+  const propSpawns = [], gadgetSpawns = [], hazardLayout = [], extrasLayout = [];
+  for (const k of region.lots.keys()) {
+    for (const s of region.lots.get(...k.split(',').map(Number)).sites) {
+      const at = (dx, dz) => ({ x: s.x + dx * s.radius, z: s.z + dz * s.radius });
+      if (s.kind === 'plaza') {
+        gadgetSpawns.push({ kind: 'launcher', ...at(0, 0), yaw: 0 });
+        for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) extrasLayout.push({ type: 'hydrant', ...at(dx, dz), yaw: 0 });
+        propSpawns.push({ kind: 'crate', ...at(0.5, 0) }, { kind: 'crate', ...at(0.55, 0.08) });
+      } else if (s.kind === 'construction') {
+        gadgetSpawns.push({ kind: 'pendulum', ...at(0, 0), yaw: 0 });
+        hazardLayout.push({ type: 'brick', ...at(0, -0.6), yaw: 0 }, { type: 'mud', ...at(0.5, 0.4), hx: 8, hz: 8, depth: 0.48 });
+        for (let q = 0; q < 4; q++) propSpawns.push({ kind: 'barrel_explosive', ...at(-0.6 + q * 0.05, 0.5) });
+        propSpawns.push({ kind: 'crate', ...at(0.6, -0.3) }, { kind: 'crate', ...at(0.65, -0.25) });
+        for (let q = 0; q < 4; q++) extrasLayout.push({ type: 'cone', ...at(-0.6 + q * 0.4, -0.75), yaw: 0 });
+        extrasLayout.push({ type: 'spike', ...at(0, 0.6), yaw: 0, len: 6.4 });
+      } else if (s.kind === 'yard') {
+        gadgetSpawns.push({ kind: 'crusher', ...at(0, 0), yaw: 0 });
+        hazardLayout.push({ type: 'glass', ...at(0, -0.5), yaw: 0 }, { type: 'water', ...at(-0.45, 0.45), hx: 9, hz: 9, depth: 0.72 });
+        for (let q = 0; q < 3; q++) propSpawns.push({ kind: 'barrel_oil', ...at(0.5, -0.1 + q * 0.06) });
+      }
+    }
+  }
+
   const metro = region.roads.settlements.find((s) => s.kind === 'metro') || { x: 0, z: 0 };
   const player = respawnPoint(metro.x + 6, metro.z + 30);
   refreshSpawns(player.x, player.z);
@@ -135,8 +159,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     defaultZone: 'COUNTRYSIDE',
     spawns: { player, target, targetParked: target, targetPath, aiSpawns },
     targetPath,
-    propSpawns: [],
-    gadgetSpawns: [],
+    propSpawns,
+    gadgetSpawns,
+    hazardLayout,
+    extrasLayout,
     group,
     region,
     update,

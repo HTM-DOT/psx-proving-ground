@@ -266,28 +266,12 @@ import { clamp } from '../shared/math.js';
     }
 
     function populateForMap(mid) {
-      if (mid === 'cityCross') {
-        // 4 traffic lights at the central intersection corners
-        addProp('trafficLight', -13, -13, 0);
-        addProp('trafficLight', 13, -13, Math.PI * 0.5);
-        addProp('trafficLight', 13, 13, Math.PI);
-        addProp('trafficLight', -13, 13, -Math.PI * 0.5);
-        // Fire hydrants along sidewalks
-        addProp('hydrant', -13, -28, 0);
-        addProp('hydrant', 13, 28, 0);
-        addProp('hydrant', -28, 13, 0);
-        addProp('hydrant', 28, -13, 0);
-        // Street poles, cones & crates
-        for (let d = -55; d <= 55; d += 22) {
-          if (Math.abs(d) < 18) continue;
-          addProp('pole', -13, d, 0);
-          addProp('pole', 13, d, Math.PI);
+      if (track && Array.isArray(track.extrasLayout)) {
+        // maps that generate their own sites (the open world) say where street props go
+        for (const e of track.extrasLayout) {
+          if (e.type === 'spike') addSpikeStrip(e.x, e.z, e.yaw || 0, e.len || 6.4);
+          else addProp(e.type, e.x, e.z, e.yaw || 0);
         }
-        addProp('crate', 15, -22, 0.2);
-        addProp('crate', 16.1, -22, 0.1);
-        addProp('cone', -10, -20, 0);
-        addProp('cone', -10, -23, 0);
-        addSpikeStrip(0, -32, 0, 7.2);
       } else if (mid === 'megaRamp') {
         // Distance cones & fence along landing runway
         for (let z = 30; z <= 130; z += 25) {

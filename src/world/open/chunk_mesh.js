@@ -70,7 +70,7 @@ function terrainColor(region, fields, x, z) {
   const n = valueNoise2(x / 37, z / 37, region.seed);
   for (const s of region.roads.settlements) {
     if ((s.kind === 'metro' || s.kind === 'port' || s.kind === 'industry') && Math.hypot(x - s.x, z - s.z) < s.radius) {
-      const g = 0.5 + 0.08 * n; return [g, g, g * 0.97];
+      const g = 0.36 + 0.06 * n; return [g, g, g * 1.02];
     }
   }
   for (const f of fields) {

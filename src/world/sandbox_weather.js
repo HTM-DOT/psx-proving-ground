@@ -97,6 +97,11 @@ import { registry } from '../registry.js';
     }
   };
 
+  /** Preset fog stretched to the map's view distance (scale = map clear fog / 195 m). */
+  function scaledFog(p, scale) {
+    return { near: p.fogNear * scale, far: p.fogFar * scale };
+  }
+
   function createWeatherSystem(scene, lights, hudRoot) {
     // Low-res pixelated rain streak overlay canvas
     const RW = 320;
@@ -137,8 +142,9 @@ import { registry } from '../registry.js';
         scene.background = new THREE.Color(p.sky);
         if (scene.fog) {
           scene.fog.color.setHex(p.fogColor);
-          scene.fog.near = p.fogNear;
-          scene.fog.far = p.fogFar;
+          const f = scaledFog(p, scene.userData.fogScale || 1);
+          scene.fog.near = f.near;
+          scene.fog.far = f.far;
         }
       }
       if (lights && lights.sun) {
@@ -461,6 +467,7 @@ import { registry } from '../registry.js';
 
   registry.PSXSandboxWeather = {
     WEATHER_PRESETS: WEATHER_PRESETS,
+    scaledFog: scaledFog,
     createWeatherSystem: createWeatherSystem,
     createSandboxDrawer: createSandboxDrawer
   };

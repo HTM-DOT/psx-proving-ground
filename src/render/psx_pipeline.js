@@ -135,8 +135,18 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       scene: scene,
       camera: camera,
       lights: { sun: sunLight, hemi: hemiLight, rim: rimLight },
-      setResolution: setResolution
+      setResolution: setResolution,
+      setViewDistance: function (far, fogNear, fogFar) { applyViewDistance(camera, scene, far, fogNear, fogFar); }
     };
+  }
+
+  // Far plane and clear-weather fog for the current map. Weather and time of day scale their
+  // fog by scene.userData.fogScale, so presets tuned for the 195 m maps still read the same.
+  function applyViewDistance(camera, scene, far, fogNear, fogFar) {
+    camera.far = far;
+    camera.updateProjectionMatrix();
+    if (scene.fog) { scene.fog.near = fogNear; scene.fog.far = fogFar; }
+    scene.userData.fogScale = fogFar / 195;
   }
 
   /**
@@ -1061,6 +1071,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     DEFAULT_HEIGHT: DEFAULT_HEIGHT,
     PALETTE: PALETTE,
     setupRenderer: setupRenderer,
+    applyViewDistance: applyViewDistance,
     createTextureFactory: createTextureFactory,
     makePSXMaterial: makePSXMaterial
   };

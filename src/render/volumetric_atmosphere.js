@@ -357,8 +357,9 @@ import { clamp, lerp } from '../shared/math.js';
       if (scene.background && scene.background.copy) scene.background.copy(_cSky);
       if (scene.fog) {
         scene.fog.color.copy(_cSky);
-        scene.fog.near = lerp(48, 22, rainK * 0.8 + (dayT > 0.7 ? 0.25 : 0));
-        scene.fog.far = lerp(195, 118, rainK * 0.75 + (dayT > 0.7 ? 0.2 : 0));
+        const fogK = scene.userData.fogScale || 1; // longer view on the open world
+        scene.fog.near = lerp(48, 22, rainK * 0.8 + (dayT > 0.7 ? 0.25 : 0)) * fogK;
+        scene.fog.far = lerp(195, 118, rainK * 0.75 + (dayT > 0.7 ? 0.2 : 0)) * fogK;
       }
       if (lights && lights.sun) {
         _cSun.setRGB(sunR, sunG, sunB);

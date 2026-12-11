@@ -110,7 +110,7 @@ export function makeGround(terrain, roads, lots) {
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const px = s.ax + s.dx * t, pz = s.az + s.dz * t;
       const d = Math.hypot(px - x, pz - z);
-      if (d < bd && terrain.sample(px, pz) > 0.5) { bd = d; best = { x: px, z: pz, yaw: Math.atan2(s.dx, s.dz), edgeId: s.edgeId }; }
+      if (d < bd && terrain.sample(px, pz) > 0.5) { bd = d; best = { x: px, z: pz, yaw: Math.atan2(-s.dx, -s.dz), edgeId: s.edgeId }; }
     }
     return best;
   }

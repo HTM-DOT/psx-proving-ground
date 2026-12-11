@@ -308,7 +308,14 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
 
     // Curated per-map layouts (never blocking player spawns)
     const id = mapId || 'proving';
-    if (id === 'proving') {
+    if (track && Array.isArray(track.hazardLayout)) {
+      // maps that generate their own sites (the open world) say where hazards go
+      for (const h of track.hazardLayout) {
+        if (h.type === 'brick') buildBrickWall(h.x, h.z, h.yaw || 0, 7, 4, true);
+        else if (h.type === 'glass') buildGlassBarrier(h.x, h.z, h.yaw || 0);
+        else addHazardZone(h.type, h.x, h.z, h.hx, h.hz, h.depth);
+      }
+    } else if (id === 'proving') {
       // Clear of Jump Ramp (x=-36, z=15..38) and Suspension Strip (x=+38):
       // Two breakable brick walls + glass stunt barrier + open-apron water pit & mud bog
       buildBrickWall(-12, -26, 0, 7, 4, true);

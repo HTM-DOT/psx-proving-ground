@@ -1367,6 +1367,9 @@ import './game/survival_and_photomode.js';
       if (realismFX) realismFX.clear();
 
       track = buildActiveMap(currentMapId);
+      if (track.update) pipe.setViewDistance(900, 120, 820);
+      else pipe.setViewDistance(240, 48, 195);
+      if (weather && currentWeatherId !== 'auto') weather.apply(currentWeatherId === 'rain' ? 'day' : currentWeatherId); // re-scale weather fog
       propsManager = (root.PSXWorldProps && root.PSXWorldProps.createWorldPropsManager)
         ? root.PSXWorldProps.createWorldPropsManager(pipe.scene, texFactory, track)
         : null;

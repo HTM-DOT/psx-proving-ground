@@ -16,7 +16,8 @@ export const HORIZON_STYLES = {
   touge:     { zenith: 0x5a86bb, layers: [{ kind: 'peaks', seed: 21, height: 58, shade: 0.28 }, { kind: 'peaks', seed: 22, height: 34, shade: 0.55 }] },
   derby:     { zenith: 0x7a95b5, layers: [{ kind: 'hills', seed: 31, height: 30, shade: 0.32 }, { kind: 'mesa', seed: 32, height: 18, shade: 0.55 }] },
   megaRamp:  { zenith: 0x6a92c4, layers: [{ kind: 'mesa', seed: 41, height: 44, shade: 0.30 }, { kind: 'hills', seed: 42, height: 20, shade: 0.52 }] },
-  cityCross: { zenith: 0x6d8db4, layers: [{ kind: 'skyline', seed: 51, height: 62, shade: 0.30, density: 0.7 }, { kind: 'skyline', seed: 52, height: 36, shade: 0.55, density: 0.85 }] },
+  // open world: real terrain covers the near view; far ranges behind it
+  cityCross: { zenith: 0x6d8db4, layers: [{ kind: 'peaks', seed: 51, height: 70, shade: 0.24 }, { kind: 'hills', seed: 52, height: 30, shade: 0.42 }] },
 };
 
 function rand(seed) {
@@ -132,8 +133,9 @@ export function createHorizon(scene) {
 
   function haze() {
     // 0 on a clear day, towards 1 when weather pulls the fog in to ~60% of its clear distance
-    const far = scene.fog ? scene.fog.far : clearFar;
-    return Math.min(1, Math.max(0, (clearFar - far) / (clearFar * 0.4)));
+    const clear = clearFar * (scene.userData.fogScale || 1);
+    const far = scene.fog ? scene.fog.far : clear;
+    return Math.min(1, Math.max(0, (clear - far) / (clear * 0.4)));
   }
 
   function recolor() {

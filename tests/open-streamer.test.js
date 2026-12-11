@@ -33,11 +33,11 @@ describe('chunk streamer', () => {
   it('builds the first chunk under the player, then ahead before behind', () => {
     const parent = new THREE.Group();
     const s = createStreamer(region, parent, mats, { buildsPerUpdate: 1 });
-    s.update(128, 128, 0);
+    s.update(128, 128, Math.PI);
     expect(parent.children[0].name).toMatch(/chunk 0,0 /);
-    for (let i = 0; i < 3; i++) s.update(128, 128, 0);
+    for (let i = 0; i < 3; i++) s.update(128, 128, Math.PI);
     const names = parent.children.map((g) => g.name);
-    expect(names.some((n) => /chunk 0,1 /.test(n))).toBe(true); // heading 0 looks toward +z
+    expect(names.some((n) => /chunk 0,1 /.test(n))).toBe(true); // cars face (-sin yaw, -cos yaw): yaw PI looks toward +z
     expect(names.some((n) => /chunk 0,-1 /.test(n))).toBe(false);
   });
   it('keeps the same collider array across a teleport and refills it at once', () => {

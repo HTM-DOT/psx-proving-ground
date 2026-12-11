@@ -47,7 +47,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
 
   function update(x, z, heading) {
     if (!lastFill || Math.hypot(x - lastFill.x, z - lastFill.z) > COLLIDER_REFILL) refillColliders(x, z);
-    const fx = Math.sin(heading || 0), fz = Math.cos(heading || 0);
+    const fx = -Math.sin(heading || 0), fz = -Math.cos(heading || 0); // cars face -Z at yaw 0
     const wanted = new Map();
     const r = Math.ceil(lod1 / SIZE);
     const pcx = Math.floor(x / SIZE), pcz = Math.floor(z / SIZE);

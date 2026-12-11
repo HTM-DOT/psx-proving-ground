@@ -50,6 +50,15 @@ describe('open-world map', () => {
     const p = track.spawns.player;
     expect(track.isOutOfBounds(p.x, p.y, p.z)).toBe(false);
   });
+  it('puts gadgets, props and hazards at the generated sites', () => {
+    const sites = region.lots.keys().flatMap((k) => region.lots.get(...k.split(',').map(Number)).sites);
+    const near = (p) => sites.some((s) => Math.hypot(p.x - s.x, p.z - s.z) <= s.radius + 2);
+    expect(new Set(track.gadgetSpawns.map((g) => g.kind))).toEqual(new Set(['pendulum', 'crusher', 'launcher']));
+    expect(track.propSpawns.length).toBeGreaterThanOrEqual(8);
+    expect(track.hazardLayout.length).toBeGreaterThanOrEqual(3);
+    expect(track.extrasLayout.length).toBeGreaterThanOrEqual(4);
+    for (const p of [...track.gadgetSpawns, ...track.propSpawns, ...track.hazardLayout, ...track.extrasLayout]) expect(near(p)).toBe(true);
+  });
   it('disposes cleanly and builds again from the same region', () => {
     track.update(0, 0, 0, 0.016);
     track.dispose();
