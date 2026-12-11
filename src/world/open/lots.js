@@ -1,0 +1,281 @@
+import { makeRng } from './rng.js';
+
+// Buildings, farms, vegetation and street props for the open world, bucketed per 256 m chunk.
+// Lots line the roads (facing them); nothing may overlap a road corridor or another building.
+
+const CHUNK = 256;
+const CELL = 64;
+
+/** Spatial hash of road segments, for corridor clearance checks. */
+function roadIndex(roads) {
+  const map = new Map();
+  for (const e of roads.edges) {
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], b = e.pts[i];
+      const seg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, hw: e.width / 2 };
+      const x0 = Math.floor((Math.min(a.x, b.x) - seg.hw) / CELL), x1 = Math.floor((Math.max(a.x, b.x) + seg.hw) / CELL);
+      const z0 = Math.floor((Math.min(a.z, b.z) - seg.hw) / CELL), z1 = Math.floor((Math.max(a.z, b.z) + seg.hw) / CELL);
+      for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+        const k = cx + ',' + cz;
+        if (!map.has(k)) map.set(k, []);
+        map.get(k).push(seg);
+      }
+    }
+  }
+  return map;
+}
+
+function segPoint(s, px, pz) {
+  const dx = s.bx - s.ax, dz = s.bz - s.az, L = dx * dx + dz * dz || 1;
+  const t = Math.max(0, Math.min(1, ((px - s.ax) * dx + (pz - s.az) * dz) / L));
+  return Math.hypot(s.ax + dx * t - px, s.az + dz * t - pz);
+}
+
+/** True if an oriented box (plus margin) stays clear of every road corridor. */
+function clearOfRoads(idx, b, margin) {
+  const r = Math.hypot(b.hx, b.hz) + margin;
+  const x0 = Math.floor((b.x - r - 10) / CELL), x1 = Math.floor((b.x + r + 10) / CELL);
+  const z0 = Math.floor((b.z - r - 10) / CELL), z1 = Math.floor((b.z + r + 10) / CELL);
+  const c = Math.cos(-b.yaw), s = Math.sin(-b.yaw);
+  for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+    const list = idx.get(cx + ',' + cz);
+    if (!list) continue;
+    for (const g of list) {
+      // sample the segment in the box frame: point-to-box distance must exceed the half width
+      const len = Math.hypot(g.bx - g.ax, g.bz - g.az);
+      const n = Math.max(1, Math.ceil(len / 2));
+      for (let i = 0; i <= n; i++) {
+        const px = g.ax + (g.bx - g.ax) * i / n - b.x, pz = g.az + (g.bz - g.az) * i / n - b.z;
+        const lx = Math.abs(c * px - s * pz) - b.hx, lz = Math.abs(s * px + c * pz) - b.hz;
+        const d = Math.hypot(Math.max(lx, 0), Math.max(lz, 0));
+        if (d < g.hw + margin) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/** 2D separating-axis test for two oriented boxes. */
+function obbOverlap(a, b, pad) {
+  const axes = [a.yaw, a.yaw + Math.PI / 2, b.yaw, b.yaw + Math.PI / 2];
+  const dx = b.x - a.x, dz = b.z - a.z;
+  for (const ang of axes) {
+    const ux = Math.cos(ang), uz = Math.sin(ang);
+    const proj = (o) => {
+      const c = Math.cos(o.yaw), s = Math.sin(o.yaw);
+      return Math.abs((c * ux + s * uz) * (o.hx + pad)) + Math.abs((-s * ux + c * uz) * (o.hz + pad));
+    };
+    if (Math.abs(dx * ux + dz * uz) > proj(a) + proj(b)) return false;
+  }
+  return true;
+}
+
+/**
+ * @param {{sample(x:number,z:number):number}} terrain
+ * @param {{nodes:any[], edges:any[], settlements:any[], farms?:{x:number,z:number}[]}} roads
+ * @param {number} seed
+ * @param {'high'|'low'} detail
+ */
+export function generateLots(terrain, roads, seed, detail) {
+  const rng = makeRng((seed ^ 0x1077a5e5) >>> 0);
+  const low = detail === 'low';
+  const ridx = roadIndex(roads);
+  const chunks = new Map();
+  const placed = new Map(); // building hash by CELL
+  const chunk = (x, z) => {
+    const k = Math.floor(x / CHUNK) + ',' + Math.floor(z / CHUNK);
+    if (!chunks.has(k)) chunks.set(k, { buildings: [], trees: [], props: [], fields: [], sites: [] });
+    return chunks.get(k);
+  };
+  const land = (x, z) => terrain.sample(x, z) >= 2;
+  const metro = roads.settlements.find((s) => s.kind === 'metro');
+  const port = roads.settlements.find((s) => s.kind === 'port');
+  const industry = roads.settlements.find((s) => s.kind === 'industry');
+  const villages = roads.settlements.filter((s) => s.kind === 'village');
+  const sites = [];
+
+  function blockedBySite(x, z) { return sites.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius); }
+  function nearBuildings(b, pad) {
+    const r = Math.hypot(b.hx, b.hz) + pad + 40;
+    for (let cx = Math.floor((b.x - r) / CELL); cx <= Math.floor((b.x + r) / CELL); cx++) {
+      for (let cz = Math.floor((b.z - r) / CELL); cz <= Math.floor((b.z + r) / CELL); cz++) {
+        const list = placed.get(cx + ',' + cz);
+        if (list) for (const o of list) if (obbOverlap(b, o, pad)) return true;
+      }
+    }
+    return false;
+  }
+  function tryBuilding(b, margin = 1.5, pad = 1.5) {
+    if (!land(b.x, b.z) || blockedBySite(b.x, b.z)) return false;
+    if (!clearOfRoads(ridx, b, margin) || nearBuildings(b, pad)) return false;
+    const k = Math.floor(b.x / CELL) + ',' + Math.floor(b.z / CELL);
+    if (!placed.has(k)) placed.set(k, []);
+    placed.get(k).push(b);
+    chunk(b.x, b.z).buildings.push(b);
+    return true;
+  }
+  function addSite(kind, x, z, radius) {
+    const s = { x, z, kind, radius };
+    sites.push(s);
+    chunk(x, z).sites.push(s);
+  }
+
+  // gadget sites first so buildings leave them open
+  const cAng = rng() * Math.PI * 2;
+  addSite('plaza', metro.x + 40, metro.z + 40, 30);
+  addSite('construction', metro.x + Math.cos(cAng) * 760, metro.z + Math.sin(cAng) * 760, 32);
+  if (industry) addSite('yard', industry.x + 70, industry.z + 70, 40);
+  else addSite('yard', port.x - 200, port.z, 40);
+
+  // walk every road, offering lots on both sides
+  for (const e of roads.edges) {
+    const isMetroRoad = e.kind === 'street' || e.kind === 'avenue';
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], p = e.pts[i];
+      const len = Math.hypot(p.x - a.x, p.z - a.z);
+      if (len < 1) continue;
+      const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len;
+      const yaw = Math.atan2(tz, tx);
+      let t = rng() * 10;
+      while (t < len) {
+        const mx = a.x + tx * t, mz = a.z + tz * t;
+        const r = Math.hypot(mx - metro.x, mz - metro.z);
+        const village = villages.find((v) => Math.hypot(v.x - mx, v.z - mz) < v.radius);
+        const inPort = Math.hypot(mx - port.x, mz - port.z) < port.radius;
+        const inInd = industry && Math.hypot(mx - industry.x, mz - industry.z) < industry.radius;
+        let spec = null;
+        if (isMetroRoad && r < 600) spec = { kind: 'tower', hx: 9 + rng() * 7, hz: 9 + rng() * 7, h: 40 + rng() * 70, step: 34 };
+        else if (isMetroRoad && r < 1050) spec = { kind: 'midrise', hx: 7 + rng() * 5, hz: 7 + rng() * 5, h: 12 + rng() * 18, step: 26 };
+        else if (isMetroRoad && r < 1400) spec = { kind: 'house', hx: 4.5 + rng() * 2, hz: 4 + rng() * 2, h: 5 + rng() * 3, step: 20 };
+        else if (village && e.kind === 'street') spec = { kind: 'house', hx: 4.5 + rng() * 2, hz: 4 + rng() * 2, h: 5 + rng() * 3, step: 22 };
+        else if (inPort || inInd) spec = { kind: 'warehouse', hx: 14 + rng() * 14, hz: 9 + rng() * 9, h: 8 + rng() * 5, step: 48 };
+        if (!spec) { t += 40; continue; }
+        for (const side of [-1, 1]) {
+          const off = e.width / 2 + 3 + spec.hz;
+          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind };
+          if (tryBuilding(b) && spec.kind === 'house') {
+            // front fence along the yard
+            const fo = e.width / 2 + 1.2;
+            chunk(mx, mz).props.push({ x: mx - tz * fo * side, z: mz + tx * fo * side, yaw, kind: 'fence' });
+          }
+        }
+        t += spec.step;
+      }
+      // street furniture in the city
+      if (isMetroRoad && r0(a) < 1400) {
+        const step = low ? 70 : 35;
+        for (let s = rng() * step; s < len; s += step) {
+          for (const side of [-1, 1]) {
+            const off = e.width / 2 + 1.0;
+            chunk(a.x, a.z).props.push({ x: a.x + tx * s - tz * off * side, z: a.z + tz * s + tx * off * side, yaw, kind: 'streetlight' });
+          }
+        }
+      }
+    }
+  }
+  function r0(p) { return Math.hypot(p.x - metro.x, p.z - metro.z); }
+
+  // traffic lights at busy city junctions
+  const degree = new Map();
+  for (const e of roads.edges) { degree.set(e.a, (degree.get(e.a) || 0) + 1); degree.set(e.b, (degree.get(e.b) || 0) + 1); }
+  const avenueNodes = new Set();
+  for (const e of roads.edges) if (e.kind === 'avenue') { avenueNodes.add(e.a); avenueNodes.add(e.b); }
+  for (const n of roads.nodes) {
+    if ((degree.get(n.id) || 0) >= 4 && avenueNodes.has(n.id) && Math.hypot(n.x, n.z) < 1300) {
+      chunk(n.x, n.z).props.push({ x: n.x + 7.5, z: n.z + 7.5, yaw: 0, kind: 'trafficlight' });
+    }
+  }
+
+  // highway service stations (spacing counted along all highway edges) and destination signs
+  let acc = 0;
+  let nextStation = 500 + rng() * 400;
+  for (const e of roads.edges.filter((x) => x.kind === 'highway')) {
+    const dest = roads.settlements.reduce((m, s) => {
+      const end = e.pts[e.pts.length - 1];
+      return Math.hypot(s.x - end.x, s.z - end.z) < Math.hypot(m.x - end.x, m.z - end.z) ? s : m;
+    }, roads.settlements[0]);
+    let signed = false;
+    const edgeStart = acc;
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], p = e.pts[i];
+      const len = Math.hypot(p.x - a.x, p.z - a.z);
+      if (len < 1) continue;
+      const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len;
+      acc += len;
+      if (!signed && acc - edgeStart > 60) {
+        const off = e.width / 2 + 2;
+        chunk(p.x, p.z).props.push({ x: p.x + tz * off, z: p.z - tx * off, yaw: Math.atan2(tz, tx), kind: 'sign', label: dest.name.toUpperCase() });
+        signed = true;
+      }
+      if (acc > nextStation) {
+        const off = e.width / 2 + 14;
+        const st = { x: p.x + tz * off, z: p.z - tx * off, hx: 7, hz: 5, yaw: Math.atan2(tz, tx), h: 5, kind: 'station' };
+        if (tryBuilding(st)) nextStation = acc + 1600;
+        else nextStation = acc + 150;
+      }
+    }
+  }
+
+  // port cargo
+  for (let k = 0; k < (low ? 30 : 60); k++) {
+    const x = port.x - 40 - rng() * 220, z = port.z + (rng() - 0.5) * 300;
+    const c = { x, z, hx: 6, hz: 1.3, yaw: Math.PI / 2 * Math.round(rng()), h: 2.6, kind: 'container' };
+    if (land(x, z) && clearOfRoads(ridx, c, 1) && !nearBuildings(c, 0.5)) {
+      chunk(x, z).props.push({ x, z, yaw: c.yaw, kind: 'container' });
+      const kk = Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
+      if (!placed.has(kk)) placed.set(kk, []);
+      placed.get(kk).push(c); // reserve the space so nothing else lands on it
+    }
+  }
+  for (let k = 0; k < 3; k++) {
+    const x = port.x - 10, z = port.z + (k - 1) * 70;
+    if (land(x, z)) chunk(x, z).props.push({ x, z, yaw: 0, kind: 'crane' });
+  }
+
+  // farms: barn, silo, shed and fields around each farmstead
+  for (const f of roads.farms || []) {
+    const yaw = rng() * Math.PI;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    tryBuilding({ x: f.x + c * 22, z: f.z + s * 22, hx: 9, hz: 6, yaw, h: 8, kind: 'barn' });
+    tryBuilding({ x: f.x - s * 20, z: f.z + c * 20, hx: 2.6, hz: 2.6, yaw: 0, h: 14, kind: 'silo' });
+    tryBuilding({ x: f.x - c * 24, z: f.z - s * 18, hx: 4, hz: 3, yaw, h: 4, kind: 'shed' });
+    const nf = low ? 2 : 4 + Math.floor(rng() * 3);
+    for (let q = 0; q < nf; q++) {
+      const ang = rng() * Math.PI * 2, dist = 90 + rng() * 140;
+      const fld = { x: f.x + Math.cos(ang) * dist, z: f.z + Math.sin(ang) * dist, hx: 30 + rng() * 30, hz: 20 + rng() * 25, yaw, h: 0 };
+      if (land(fld.x, fld.z) && clearOfRoads(ridx, fld, 2) && !nearBuildings(fld, 2)) {
+        chunk(fld.x, fld.z).fields.push({ x: fld.x, z: fld.z, hx: fld.hx, hz: fld.hz, yaw, crop: Math.floor(rng() * 3) });
+      }
+    }
+  }
+
+  // tree clusters in the countryside and on the city outskirts
+  const clusters = low ? 380 : 900;
+  for (let k = 0; k < clusters; k++) {
+    const cx = (rng() * 2 - 1) * 4000, cz = (rng() * 2 - 1) * 4000;
+    const keep = !low || k % 2 === 0;
+    const r = Math.hypot(cx - metro.x, cz - metro.z);
+    const h = terrain.sample(cx, cz);
+    const n = 6 + Math.floor(rng() * 10);
+    if (r < 1450 || h < 3 || h > 260 || !keep) continue;
+    for (let q = 0; q < n; q++) {
+      const x = cx + (rng() - 0.5) * 80, z = cz + (rng() - 0.5) * 80;
+      const tr = { x, z, hx: 1.2, hz: 1.2, yaw: 0 };
+      if (!land(x, z) || !clearOfRoads(ridx, tr, 1) || nearBuildings(tr, 1)) continue;
+      chunk(x, z).trees.push({ x: +x.toFixed(2), z: +z.toFixed(2), s: +(0.8 + rng() * 0.6).toFixed(2) });
+    }
+  }
+
+  // construction site clutter
+  const cons = sites.find((x) => x.kind === 'construction');
+  for (let k = 0; k < 10; k++) {
+    const a = rng() * Math.PI * 2, d = rng() * cons.radius * 0.8;
+    chunk(cons.x, cons.z).props.push({ x: cons.x + Math.cos(a) * d, z: cons.z + Math.sin(a) * d, yaw: a, kind: k % 3 ? 'cone' : 'barrel' });
+  }
+
+  return {
+    size: CHUNK,
+    get(cx, cz) { return chunks.get(cx + ',' + cz); },
+    keys() { return Array.from(chunks.keys()).sort(); },
+  };
+}
