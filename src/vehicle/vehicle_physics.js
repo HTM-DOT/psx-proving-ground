@@ -161,8 +161,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     // handles both tiny pillars (exact corner bite & yaw torque) and 260m walls (zero center-pull).
     const nAx = -(bestNx * aXx + bestNz * aXz);
     const nAz = -(bestNx * aZx + bestNz * aZz);
-    let hitX = 0;
-    let hitZ = 0;
+    let hitX;
+    let hitZ;
     if (Math.abs(nAz) >= Math.abs(nAx)) {
       hitZ = nAz >= 0 ? ahz : -ahz;
       const bInAx = (bx - ax) * aXx + (bz - az) * aXz;
@@ -736,7 +736,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       updateBasis(this.yaw, this.pitch, this.roll);
 
-      let lx = 0, ly = 0, lz = 0;
+      let lx, ly, lz;
       let explicitSpd = impactSpeed;
       // Support 5-arg world-point signature: (fx, fy, fz, {x, y, z}, impactSpeed)
       if (hitLocalX && typeof hitLocalX === 'object') {

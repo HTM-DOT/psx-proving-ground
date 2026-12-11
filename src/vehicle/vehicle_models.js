@@ -410,9 +410,6 @@ import { clamp, lerp } from '../shared/math.js';
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
-    if (THREE.SRGBColorSpace) {
-      tex.colorSpace = THREE.SRGBColorSpace;
-    }
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.needsUpdate = true;
@@ -485,9 +482,6 @@ import { clamp, lerp } from '../shared/math.js';
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
-    if (THREE.SRGBColorSpace) {
-      tex.colorSpace = THREE.SRGBColorSpace;
-    }
     tex.needsUpdate = true;
     _cachedCrackedGlassTex = tex;
     return tex;

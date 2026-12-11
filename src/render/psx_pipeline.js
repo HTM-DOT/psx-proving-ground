@@ -57,9 +57,6 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
     tex.generateMipmaps = false;
-    if (THREE.SRGBColorSpace) {
-      tex.colorSpace = THREE.SRGBColorSpace;
-    }
     if (tiled) {
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
@@ -94,9 +91,6 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     });
     renderer.setPixelRatio(1);
     renderer.setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT, false);
-    if (THREE.SRGBColorSpace) {
-      renderer.outputColorSpace = THREE.SRGBColorSpace;
-    }
 
     if (canvas && canvas.style) {
       canvas.style.imageRendering = 'pixelated';

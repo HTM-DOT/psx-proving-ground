@@ -228,13 +228,6 @@ import { clamp, smoothstep } from '../shared/math.js';
   function buildProvingMap(scene, texFactory) {
     const g = registry;
     let pg = g.PSXProvingGround || g.ProvingGround || null;
-    if (!pg && typeof require === 'function') {
-      try {
-        pg = require('./proving_ground.js');
-      } catch (e) {
-        pg = null;
-      }
-    }
     if (!pg || typeof pg.buildTrack !== 'function') {
       throw new Error('ProvingGround module not loaded');
     }
@@ -1207,7 +1200,7 @@ import { clamp, smoothstep } from '../shared/math.js';
       // Main vertical launch chute & kicker (x in [-11, 11], z in [-128, 0])
       if (Math.abs(x) <= 11.2 && z >= -128 && z <= 0.5) {
         const edgeBlend = smoothstep(11.2, 9.6, Math.abs(x));
-        let h = 0;
+        let h;
         if (z <= -104) {
           // Elevated launch platform at 34m
           h = 34.0;
@@ -1311,6 +1304,7 @@ import { clamp, smoothstep } from '../shared/math.js';
       }
 
       // Distance marker boards (50M, 100M, 150M)
+      /** @type {[string, number][]} */
       const distLabels = [['50M', 50], ['100M', 100], ['150M', 150]];
       for (let i = 0; i < distLabels.length; i++) {
         const sb = createSignBoard(tf, distLabels[i][0], '#1e2328', '#f0ead6', '#e0a826');

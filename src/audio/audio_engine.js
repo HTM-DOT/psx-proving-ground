@@ -603,60 +603,6 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    playGlassShatter(intensity) {
-      if (!this.unlocked || !this.ctx || !this.noiseBuffer) return;
-      const nowMs = performance.now();
-      if (nowMs - this.lastGlassMs < 75) return;
-      this.lastGlassMs = nowMs;
-
-      const t = this.ctx.currentTime;
-      const k = clamp(intensity !== undefined ? intensity : 0.9, 0.25, 1.3);
-
-      // 1. Crisp high-pass crystalline noise burst (3200-7500 Hz)
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const hp = this.ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.setValueAtTime(3400, t);
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(5200, t);
-      bp.Q.value = 1.1;
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.001, t);
-      ng.gain.linearRampToValueAtTime(0.24 * k, t + 0.005);
-      ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.19);
-
-      src.connect(hp);
-      hp.connect(bp);
-      bp.connect(ng);
-      ng.connect(this.compressor);
-      src.start(t);
-      src.stop(t + 0.22);
-
-      // 2. 6 staggered high-Q sine/triangle glass shard tinkle pings over 0.25s
-      const pingFreqs = [2780, 3540, 4180, 4960, 5680, 6240];
-      for (let i = 0; i < pingFreqs.length; i++) {
-        const dt0 = i * 0.032 + Math.random() * 0.02;
-        const osc = this.ctx.createOscillator();
-        osc.type = (i % 2 === 0) ? 'sine' : 'triangle';
-        const f = pingFreqs[i] * (0.94 + Math.random() * 0.12);
-        osc.frequency.setValueAtTime(f, t + dt0);
-        osc.frequency.exponentialRampToValueAtTime(f * 0.88, t + dt0 + 0.07);
-
-        const og = this.ctx.createGain();
-        const peak = (0.095 - i * 0.01) * k;
-        og.gain.setValueAtTime(0.0001, t + dt0);
-        og.gain.linearRampToValueAtTime(peak, t + dt0 + 0.003);
-        og.gain.exponentialRampToValueAtTime(0.0001, t + dt0 + 0.075);
-
-        osc.connect(og);
-        og.connect(this.compressor);
-        osc.start(t + dt0);
-        osc.stop(t + dt0 + 0.085);
-      }
-    }
-
     playTirePop(intensity) {
       if (!this.unlocked || !this.ctx || !this.noiseBuffer) return;
       const nowMs = performance.now();

@@ -888,7 +888,7 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
       }
       // Dispose per-gadget unique geometries
       if (rootGroup && typeof rootGroup.traverse === 'function') {
-        rootGroup.traverse(function (obj) {
+        rootGroup.traverse(function (/** @type {any} */ obj) {
           if (obj.geometry && typeof obj.geometry.dispose === 'function') {
             obj.geometry.dispose();
           }

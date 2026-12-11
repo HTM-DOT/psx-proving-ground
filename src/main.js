@@ -2031,7 +2031,7 @@ import './game/survival_and_photomode.js';
         for (let ri = 0; ri < rEvs.length; ri++) {
           const ev = rEvs[ri];
           if (ev.type === 'bov_pssh' && audio.playTurboBov) audio.playTurboBov();
-          else if (ev.type === 'glass_shatter') { if (realismFX && realismFX.spawnGlassShatter) realismFX.spawnGlassShatter(wp.x, wp.y, wp.z, sim.vel.x, sim.vel.z, 34); if (audio && audio.playGlassShatter) audio.playGlassShatter(isPlayer ? 1.0 : 0.7); }
+          else if (ev.type === 'glass_shatter') { const wp = ev.worldPoint || sim.pos; if (realismFX && realismFX.spawnGlassShatter) realismFX.spawnGlassShatter(wp.x, wp.y, wp.z, sim.vel.x, sim.vel.z, 34); if (audio && audio.playGlassShatter) audio.playGlassShatter(isPlayer ? 1.0 : 0.7); }
         }
       }
       if (!rEvs || !rEvs.length) return;
@@ -2474,7 +2474,7 @@ import './game/survival_and_photomode.js';
         winchMgr.setReelIn(!!keys.KeyH);
         winchMgr.update(simDt, playerSim);
       }
-      let extrasState = null;
+      let extrasState;
       if (worldExtrasMgr) {
         extrasState = worldExtrasMgr.update(simDt, allSims, pipe.camera);
         if (audio && audio.updateTornadoWind) {
@@ -2659,7 +2659,6 @@ import './game/survival_and_photomode.js';
       getCrashCamThermal: function () { return crashCamThermal; },
       actions: actions,
       getPropsManager: function () { return propsManager; },
-      actions: actions,
       switchMap: switchMap,
       applyWeather: applyWeather
     };

@@ -32,7 +32,7 @@ import { clamp } from '../shared/math.js';
           if (parsed && Number.isFinite(parsed.kills)) bestKills = parsed.kills;
         }
       }
-    } catch (_) {}
+    } catch (_) { /* storage blocked or corrupt: start fresh */ }
 
     const survival = {
       active: false,
@@ -56,7 +56,7 @@ import { clamp } from '../shared/math.js';
             kills: survival.bestKills
           }));
         }
-      } catch (_) {}
+      } catch (_) { /* storage blocked: keep the record in memory */ }
     }
 
     function startSurvival(onSpawnWave) {
