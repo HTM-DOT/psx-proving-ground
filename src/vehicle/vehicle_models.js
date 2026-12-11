@@ -926,10 +926,10 @@ import { clamp, lerp } from '../shared/math.js';
 
     function addXRayWireframe(parentMesh) {
       const wireMat = new THREE.MeshBasicMaterial({
-        color: 0x5ce0d8,
+        color: 0xd8ecff, // faint outline only: the system-colored internals carry the X-ray view
         wireframe: true,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.16,
         depthWrite: false
       });
       const wireMesh = new THREE.Mesh(parentMesh.geometry, wireMat);
@@ -947,6 +947,10 @@ import { clamp, lerp } from '../shared/math.js';
       shininess: isCoupe ? 72 : 54,
       specular: 0xa2b6ca
     }), false);
+
+    // Inside face of every body panel: unpainted sheet steel, seen through holes and torn panels
+    const innerSheetMat = makePSX({ map: tf.metalBody || null, color: 0x8c9198, side: THREE.BackSide });
+    const innerSheetMeshes = [];
 
     const trimMat = trackExteriorMat(makePSX({
       map: tf.metalBody || null,
@@ -1756,6 +1760,10 @@ import { clamp, lerp } from '../shared/math.js';
       mesh.name = 'panel_' + id;
       mesh.position.copy(built.center);
       chassisGroup.add(mesh);
+      const innerSkin = new THREE.Mesh(built.geometry, innerSheetMat);
+      innerSkin.name = mesh.name + '_inner';
+      mesh.add(innerSkin);
+      innerSheetMeshes.push(innerSkin);
       if (addWireframe !== false) {
         addXRayWireframe(mesh);
       }
@@ -2732,8 +2740,25 @@ import { clamp, lerp } from '../shared/math.js';
       return debrisMesh;
     }
 
+    // X-ray tints internals by system so the drivetrain reads at a glance through the clear shell
+    let xraySystemMats = null;
+    function applyXRaySystemColors(on) {
+      if (!xraySystemMats) {
+        xraySystemMats = [
+          [engineMat, 0xff8a1e], [valveCoverMat, 0xffa94a], [radiatorMat, 0xffc857], [exhaustMat, 0xd2662a], // engine
+          [springMat, 0xf4e23c], [caliperMat, 0xd6f04a],                                                     // suspension
+          [frameMat, 0x3cd8ec], [steelTubeMat, 0x3cd8ec],                                                    // chassis
+          [tankMat, 0xff3cc8],                                                                               // fuel
+        ].filter((r) => r[0] && r[0].color).map((r) => ({ mat: r[0], tint: new THREE.Color(r[1]), orig: r[0].color.clone() }));
+      }
+      for (const r of xraySystemMats) r.mat.color.copy(on ? r.tint : r.orig);
+      if (!on) applyCurrentPaint(); // thermal / police colors win back the frame
+    }
+
     function setXRay(enabled) {
       xrayEnabled = Boolean(enabled);
+      applyXRaySystemColors(xrayEnabled);
+      for (let i = 0; i < innerSheetMeshes.length; i++) innerSheetMeshes[i].visible = !xrayEnabled;
       for (let i = 0; i < exteriorMaterialRecords.length; i++) {
         const rec = exteriorMaterialRecords[i];
         if (xrayEnabled) {
