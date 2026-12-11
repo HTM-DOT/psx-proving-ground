@@ -55,8 +55,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
   function finalizeTexture(canvas, tiled) {
     const tex = new THREE.CanvasTexture(canvas);
     tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
+    // Tiled surfaces get mipmaps: texels stay chunky up close, distant ground stops shimmering
+    tex.minFilter = tiled ? THREE.NearestMipmapLinearFilter : THREE.NearestFilter;
+    tex.generateMipmaps = !!tiled;
     if (tiled) {
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
@@ -912,8 +913,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       t.wrapS = THREE.RepeatWrapping;
       t.wrapT = THREE.RepeatWrapping;
       t.magFilter = THREE.NearestFilter;
-      t.minFilter = THREE.NearestFilter;
-      t.generateMipmaps = false;
+      t.minFilter = THREE.NearestMipmapLinearFilter;
+      t.generateMipmaps = true;
       t.repeat.set(rx, ry);
       t.needsUpdate = true;
       return t;

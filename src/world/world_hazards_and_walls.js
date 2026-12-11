@@ -77,8 +77,8 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
     ctx.putImageData(img, 0, 0);
     const tex = new THREE.CanvasTexture(c);
     tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
+    tex.minFilter = THREE.NearestMipmapLinearFilter;
+    tex.generateMipmaps = true;
     tex.needsUpdate = true;
     return tex;
   }
@@ -124,8 +124,8 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(4, 4);
     tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
+    tex.minFilter = THREE.NearestMipmapLinearFilter;
+    tex.generateMipmaps = true;
     tex.needsUpdate = true;
     return tex;
   }
@@ -174,8 +174,8 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
     tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(3, 3);
     tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
+    tex.minFilter = THREE.NearestMipmapLinearFilter;
+    tex.generateMipmaps = true;
     tex.needsUpdate = true;
     return tex;
   }
