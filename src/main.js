@@ -7,6 +7,7 @@ import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
 import { createTouchControls, isTouchDevice } from './input/touch.js';
 import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
+import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
@@ -1138,6 +1139,8 @@ import './game/survival_and_photomode.js';
     let pendingMapId = null;
     let outOfBoundsSec = 0;
     let traffic = null;
+    let minimap = null;
+    let forceMapRebuild = false;
     const promoted = []; // traffic cars a crash turned into physics cars: {sim, vis}
     const PROMOTED_MAX = 3;
     let currentWeatherId = 'day';
@@ -1281,6 +1284,7 @@ import './game/survival_and_photomode.js';
       if (!sandboxDrawer) return;
       sandboxDrawer.syncState({
         mapId: currentMapId,
+        worldSeed: worldSeed,
         specKey: playerSpecKey,
         weatherId: currentWeatherId,
         aiCount: aiFleet ? aiFleet.getCount() : 0,
@@ -1375,7 +1379,20 @@ import './game/survival_and_photomode.js';
       return true;
     }
 
+    function setWorldSeed(seed) {
+      worldSeed = normalizeSeed(seed);
+      try { localStorage.setItem(WORLD_SEED_KEY, String(worldSeed)); } catch { /* storage may be blocked */ }
+      forceMapRebuild = currentMapId === 'cityCross'; // same map, new world
+      switchMap('cityCross');
+    }
+
+    function rebuildMinimap() {
+      if (minimap) { minimap.dispose(); minimap = null; }
+      if (track && track.update && track.region) minimap = createMinimap(track.region, hudRoot, { touch: isTouchDevice(window) });
+    }
+
     function rebuildTraffic() {
+      rebuildMinimap();
       if (traffic) { traffic.dispose(); traffic = null; }
       while (promoted.length) releasePromoted(promoted.pop());
       if (track && track.update && track.region) {
@@ -1385,7 +1402,7 @@ import './game/survival_and_photomode.js';
 
     function switchMap(newMapId) {
       pendingMapId = newMapId;
-      if (newMapId === currentMapId && track) { showLoading(false); return; }
+      if (newMapId === currentMapId && track && !forceMapRebuild) { showLoading(false); return; }
       if (newMapId === 'cityCross' && !(worldRegion && worldRegion.seed === worldSeed)) {
         showLoading(true);
         loadRegion(worldSeed, worldDetail).then(function (r) {
@@ -1399,6 +1416,7 @@ import './game/survival_and_photomode.js';
         return;
       }
       showLoading(false);
+      forceMapRebuild = false;
       currentMapId = newMapId;
       if (propsManager && propsManager.dispose) propsManager.dispose();
       if (track && track.dispose) track.dispose();
@@ -1652,6 +1670,13 @@ import './game/survival_and_photomode.js';
     if (root.PSXSandboxWeather && root.PSXSandboxWeather.createSandboxDrawer) {
       sandboxDrawer = root.PSXSandboxWeather.createSandboxDrawer(hudRoot, {
         onSelectMap: function (mId) { unlockAudio(); switchMap(mId); },
+        onApplySeed: function (v) { if (String(v).trim()) setWorldSeed(String(v).trim()); },
+        onNewSeed: function () { setWorldSeed(Math.floor(Math.random() * 4294967295)); },
+        onOpenMap: function () {
+          if (!minimap) return;
+          if (sandboxDrawer) sandboxDrawer.setOpen(false);
+          minimap.openFullMap();
+        },
         onSelectCar: function (spec) { actions.selectCar(spec); },
         onSelectWeather: function (wId) { unlockAudio(); applyWeather(wId); },
         onSelectAICount: function (cnt) {
@@ -2599,6 +2624,7 @@ import './game/survival_and_photomode.js';
         }
       }
       if (traffic) traffic.update(playerSim.pos.x, playerSim.pos.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }));
+      if (minimap) minimap.update(playerSim.pos.x, playerSim.pos.z, playerSim.yaw);
       debrisManager.step(simDt, track);
 
       const allSims = aiFleet ? aiFleet.getAllSims(playerSim) : [playerSim];

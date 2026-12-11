@@ -254,8 +254,44 @@ import { registry } from '../registry.js';
       { label: 'MOUNTAIN TOUGE', value: 'touge' },
       { label: 'ARENA DERBY', value: 'derby' },
       { label: 'MEGA RAMP', value: 'megaRamp' },
-      { label: 'CITY', value: 'cityCross' }
+      { label: 'OPEN REGION', value: 'cityCross' }
     ], function (v) { if (callbacks.onSelectMap) callbacks.onSelectMap(v); });
+
+    // open region: map view and world seed
+    const seedSec = document.createElement('div');
+    seedSec.className = 'sb-sec';
+    const seedLbl = document.createElement('div');
+    seedLbl.className = 'sb-sec-title';
+    seedLbl.textContent = 'OPEN REGION SEED';
+    const seedGrid = document.createElement('div');
+    seedGrid.className = 'sb-grid';
+    const seedInput = document.createElement('input');
+    seedInput.type = 'text';
+    seedInput.className = 'sb-seed';
+    seedInput.maxLength = 24;
+    seedInput.setAttribute('aria-label', 'World seed');
+    seedInput.addEventListener('keydown', function (e) {
+      e.stopPropagation(); // typing a seed must not drive the car or toggle menus
+      if (e.key === 'Enter' && callbacks.onApplySeed) callbacks.onApplySeed(seedInput.value);
+    });
+    seedGrid.appendChild(seedInput);
+    /** @type {Array<{label: string, cb: () => void}>} */
+    const seedButtons = [
+      { label: 'APPLY SEED', cb: function () { if (callbacks.onApplySeed) callbacks.onApplySeed(seedInput.value); } },
+      { label: 'NEW SEED', cb: function () { if (callbacks.onNewSeed) callbacks.onNewSeed(); } },
+      { label: 'MAP VIEW', cb: function () { if (callbacks.onOpenMap) callbacks.onOpenMap(); } }
+    ];
+    for (const { label, cb } of seedButtons) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sb-btn';
+      b.textContent = label;
+      b.addEventListener('click', cb);
+      seedGrid.appendChild(b);
+    }
+    seedSec.appendChild(seedLbl);
+    seedSec.appendChild(seedGrid);
+    body.appendChild(seedSec);
 
     addSection('VEHICLE', 'car', [
       { label: 'SEDAN 92', value: 'sedan90' },
@@ -437,6 +473,7 @@ import { registry } from '../registry.js';
         rideHeightScale: state.rideHeightScale || 1.0,
         tireCompound: state.tireCompound || 'street'
       };
+      if (state.worldSeed != null && document.activeElement !== seedInput) seedInput.value = String(state.worldSeed);
       const keys = Object.keys(mapKeys);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];

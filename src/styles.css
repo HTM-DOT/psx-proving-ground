@@ -447,3 +447,24 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
 #psx-loading.on::after { content: ''; width: 10px; height: 10px; margin-left: 14px; background: #d9a02b; animation: psx-blink 0.6s steps(2) infinite; }
 @keyframes psx-blink { to { visibility: hidden; } }
 #psx-fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 55; }
+
+/* open region: minimap, full map, seed field */
+#psx-minimap {
+  position: absolute; right: 14px; top: 142px; border-radius: 50%;
+  pointer-events: none; image-rendering: pixelated; z-index: 5;
+}
+#psx-fullmap {
+  position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; background: rgba(6, 8, 12, 0.88);
+}
+#psx-fullmap.fm-hidden { display: none; }
+#psx-fullmap canvas {
+  width: min(92vw, 86vh); height: min(92vw, 86vh); image-rendering: pixelated;
+  border: 3px solid #f4f6f8; box-shadow: 0 0 0 3px #111;
+}
+#psx-fullmap .fm-hint { margin-top: 8px; color: #ffd23f; font: bold 13px "Courier New", monospace; letter-spacing: 2px; }
+.sb-seed {
+  grid-column: 1 / -1; font: bold 13px "Courier New", monospace; padding: 6px 8px;
+  background: #0d1016; color: #f4f6f8; border: 2px solid #3a4250; text-transform: uppercase;
+}
+@media (pointer: coarse) { #psx-minimap { top: 112px; right: 8px; } }

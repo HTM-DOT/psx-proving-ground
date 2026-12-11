@@ -157,6 +157,7 @@ export function createTraffic(region, scene, opts) {
     const mat = p && p.makePSXMaterial ? p.makePSXMaterial({ vertexColors: true }) : new THREE.MeshLambertMaterial({ vertexColors: true });
     meshes = SHAPES.map((sh) => {
       const m = new THREE.InstancedMesh(shapeGeometry(sh), mat, opts.count);
+      m.setColorAt(0, new THREE.Color(1, 1, 1)); // all three share one material/program, so each needs instanceColor from the start
       m.count = 0;
       m.frustumCulled = false;
       m.name = 'traffic-' + sh.name;

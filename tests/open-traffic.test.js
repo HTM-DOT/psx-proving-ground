@@ -53,6 +53,13 @@ describe('ambient traffic', () => {
       else expect(t.cars().find((c) => c.id === target.id)).toBeDefined();
     }
   });
+  it('gives every traffic mesh an instance colour from the start (shared material program)', () => {
+    const added = [];
+    const t = createTraffic(region, { add: (m) => added.push(m), remove() {} }, { count: 16, seed: 9, onPromote: () => false });
+    expect(added.length).toBe(3);
+    for (const m of added) expect(m.instanceColor).toBeTruthy();
+    t.dispose();
+  });
   it('is deterministic for a seed', () => {
     const run = () => { const t = createTraffic(region, null, { count: 16, seed: 9, onPromote: () => false }); for (let f = 0; f < 120; f++) t.update(f, 0, DT, null); return JSON.stringify(t.cars()); };
     expect(run()).toBe(run());
