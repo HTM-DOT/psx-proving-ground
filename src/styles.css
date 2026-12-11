@@ -394,3 +394,23 @@ canvas {
 @media (max-width: 720px) {
   .hud-tc { top: 150px; }
 }
+
+/* ---- touch controls (src/input/touch.js) ---- */
+#psx-touch { position: fixed; inset: 0; z-index: 30; pointer-events: none; user-select: none; -webkit-user-select: none; }
+#psx-touch .t-steer { position: absolute; left: 0; top: 22%; width: 50%; bottom: 0; pointer-events: auto; touch-action: none; }
+#psx-touch .t-knob { position: fixed; width: 76px; height: 76px; border-radius: 50%; border: 3px solid rgba(240,232,200,.55);
+  background: radial-gradient(circle, rgba(255,214,90,.55) 0 22%, rgba(20,22,28,.35) 24%); transform: translate(-50%,-50%);
+  opacity: 0; transition: opacity .12s; pointer-events: none; }
+#psx-touch .t-knob.on { opacity: 1; }
+#psx-touch .t-btn { position: absolute; pointer-events: auto; touch-action: none; display: grid; place-items: center; padding: 0;
+  color: #f0e8c8; background: rgba(18,20,26,.62); border: 2px solid rgba(240,232,200,.4); border-radius: 14px;
+  box-shadow: 0 3px 0 rgba(0,0,0,.5); -webkit-tap-highlight-color: transparent; }
+#psx-touch .t-btn svg { width: 60%; height: 60%; }
+#psx-touch .t-btn.down { background: rgba(255,196,60,.75); color: #1a1408; transform: translateY(2px); box-shadow: none; }
+#psx-touch .t-gas { right: 18px; bottom: 22px; width: 92px; height: 132px; }
+#psx-touch .t-brake { right: 122px; bottom: 22px; width: 84px; height: 96px; }
+#psx-touch .t-hand { right: 122px; bottom: 130px; width: 84px; height: 52px; }
+#psx-touch .t-top { position: absolute; right: 12px; top: 50%; transform: translateY(-100%); display: flex; flex-direction: column; gap: 10px; }
+#psx-touch .t-small { position: static; width: 52px; height: 52px; border-radius: 50%; }
+/* the pedals own the bottom corners on touch screens */
+body.psx-touch .hud-bl, body.psx-touch .hud-br { display: none; }

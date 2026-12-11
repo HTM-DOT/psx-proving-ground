@@ -3,6 +3,8 @@ import { registry } from './registry.js';
 import { clamp, wrapAngle } from './shared/math.js';
 import { createHorizon } from './render/horizon.js';
 import { liftOverCar } from './shared/camera.js';
+import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
+import { createTouchControls } from './input/touch.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1156,6 +1158,7 @@ import './game/survival_and_photomode.js';
     let crashCamEnabled = true;
     let thermalVisionEnabled = false;
     let smoothKbSteer = 0;
+    let smoothKbThrottle = 0;
 
     function buildActiveMap(mapId) {
       horizon.setMap(mapId);
@@ -1443,6 +1446,7 @@ import './game/survival_and_photomode.js';
           replaySys.clear();
         }
         smoothKbSteer = 0;
+        smoothKbThrottle = 0;
         camShake = 0;
         debrisManager.clearAll();
         particles.clear();
@@ -1527,6 +1531,14 @@ import './game/survival_and_photomode.js';
         lastCamInputSec = -10.0;
       }
     };
+
+    const touchInput = createTouchControls(actions);
+    if (touchInput.active) {
+      // phones: half the smoke/dust particles keeps the frame rate up
+      const emitAll = particles.emit.bind(particles);
+      let emitN = 0;
+      particles.emit = function (...a) { if ((emitN++ & 1) === 0) return emitAll(...a); };
+    }
 
     const hud = buildPixelHUD(hudRoot, actions, track);
 
@@ -1690,7 +1702,7 @@ import './game/survival_and_photomode.js';
 
     function isUiTarget(target) {
       if (!target || !target.closest) return false;
-      return !!(target.closest('button') || target.closest('input') || target.closest('#psx-sandbox-drawer') || target.closest('#psx-replay-bar'));
+      return !!(target.closest('button') || target.closest('input') || target.closest('#psx-touch') || target.closest('#psx-sandbox-drawer') || target.closest('#psx-replay-bar'));
     }
 
     // Free 360-degree camera orbit & zoom across ALL 4 camera modes (left/right drag + wheel)
@@ -2429,28 +2441,20 @@ import './game/survival_and_photomode.js';
         return;
       }
 
-      const kbThrottle = (keys.KeyW || keys.ArrowUp) ? 1 : 0;
+      smoothKbThrottle = kbThrottleStep(smoothKbThrottle, (keys.KeyW || keys.ArrowUp) ? 1 : 0, clampedDt);
+      const kbThrottle = smoothKbThrottle;
       const kbBrake = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
       const steerL = (keys.KeyA || keys.ArrowLeft) ? 1 : 0;
       const steerR = (keys.KeyD || keys.ArrowRight) ? 1 : 0;
-      const rawKbSteer = steerR - steerL;
       const curSpdMs = playerSim ? Math.hypot(playerSim.vel.x, playerSim.vel.z) : 0;
-      const spdFrac = clamp(curSpdMs / 34.0, 0, 1);
-      if (rawKbSteer === 0) {
-        const recenterRate = 15.5 * clampedDt;
-        if (Math.abs(smoothKbSteer) <= recenterRate) smoothKbSteer = 0;
-        else smoothKbSteer -= Math.sign(smoothKbSteer) * recenterRate;
-      } else {
-        const opposing = (smoothKbSteer !== 0) && (Math.sign(rawKbSteer) !== Math.sign(smoothKbSteer));
-        const attackRate = opposing ? 20.0 : (11.5 - spdFrac * 2.8);
-        smoothKbSteer = clamp(smoothKbSteer + rawKbSteer * attackRate * clampedDt, -1, 1);
-      }
+      smoothKbSteer = kbSteerStep(smoothKbSteer, steerR - steerL, curSpdMs, clampedDt);
       const kbHandbrake = keys.Space ? 1 : 0;
 
-      controls.throttle = Math.max(kbThrottle, gpInput.throttle);
-      controls.brake = Math.max(kbBrake, gpInput.brake);
-      controls.steer = Math.abs(gpInput.steer) > 0.001 ? gpInput.steer : smoothKbSteer;
-      controls.handbrake = Math.max(kbHandbrake, gpInput.handbrake);
+      controls.throttle = Math.max(kbThrottle, gpInput.throttle, touchInput.throttle);
+      controls.brake = Math.max(kbBrake, gpInput.brake, touchInput.brake);
+      controls.steer = Math.abs(gpInput.steer) > 0.001 ? gpInput.steer
+        : (Math.abs(touchInput.steer) > 0.001 ? touchInput.steer : smoothKbSteer);
+      controls.handbrake = Math.max(kbHandbrake, gpInput.handbrake, touchInput.handbrake);
       controls.nitro = (keys.ShiftLeft || keys.ShiftRight || keys.KeyN) ? 1 : 0;
 
       const aiSims = aiFleet ? aiFleet.getAISims() : [];
