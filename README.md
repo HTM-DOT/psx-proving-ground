@@ -28,7 +28,11 @@ It runs in any modern desktop browser. Once loaded it needs no install and no ne
 | O | Photo mode · P replay |
 | M | Mute |
 
-Gamepads also work, with rumble where the browser supports it.
+**Title screen:** the big play button drives; the car, map and gear buttons pick a vehicle, a map and open the sandbox menu (hover or hold a button to see its name). Keyboard: Enter/Space to drive, arrows to change car and map.
+
+**Controller:** right trigger / A accelerate, left trigger / X brake, B or RB handbrake, left stick steer, right stick camera, Y camera, LB X-ray, Start reset, Back slow motion, d-pad up/down car and AI mode. Crashes rumble.
+
+**Phone / tablet:** drag anywhere on the left half to steer (the wheel centres where your finger lands), pedals on the right (gas, brake, handbrake P), round buttons for camera, X-ray and reset.
 
 ## Development
 
