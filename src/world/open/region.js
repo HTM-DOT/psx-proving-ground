@@ -61,7 +61,10 @@ export function deserializeRegion(d) {
 }
 
 const cache = new Map();
+const CACHE_MAX = 2;
 let ticket = 0;
+/** @type {{worker: any, resolve: (v: any) => void} | null} */
+let inflight = null;
 
 function defaultWorker() {
   if (typeof Worker === 'undefined') return null;
@@ -75,18 +78,34 @@ function defaultWorker() {
  */
 export function loadRegion(seed, detail, opts = {}) {
   const my = ++ticket;
+  // a newer request supersedes the one in flight: stop its worker and answer it with null
+  if (inflight) { inflight.worker.terminate(); inflight.resolve(null); inflight = null; }
   const useCache = opts.cache !== false;
   const k = seed + '|' + detail;
-  if (useCache && cache.has(k)) return Promise.resolve(cache.get(k));
-  const worker = (opts.makeWorker || defaultWorker)();
+  if (useCache && cache.has(k)) {
+    const hit = cache.get(k);
+    cache.delete(k); cache.set(k, hit); // most recent last
+    return Promise.resolve(hit);
+  }
   const done = (region) => {
-    if (useCache) cache.set(k, region);
+    if (useCache) {
+      cache.set(k, region);
+      while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value); // regions are ~10 MB each
+    }
     return my === ticket ? region : null;
   };
-  if (!worker) return new Promise((res) => setTimeout(() => res(done(generateRegion(seed, detail))), 0));
-  return new Promise((res, rej) => {
-    worker.onmessage = (ev) => { worker.terminate(); res(done(deserializeRegion(ev.data))); };
-    worker.onerror = (err) => { worker.terminate(); rej(err); };
+  const onMain = () => new Promise((res) => setTimeout(() => res(done(generateRegion(seed, detail))), 0));
+  const worker = (opts.makeWorker || defaultWorker)();
+  if (!worker) return onMain();
+  return new Promise((res) => {
+    const finish = (v) => { if (inflight && inflight.worker === worker) inflight = null; res(v); };
+    inflight = { worker, resolve: res };
+    worker.onmessage = (ev) => { worker.terminate(); finish(done(deserializeRegion(ev.data))); };
+    // e.g. a browser without module workers: build it here instead
+    worker.onerror = () => { worker.terminate(); if (inflight && inflight.worker === worker) inflight = null; onMain().then(res); };
     worker.postMessage({ seed, detail });
   });
 }
+
+/** Number of regions kept in the session cache (for tests). */
+export function regionCacheSize() { return cache.size; }

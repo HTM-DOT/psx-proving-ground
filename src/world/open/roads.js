@@ -34,31 +34,10 @@ export function generateRoads(terrain, seed) {
     nodeKey.set(k, n);
     return n;
   }
-  function profile(pts, kind) {
-    // terrain-following elevation, smoothed, then grade-limited both ways
-    const ys = pts.map((p) => Math.max(1.2, terrain.sample(p.x, p.z)));
-    const sm = ys.map((_, i) => {
-      let s = 0, c = 0;
-      for (let k = Math.max(0, i - 3); k <= Math.min(ys.length - 1, i + 3); k++) { s += ys[k]; c++; }
-      return s / c;
-    });
-    const g = MAX_GRADE[kind];
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 1; i < sm.length; i++) {
-        const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
-        sm[i] = Math.min(sm[i - 1] + g * d, Math.max(sm[i - 1] - g * d, sm[i]));
-      }
-      for (let i = sm.length - 2; i >= 0; i--) {
-        const d = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
-        sm[i] = Math.min(sm[i + 1] + g * d, Math.max(sm[i + 1] - g * d, sm[i]));
-      }
-    }
-    return pts.map((p, i) => ({ x: p.x, y: sm[i], z: p.z }));
-  }
   function addEdge(a, b, kind, mid) {
     if (a === b) return null;
     const raw = [{ x: a.x, z: a.z }].concat(mid || [], [{ x: b.x, z: b.z }]);
-    const e = { id: edges.length, a: a.id, b: b.id, kind, width: WIDTH[kind], pts: profile(raw, kind) };
+    const e = { id: edges.length, a: a.id, b: b.id, kind, width: WIDTH[kind], pts: raw.map((p) => ({ x: p.x, y: 0, z: p.z })) }; // heights are set once the network is complete
     edges.push(e);
     return e;
   }
@@ -285,6 +264,29 @@ export function generateRoads(terrain, seed) {
     const f = addNode(x, z);
     addEdge(j, f, 'dirt', subdiv(j, f, 40));
     farms.push(f);
+  }
+
+  // One road surface for the whole network: every point takes its height from the same
+  // smoothed terrain, so edges meeting at a node, and roads crossing without one, agree.
+  // Grade limiting then works on the interior only, with both ends pinned.
+  const roadY = (x, z) => {
+    let sum = 0;
+    for (const dx of [-18, 0, 18]) for (const dz of [-18, 0, 18]) sum += Math.max(1.2, terrain.sample(x + dx, z + dz));
+    return sum / 9;
+  };
+  for (const e of edges) {
+    const P = e.pts, y = P.map((p) => roadY(p.x, p.z)), g = MAX_GRADE[e.kind];
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 1; i < y.length - 1; i++) {
+        const d = Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z);
+        y[i] = Math.min(y[i - 1] + g * d, Math.max(y[i - 1] - g * d, y[i]));
+      }
+      for (let i = y.length - 2; i >= 1; i--) {
+        const d = Math.hypot(P[i + 1].x - P[i].x, P[i + 1].z - P[i].z);
+        y[i] = Math.min(y[i + 1] + g * d, Math.max(y[i + 1] - g * d, y[i]));
+      }
+    }
+    e.pts = P.map((p, i) => ({ x: p.x, y: y[i], z: p.z }));
   }
 
   // drop nodes nobody uses (e.g. village ends that ran into water)

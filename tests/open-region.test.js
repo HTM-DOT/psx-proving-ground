@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeSeed, generateRegion, loadRegion, serializeRegion } from '../src/world/open/region.js';
+import { normalizeSeed, generateRegion, loadRegion, serializeRegion, regionCacheSize } from '../src/world/open/region.js';
 
 describe('seed normalization', () => {
   it('hashes words stably and clamps numbers to uint32', () => {
@@ -51,6 +51,31 @@ describe('region', () => {
     expect(r1).toBeNull();
     expect(r2.seed).toBe(12);
     expect(r2.ground.sampleHeight(0, 0)).toBe(generateRegion(12, 'low').ground.sampleHeight(0, 0));
+  });
+  it('terminates the worker of a request that was superseded', async () => {
+    const made = [];
+    const makeWorker = () => {
+      const w = { onmessage: null, onerror: null, terminated: false, postMessage() {}, terminate() { w.terminated = true; } };
+      made.push(w);
+      return w;
+    };
+    const first = loadRegion(21, 'low', { makeWorker, cache: false });
+    loadRegion(22, 'low', { makeWorker, cache: false });
+    expect(made[0].terminated).toBe(true);
+    expect(await first).toBeNull();
+    made[1].terminate();
+  });
+  it('keeps at most two regions cached', async () => {
+    for (const seed of [31, 32, 33, 34, 35]) await loadRegion(seed, 'low');
+    expect(regionCacheSize()).toBeLessThanOrEqual(2);
+  });
+  it('generates on the main thread when the worker fails', async () => {
+    const makeWorker = () => {
+      const w = { onmessage: null, onerror: null, postMessage() { setTimeout(() => w.onerror && w.onerror(new Error('no module workers')), 0); }, terminate() {} };
+      return w;
+    };
+    const r = await loadRegion(41, 'low', { makeWorker, cache: false });
+    expect(r.seed).toBe(41);
   });
   it('falls back to generating on the main thread without workers', async () => {
     const r = await loadRegion(77, 'low');
