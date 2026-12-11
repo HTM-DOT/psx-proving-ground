@@ -415,3 +415,28 @@ canvas {
 /* the pedals own the bottom corners on touch screens */
 body.psx-touch .hud-bl, body.psx-touch .hud-br { display: none; }
 body.psx-cockpit .hud-tr { display: none; }
+
+/* ---- title screen (src/ui/title.js) ---- */
+body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
+#psx-title { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: 7vh 16px 9vh; background: linear-gradient(180deg, rgba(10,12,18,.72) 0%, rgba(10,12,18,0) 38%, rgba(10,12,18,0) 60%, rgba(10,12,18,.8) 100%);
+  font-family: monospace; color: #f0e8c8; transition: opacity .35s; image-rendering: pixelated; }
+#psx-title.tt-out { opacity: 0; pointer-events: none; }
+#psx-title .tt-logo { display: flex; flex-direction: column; align-items: center; line-height: .9; text-shadow: 4px 4px 0 #1a1408, 0 0 18px rgba(255,190,60,.35); }
+#psx-title .tt-psx { font-size: clamp(56px, 13vw, 132px); font-weight: 900; letter-spacing: .08em; color: #ffcf4a; font-style: italic; }
+#psx-title .tt-name { font-size: clamp(16px, 3.6vw, 34px); font-weight: 700; letter-spacing: .32em; margin-top: 6px; }
+#psx-title .tt-now { margin-top: auto; margin-bottom: 18px; display: flex; flex-direction: column; align-items: center; gap: 4px;
+  font-size: clamp(12px, 2vw, 16px); letter-spacing: .18em; text-shadow: 2px 2px 0 #000; }
+#psx-title .tt-map { opacity: .7; }
+#psx-title .tt-row { display: flex; gap: clamp(12px, 3vw, 28px); align-items: center; }
+#psx-title .tt-btn { position: relative; width: clamp(64px, 14vw, 92px); height: clamp(64px, 14vw, 92px); padding: 0; display: grid; place-items: center;
+  color: #f0e8c8; background: rgba(20,22,28,.78); border: 3px solid rgba(240,232,200,.55); border-radius: 18px; cursor: pointer;
+  box-shadow: 0 5px 0 rgba(0,0,0,.6); transition: transform .08s, background .12s; -webkit-tap-highlight-color: transparent; }
+#psx-title .tt-btn svg { width: 54%; height: 54%; }
+#psx-title .tt-main { width: clamp(84px, 18vw, 120px); height: clamp(84px, 18vw, 120px); background: #ffcf4a; color: #1a1408; border-color: #fff3c4; }
+#psx-title .tt-btn:hover, #psx-title .tt-btn:focus-visible { transform: translateY(-3px); outline: none; border-color: #ffcf4a; }
+#psx-title .tt-btn:active { transform: translateY(3px); box-shadow: none; }
+#psx-title .tt-tip { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); padding: 3px 8px; white-space: nowrap;
+  font-size: 13px; letter-spacing: .14em; text-transform: uppercase; background: #0e1014; border: 2px solid #ffcf4a; color: #ffcf4a;
+  opacity: 0; pointer-events: none; transition: opacity .12s; }
+#psx-title .tt-btn:hover .tt-tip, #psx-title .tt-btn:focus-visible .tt-tip, #psx-title .tt-btn:active .tt-tip { opacity: 1; }

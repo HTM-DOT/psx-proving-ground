@@ -5,6 +5,7 @@ import { createHorizon } from './render/horizon.js';
 import { liftOverCar } from './shared/camera.js';
 import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
 import { createTouchControls } from './input/touch.js';
+import { createTitleScreen } from './ui/title.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1542,6 +1543,22 @@ import './game/survival_and_photomode.js';
       particles.emit = function (...a) { if ((emitN++ & 1) === 0) return emitAll(...a); };
     }
 
+    // title screen over the live scene: orbit camera slowly circles the car until Drive
+    const MAPS = (root.PSXMapsRegistry && root.PSXMapsRegistry.MAP_LIST) || [];
+    camIndex = 3;
+    const titleScreen = createTitleScreen({
+      onDrive: function () { unlockAudio(); camIndex = 0; if (cockpit) cockpit.setVisible(false); },
+      onVehicle: function () { actions.toggleCar(); return playerSim.spec.name; },
+      onMap: function () {
+        const i = MAPS.findIndex(function (m) { return m.id === currentMapId; });
+        if (MAPS.length) switchMap(MAPS[(i + 1) % MAPS.length].id);
+        return '';
+      },
+      onOptions: function () { actions.toggleSandbox(); },
+      vehicleName: function () { return playerSim ? playerSim.spec.name : ''; },
+      mapName: function () { const m = MAPS.find(function (x) { return x.id === currentMapId; }); return m ? m.name : ''; }
+    });
+
     const hud = buildPixelHUD(hudRoot, actions, track);
 
     if (root.PSXSandboxWeather && root.PSXSandboxWeather.createSandboxDrawer) {
@@ -2257,7 +2274,7 @@ import './game/survival_and_photomode.js';
       const keyCamYaw = (keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0);
       const stickYaw = -gpInput.camX;
       const stickPitch = gpInput.camY;
-      const yawRate = keyCamYaw * 1.9 + stickYaw * 2.4;
+      const yawRate = keyCamYaw * 1.9 + stickYaw * 2.4 + (titleScreen.open ? 0.32 : 0);
       const pitchRate = stickPitch * 1.5;
 
       if (Math.abs(yawRate) > 0.001 || Math.abs(pitchRate) > 0.001) {
@@ -2458,6 +2475,11 @@ import './game/survival_and_photomode.js';
         : (Math.abs(touchInput.steer) > 0.001 ? touchInput.steer : smoothKbSteer);
       controls.handbrake = Math.max(kbHandbrake, gpInput.handbrake, touchInput.handbrake);
       controls.nitro = (keys.ShiftLeft || keys.ShiftRight || keys.KeyN) ? 1 : 0;
+      if (titleScreen.open) {
+        // gamepad A / right trigger starts from the title; nothing drives the car behind it
+        if (gpInput.throttle > 0.5) titleScreen.close();
+        controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = 0; controls.nitro = 0;
+      }
 
       const aiSims = aiFleet ? aiFleet.getAISims() : [];
       playerSim.step(simDt, controls, track, aiSims);
