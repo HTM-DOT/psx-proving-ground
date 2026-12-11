@@ -158,7 +158,7 @@ import { clamp, smoothstep } from '../shared/math.js';
       return { surface: 'dirt', grip: 0.72, roughness: 0.20 };
     }
 
-    // Default: Gridmap concrete patio, suspension strip, jump ramp
+    // Default: grid concrete patio, suspension strip, jump ramp
     return { surface: 'concrete', grip: 0.98, roughness: 0.04 };
   }
 
@@ -208,7 +208,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: 0.0, cy: 2.2, cz: -96.5,
         hx: 11.5, hy: 2.2, hz: 1.6,
         yaw: 0.0, solid: true,
-        label: 'Muro de Impacto Frontal'
+        label: 'Frontal Impact Wall'
       },
       // Side-Impact Steel Pillars (East of central straight)
       {
@@ -217,7 +217,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: 15.0, cy: 2.4, cz: -20.0,
         hx: 0.52, hy: 2.4, hz: 0.52,
         yaw: 0.0, solid: true,
-        label: 'Pilar de Impacto Lateral 1'
+        label: 'Side Impact Pillar 1'
       },
       {
         id: 'impact_pillar_2',
@@ -225,7 +225,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: 15.0, cy: 2.4, cz: -4.0,
         hx: 0.52, hy: 2.4, hz: 0.52,
         yaw: 0.0, solid: true,
-        label: 'Pilar de Impacto Lateral 2'
+        label: 'Side Impact Pillar 2'
       },
       {
         id: 'impact_pillar_3',
@@ -233,7 +233,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: 15.0, cy: 2.4, cz: 12.0,
         hx: 0.52, hy: 2.4, hz: 0.52,
         yaw: 0.0, solid: true,
-        label: 'Pilar de Impacto Lateral 3'
+        label: 'Side Impact Pillar 3'
       },
       // Slalom Bollards (West of central straight)
       {
@@ -242,7 +242,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: -17.0, cy: 0.9, cz: 8.0,
         hx: 0.48, hy: 0.9, hz: 0.48,
         yaw: 0.0, solid: true,
-        label: 'Balizador de Slalom 1'
+        label: 'Slalom Marker 1'
       },
       {
         id: 'slalom_bollard_2',
@@ -250,7 +250,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: -17.0, cy: 0.9, cz: 22.0,
         hx: 0.48, hy: 0.9, hz: 0.48,
         yaw: 0.0, solid: true,
-        label: 'Balizador de Slalom 2'
+        label: 'Slalom Marker 2'
       },
       {
         id: 'slalom_bollard_3',
@@ -258,7 +258,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: -17.0, cy: 0.9, cz: 36.0,
         hx: 0.48, hy: 0.9, hz: 0.48,
         yaw: 0.0, solid: true,
-        label: 'Balizador de Slalom 3'
+        label: 'Slalom Marker 3'
       },
       // Overhead Gantry Footings (clear of the 22m asphalt lane)
       {
@@ -300,7 +300,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: RAMP_X_MIN - 0.35, cy: 2.0, cz: 27.0,
         hx: 0.35, hy: 2.0, hz: 11.2,
         yaw: 0.0, solid: true,
-        label: 'Guarda-Corpo Rampa Oeste'
+        label: 'Ramp Guardrail West'
       },
       {
         id: 'ramp_side_east',
@@ -308,7 +308,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: RAMP_X_MAX + 0.35, cy: 2.0, cz: 27.0,
         hx: 0.35, hy: 2.0, hz: 11.2,
         yaw: 0.0, solid: true,
-        label: 'Guarda-Corpo Rampa Leste'
+        label: 'Ramp Guardrail East'
       },
       {
         id: 'deck_side_west',
@@ -333,7 +333,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         cx: 58.0, cy: 4.5, cz: -58.0,
         hx: 4.2, hy: 4.5, hz: 4.2,
         yaw: 0.0, solid: true,
-        label: 'Torre de Telemetria'
+        label: 'Telemetry Tower'
       },
       // Perimeter Concrete Jersey Barriers (260m x 260m arena)
       {
@@ -376,11 +376,11 @@ import { clamp, smoothstep } from '../shared/math.js';
    */
   function createZones() {
     return [
-      { id: 'impact_zone', name: 'ZONA DE IMPACTO', x: 0, z: -48, radius: 46 },
-      { id: 'suspension_strip', name: 'PISTA DE SUSPENSAO', x: 32, z: 0, radius: 34 },
-      { id: 'jump_ramp', name: 'RAMPA DE SALTO', x: -36, z: 0, radius: 36 },
-      { id: 'mixed_circuit', name: 'CIRCUITO TERRA/ASFALTO', x: 106, z: 0, radius: 44 },
-      { id: 'central_patio', name: 'PATIO CENTRAL', x: 0, z: 22, radius: 40 }
+      { id: 'impact_zone', name: 'IMPACT ZONE', x: 0, z: -48, radius: 46 },
+      { id: 'suspension_strip', name: 'SUSPENSION TRACK', x: 32, z: 0, radius: 34 },
+      { id: 'jump_ramp', name: 'JUMP RAMP', x: -36, z: 0, radius: 36 },
+      { id: 'mixed_circuit', name: 'DIRT/TARMAC CIRCUIT', x: 106, z: 0, radius: 44 },
+      { id: 'central_patio', name: 'CENTRAL YARD', x: 0, z: 22, radius: 40 }
     ];
   }
 
@@ -731,7 +731,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     addSlopedRail(RAMP_X_MAX + 0.35, -6.0, -34.0, 2.4, 2.4);
 
     // Painted launch sign next to ramp entry
-    const signTex = texFactory.makeSignTexture('SALTO', '#1d2228', '#f0ead6', '#e0b020');
+    const signTex = texFactory.makeSignTexture('JUMP', '#1d2228', '#f0ead6', '#e0b020');
     const signPost = new THREE.Group();
     const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.4, 6), steelMat);
     postL.position.set(-1.3, 1.7, 0);
@@ -1104,7 +1104,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     const group = new THREE.Group();
     group.name = 'proving_ground_root';
 
-    // 1. Subdivided 260m x 260m Gridmap Concrete Base Floor
+    // 1. Subdivided 260m x 260m Grid Concrete Base Floor
     const floorGeo = new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2, 56, 56);
     floorGeo.rotateX(-Math.PI * 0.5);
     const floorMat = makeMat({
@@ -1114,7 +1114,7 @@ import { clamp, smoothstep } from '../shared/math.js';
       polygonOffsetUnits: 2
     });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-    floorMesh.name = 'gridmap_floor';
+    floorMesh.name = 'grid_floor';
     group.add(floorMesh);
 
     // 2. High-Speed North-South Asphalt Straight (x in [-11, 11], z in [-95, 95])
@@ -1151,7 +1151,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     group.add(suspCurbL, suspCurbR);
 
     // Suspension strip sign board
-    group.add(buildDistanceMarker(tf, SUSP_X_MID, 60.5, 'SUSPENSAO'));
+    group.add(buildDistanceMarker(tf, SUSP_X_MID, 60.5, 'SUSPENSION'));
 
     // 5. Jump Ramp + Landing Deck Complex
     group.add(buildJumpRampGroup(tf));
@@ -1160,8 +1160,8 @@ import { clamp, smoothstep } from '../shared/math.js';
     group.add(buildCrashWall(tf));
 
     // 7. Overhead Steel Telemetry Gantries
-    group.add(buildOverheadGantry(tf, -48.0, 'ZONA DE IMPACTO'));
-    group.add(buildOverheadGantry(tf, 58.0, 'PISTA DE TESTES'));
+    group.add(buildOverheadGantry(tf, -48.0, 'IMPACT ZONE'));
+    group.add(buildOverheadGantry(tf, 58.0, 'TEST TRACK'));
 
     // 8. Painted Distance Marker Boards (50m, 100m, 150m from crash wall at z = -95)
     const markers = [

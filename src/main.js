@@ -28,8 +28,8 @@ import './game/survival_and_photomode.js';
   'use strict';
 
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  if (window.__BEAMNG_PSX_BOOTED__) return;
-  window.__BEAMNG_PSX_BOOTED__ = true;
+  if (window.__PSX_BOOTED__) return;
+  window.__PSX_BOOTED__ = true;
 
   // ===========================================================================
   // 1. ZERO-ALLOCATION PSX PARTICLE POOL (Smoke, Dust, Steam, Sparks)
@@ -429,13 +429,13 @@ import './game/survival_and_photomode.js';
     tileGrid.className = 'hud-tile-grid';
 
     const tileDefs = [
-      { id: 'car', label: '1-5 CARRO', tint: 'steel', fn: actions.toggleCar },
-      { id: 'target', label: 'T IA MODO', tint: 'green', fn: actions.cycleTargetMode },
-      { id: 'xray', label: 'X RAIO-X', tint: 'cyan', fn: actions.toggleXRay },
+      { id: 'car', label: '1-8 CAR', tint: 'steel', fn: actions.toggleCar },
+      { id: 'target', label: 'T AI MODE', tint: 'green', fn: actions.cycleTargetMode },
+      { id: 'xray', label: 'X X-RAY', tint: 'cyan', fn: actions.toggleXRay },
       { id: 'cam', label: 'C CAM', tint: 'steel', fn: actions.cycleCamera },
-      { id: 'slowmo', label: 'L LENTA', tint: 'steel', fn: actions.toggleSlowMo },
-      { id: 'repair', label: 'R REPARAR', tint: 'steel', fn: actions.resetAll },
-      { id: 'sound', label: 'M SOM', tint: 'steel', fn: actions.toggleMute },
+      { id: 'slowmo', label: 'L SLOW-MO', tint: 'steel', fn: actions.toggleSlowMo },
+      { id: 'repair', label: 'R REPAIR', tint: 'steel', fn: actions.resetAll },
+      { id: 'sound', label: 'M SOUND', tint: 'steel', fn: actions.toggleMute },
       { id: 'sandbox', label: 'TAB MENU', tint: 'amber', fn: actions.toggleSandbox }
     ];
 
@@ -490,17 +490,17 @@ import './game/survival_and_photomode.js';
     botRight.appendChild(teleCanvas.canvas);
     hudRoot.appendChild(botRight);
 
-    // Short Brazilian Portuguese zone names matching mockup
+    // Short zone names for the HUD tile
     const ZONE_SHORT = {
-      'PATIO CENTRAL': 'PATIO',
-      'ZONA DE IMPACTO': 'IMPACTO',
-      'PISTA DE SUSPENSAO': 'SUSPENSAO',
-      'RAMPA DE SALTO': 'RAMPA',
-      'CIRCUITO TERRA/ASFALTO': 'CIRCUITO'
+      'CENTRAL YARD': 'YARD',
+      'IMPACT ZONE': 'IMPACT',
+      'SUSPENSION TRACK': 'SUSPENSION',
+      'JUMP RAMP': 'RAMP',
+      'DIRT/TARMAC CIRCUIT': 'CIRCUIT'
     };
     const TARGET_SHORT = {
-      parked: 'PARADO', patrol: 'TRAFEGO', headon: 'FRONTAL',
-      PARADO: 'PARADO', TRAFEGO: 'TRAFEGO', PERSEGUICAO: 'PERSEG', DERBY: 'DERBY'
+      parked: 'IDLE', patrol: 'TRAFFIC', headon: 'HEAD-ON',
+      IDLE: 'IDLE', TRAFFIC: 'TRAFFIC', CHASE: 'CHASE', POLICE: 'POLICE', DERBY: 'DERBY'
     };
     const CAR_SHORT = {
       sedan90: '92S',
@@ -534,15 +534,15 @@ import './game/survival_and_photomode.js';
       drawRivet(ctx, 7, 7);
       drawRivet(ctx, 7, h - 7);
 
-      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'PATIO').slice(0, 10);
-      const tBase = TARGET_SHORT[uiState.targetMode] || 'PARADO';
+      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'YARD').slice(0, 10);
+      const tBase = TARGET_SHORT[uiState.targetMode] || 'IDLE';
       const aiCount = uiState.aiCount != null ? uiState.aiCount : 1;
-      const tShort = aiCount > 0 ? (tBase + ' x' + aiCount) : 'SEM IA';
+      const tShort = aiCount > 0 ? (tBase + ' x' + aiCount) : 'NO AI';
 
-      drawOutlinedText(ctx, 'ZONA:', 15, 11, '#f2b830', 'left', 'italic bold 10px "Courier New", monospace', 1);
+      drawOutlinedText(ctx, 'ZONE:', 15, 11, '#f2b830', 'left', 'italic bold 10px "Courier New", monospace', 1);
       drawOutlinedText(ctx, zShort, 53, 11, '#f4f6f8', 'left', 'italic bold 10px "Courier New", monospace', 1);
 
-      drawOutlinedText(ctx, 'IA:', 15, 24, '#f2b830', 'left', 'italic bold 10px "Courier New", monospace', 1);
+      drawOutlinedText(ctx, 'AI:', 15, 24, '#f2b830', 'left', 'italic bold 10px "Courier New", monospace', 1);
       drawOutlinedText(ctx, tShort, 40, 24, '#f4f6f8', 'left', 'italic bold 10px "Courier New", monospace', 1);
 
       // Compact car tag on right side of plaque
@@ -635,10 +635,10 @@ import './game/survival_and_photomode.js';
       drawBeveledPoly(ctx, wPts, getCarbonPattern(ctx), '#0a0c0e', '#8e99a6', '#343b42');
 
       const rows = [
-        { lbl: 'MOTOR', lCol: '#5cd675', val: Math.round(tel.engineTemp) + 'C', vCol: tempColor(tel.engineTemp, 110, 125) },
-        { lbl: 'AGUA', lCol: '#5ec0e8', val: Math.round(tel.coolantTemp) + 'C', vCol: tempColor(tel.coolantTemp, 102, 115) },
-        { lbl: 'OLEO', lCol: '#e8b438', val: Math.round(tel.oilTemp) + 'C', vCol: tempColor(tel.oilTemp, 118, 132) },
-        { lbl: 'FREIO', lCol: '#7caad0', val: Math.round(tel.brakeTemp) + 'C', vCol: tempColor(tel.brakeTemp, 350, 500) }
+        { lbl: 'ENGINE', lCol: '#5cd675', val: Math.round(tel.engineTemp) + 'C', vCol: tempColor(tel.engineTemp, 110, 125) },
+        { lbl: 'WATER', lCol: '#5ec0e8', val: Math.round(tel.coolantTemp) + 'C', vCol: tempColor(tel.coolantTemp, 102, 115) },
+        { lbl: 'OIL', lCol: '#e8b438', val: Math.round(tel.oilTemp) + 'C', vCol: tempColor(tel.oilTemp, 118, 132) },
+        { lbl: 'BRAKE', lCol: '#7caad0', val: Math.round(tel.brakeTemp) + 'C', vCol: tempColor(tel.brakeTemp, 350, 500) }
       ];
       for (let i = 0; i < rows.length; i++) {
         const ry = 25 + i * 11;
@@ -747,26 +747,26 @@ import './game/survival_and_photomode.js';
       ctx.clearRect(0, 0, w, h);
 
       if (uiState && uiState.gamepadConnected) {
-        drawOutlinedText(ctx, 'CTRL ATIVO', 4, 9, '#5cd675', 'left', 'italic bold 9px "Courier New", monospace', 1);
+        drawOutlinedText(ctx, 'CTRL ACTIVE', 4, 9, '#5cd675', 'left', 'italic bold 9px "Courier New", monospace', 1);
         drawOutlinedText(ctx, 'R-STICK CAM / R3', 78, 9, '#c8d0d8', 'left', 'bold 7px "Courier New", monospace', 1);
       } else {
         drawOutlinedText(ctx, 'WASD / MOUSE', 4, 9, '#f5b832', 'left', 'italic bold 9px "Courier New", monospace', 1);
-        drawOutlinedText(ctx, 'Q/E/V CAM / ESPACO', 88, 9, '#c8d0d8', 'left', 'bold 7px "Courier New", monospace', 1);
+        drawOutlinedText(ctx, 'Q/E/V CAM / SPACE', 88, 9, '#c8d0d8', 'left', 'bold 7px "Courier New", monospace', 1);
       }
 
       const lamps = [
         {
-          label: 'RADIADOR',
+          label: 'RADIATOR',
           active: tel.radiatorHealth < 0.65,
           bgOff: '#5c3c12', bgOn: '#d88218', borderOn: '#ffd068', textOn: '#fff8e0'
         },
         {
-          label: 'SUPERAQ',
+          label: 'OVERHEAT',
           active: tel.coolantTemp > 105 || tel.engineTemp > 115,
           bgOff: '#1c5c28', bgOn: '#d83622', borderOn: '#ff9668', textOn: '#fff2e8'
         },
         {
-          label: 'TRAVADO',
+          label: 'SEIZED',
           active: Boolean(tel.engineSeized),
           bgOff: '#681c18', bgOn: '#e62418', borderOn: '#ff8a80', textOn: '#ffffff'
         },
@@ -809,22 +809,22 @@ import './game/survival_and_photomode.js';
       const anyTireBlown = Array.isArray(tel.tireBlown) && tel.tireBlown.some(Boolean);
       const lampsRow2 = [
         {
-          label: tel.exploded ? 'EXPLODIU' : 'FOGO',
+          label: tel.exploded ? 'EXPLODED' : 'FIRE',
           active: (tel.fireIntensity || 0) > 0.05 || Boolean(tel.exploded),
           bgOff: '#3d1c16', bgOn: '#e84214', borderOn: '#ffd658', textOn: '#fff8d8'
         },
         {
-          label: anyWheelOut ? 'SEM RODA' : 'PNEU/ARO',
+          label: anyWheelOut ? 'NO WHEEL' : 'TIRE/RIM',
           active: anyWheelOut || anyTireBlown,
           bgOff: '#2e343c', bgOn: '#d87a1c', borderOn: '#ffd068', textOn: '#fff8e0'
         },
         {
-          label: 'CARDA',
+          label: 'SHAFT',
           active: Boolean(tel.driveshaftBroken),
           bgOff: '#2c303a', bgOn: '#d62828', borderOn: '#ff9080', textOn: '#ffffff'
         },
         {
-          label: 'DIRECAO',
+          label: 'STEERING',
           active: Boolean(tel.steeringBroken),
           bgOff: '#2c303a', bgOn: '#d6681c', borderOn: '#ffc868', textOn: '#ffffff'
         }
@@ -870,7 +870,7 @@ import './game/survival_and_photomode.js';
         [w - 2, h - 6], [w - 6, h - 2], [6, h - 2], [2, h - 6], [2, 22]
       ];
       drawBeveledPoly(ctx, shellPts, getCarbonPattern(ctx), '#0a0c0e', '#9aa6b4', '#30363e');
-      drawOutlinedText(ctx, 'TELEMETRIA', 118, 11, '#f4f6f8', 'center', 'bold 9px "Courier New", monospace', 1);
+      drawOutlinedText(ctx, 'TELEMETRY', 118, 11, '#f4f6f8', 'center', 'bold 9px "Courier New", monospace', 1);
 
       // Left Bay: Pixel-art Top-Down Wireframe Car Silhouette (8 zones)
       ctx.fillStyle = '#14181c';
@@ -933,8 +933,8 @@ import './game/survival_and_photomode.js';
       ctx.fillRect(33, 90, 12, 2);
 
       drawOutlinedText(ctx, 'FRT', 33, 38, cFC, 'center', 'bold 7px "Courier New", monospace', 1);
-      drawOutlinedText(ctx, 'TETO', 33, 60, cRF, 'center', 'bold 7px "Courier New", monospace', 1);
-      drawOutlinedText(ctx, 'TRAS', 33, 82, damageColor(Math.max(z.RL, z.RR)), 'center', 'bold 7px "Courier New", monospace', 1);
+      drawOutlinedText(ctx, 'ROOF', 33, 60, cRF, 'center', 'bold 7px "Courier New", monospace', 1);
+      drawOutlinedText(ctx, 'REAR', 33, 82, damageColor(Math.max(z.RL, z.RR)), 'center', 'bold 7px "Courier New", monospace', 1);
 
       // Right Bay: Live Pixelized Dynamic Multi-Map Minimap
       const mx = 64, my = 20, mw = 104, mh = 78;
@@ -1043,7 +1043,7 @@ import './game/survival_and_photomode.js';
       }
 
       // Zone name label inside minimap
-      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'PATIO').slice(0, 10);
+      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'YARD').slice(0, 10);
       drawOutlinedText(ctx, zShort, mx + mw - 4, my + 10, '#f4f6f8', 'right', 'bold 8px "Courier New", monospace', 1);
 
       ctx.restore();
@@ -1244,7 +1244,7 @@ import './game/survival_and_photomode.js';
         specKey: playerSpecKey,
         weatherId: currentWeatherId,
         aiCount: aiFleet ? aiFleet.getCount() : 0,
-        aiMode: aiFleet ? aiFleet.getMode() : 'PARADO',
+        aiMode: aiFleet ? aiFleet.getMode() : 'IDLE',
         gravityScale: tuning.gravityScale,
         powerScale: tuning.powerScale,
         damageScale: tuning.damageScale,
@@ -1339,7 +1339,7 @@ import './game/survival_and_photomode.js';
         // Default to 3 cars in Derby mode if user switches to Arena Derby with <= 1 car
         const nextCount = (currentMapId === 'derby' && aiFleet.getCount() < 2) ? 3 : aiFleet.getCount();
         aiFleet.rebuildFleet(track, nextCount);
-        if (currentMapId === 'derby' && aiFleet.getMode() === 'PARADO') {
+        if (currentMapId === 'derby' && aiFleet.getMode() === 'IDLE') {
           aiFleet.setMode('DERBY');
         }
         aiFleet.setXRay(xrayEnabled);
@@ -1377,7 +1377,7 @@ import './game/survival_and_photomode.js';
     spawnPlayer('sedan90', false);
     if (aiFleet) {
       aiFleet.rebuildFleet(track, 1);
-      aiFleet.setMode('PARADO');
+      aiFleet.setMode('IDLE');
     }
     applyWeather('day');
 
@@ -1541,7 +1541,7 @@ import './game/survival_and_photomode.js';
         onSelectAIMode: function (m) {
           unlockAudio();
           if (aiFleet) {
-            if (aiFleet.getCount() === 0 && m !== 'PARADO') aiFleet.rebuildFleet(track, 2);
+            if (aiFleet.getCount() === 0 && m !== 'IDLE') aiFleet.rebuildFleet(track, 2);
             aiFleet.setMode(m);
             syncDrawer();
           }
@@ -1621,7 +1621,7 @@ import './game/survival_and_photomode.js';
             survivalPhotoMgr.startSurvival(function (wave) {
               if (aiFleet) {
                 aiFleet.rebuildFleet(track, Math.min(4, 1 + wave));
-                aiFleet.setMode('POLICIA');
+                aiFleet.setMode('POLICE');
                 applyAllTuning();
               }
             });
@@ -1906,7 +1906,7 @@ import './game/survival_and_photomode.js';
 
     function resolveZoneName(x, z) {
       const zs = (track && track.zones) || [];
-      let best = 'PATIO CENTRAL';
+      let best = 'CENTRAL YARD';
       let bestDist = Infinity;
       for (let i = 0; i < zs.length; i++) {
         const zn = zs[i];
@@ -2005,7 +2005,7 @@ import './game/survival_and_photomode.js';
           const impScale = clamp((ev.impulse || 0) / 14000, power * 0.65, 1.0);
           triggerRumble(110 + impScale * 240, clamp(impScale * 0.9, 0.25, 1.0), clamp(impScale * 1.05, 0.3, 1.0), true);
           if (crashCamEnabled && crashCamThermal && (ev.speedMs || 0) >= 16.5) {
-            crashCamThermal.triggerCrash(ev.worldPoint || playerSim.pos, 'IMPACTO SEVERO', playerSim.yaw);
+            crashCamThermal.triggerCrash(ev.worldPoint || playerSim.pos, 'SEVERE IMPACT', playerSim.yaw);
           }
         }
       }
@@ -2067,7 +2067,7 @@ import './game/survival_and_photomode.js';
           if (0.65 > camShake) camShake = 0.65;
           triggerRumble(420, 1.0, 1.0, true);
           if (isPlayer && crashCamEnabled && crashCamThermal) {
-            crashCamThermal.triggerCrash(wp, 'EXPLOSAO', sim.yaw);
+            crashCamThermal.triggerCrash(wp, 'EXPLOSION', sim.yaw);
           }
         } else if (ev.type === 'split_half') {
           if (sim.visuals && sim.visuals.splitVehicleHalf) sim.visuals.splitVehicleHalf(sim.vel);
@@ -2077,7 +2077,7 @@ import './game/survival_and_photomode.js';
           if (isPlayer) {
             triggerRumble(380, 1.0, 1.0, true);
             if (crashCamEnabled && crashCamThermal) {
-              crashCamThermal.triggerCrash(wp, 'CARRO PARTIDO', sim.yaw);
+              crashCamThermal.triggerCrash(wp, 'CAR SPLIT', sim.yaw);
             }
           }
         } else if (ev.type === 'hydrolock') {
@@ -2408,7 +2408,7 @@ import './game/survival_and_photomode.js';
         survivalPhotoMgr.updatePhotoCamera(clampedDt, keys, pipe.camera, canvas);
         const pf = survivalPhotoMgr.PHOTO_FILTERS[survivalPhotoMgr.photo.filterIdx];
         statusBanner.style.display = 'block';
-        statusBanner.textContent = 'MODO FOTO [O SAIR] | WASD/Q/E VOAR | [F] FILTRO: ' + pf.name;
+        statusBanner.textContent = 'PHOTO MODE [O EXIT] | WASD/Q/E FLY | [F] FILTER: ' + pf.name;
         pipe.renderer.render(pipe.scene, pipe.camera);
         return;
       }
@@ -2498,7 +2498,7 @@ import './game/survival_and_photomode.js';
         survivalPhotoMgr.updateSurvival(simDt, playerSim, aiSims, function (wave) {
           if (aiFleet) {
             aiFleet.rebuildFleet(track, Math.min(4, 1 + wave));
-            aiFleet.setMode('POLICIA');
+            aiFleet.setMode('POLICE');
             applyAllTuning();
           }
         });
@@ -2508,17 +2508,17 @@ import './game/survival_and_photomode.js';
         if (sv.active) {
           statusBanner.style.display = 'block';
           statusBanner.textContent = sv.gameOver
-            ? ('FIM DE SOBREVIVENCIA | ONDA ' + sv.wave + ' | ABATES: ' + sv.kills + ' | RECORDE: ' + sv.bestKills + ' [R REINICIAR]')
-            : ('SOBREVIVENCIA ONDA ' + sv.wave + ' | ABATES: ' + sv.kills + ' | TEMPO: ' + Math.floor(sv.timeAlive) + 'S | REC: ' + sv.bestKills);
+            ? ('SURVIVAL OVER | WAVE ' + sv.wave + ' | WRECKS: ' + sv.kills + ' | BEST: ' + sv.bestKills + ' [R RESTART]')
+            : ('SURVIVAL WAVE ' + sv.wave + ' | WRECKS: ' + sv.kills + ' | TIME: ' + Math.floor(sv.timeAlive) + 'S | REC: ' + sv.bestKills);
         } else if (jp.airborne && jp.currentDist >= 4) {
           statusBanner.style.display = 'block';
-          statusBanner.textContent = 'SALTO NO AR: ' + jp.currentDist.toFixed(1) + ' M | RECORDE: ' + jp.bestDist.toFixed(1) + ' M';
+          statusBanner.textContent = 'AIRTIME: ' + jp.currentDist.toFixed(1) + ' M | BEST: ' + jp.bestDist.toFixed(1) + ' M';
         } else if (jp.bannerTimer > 0) {
           statusBanner.style.display = 'block';
-          statusBanner.textContent = 'POUSO! DISTANCIA: ' + jp.lastDist.toFixed(1) + ' M | RECORDE: ' + jp.bestDist.toFixed(1) + ' M';
+          statusBanner.textContent = 'LANDED! DISTANCE: ' + jp.lastDist.toFixed(1) + ' M | BEST: ' + jp.bestDist.toFixed(1) + ' M';
         } else if (wn && wn.attached) {
           statusBanner.style.display = 'block';
-          statusBanner.textContent = 'GUINCHO ENGATADO [H RECOLHER | U SOLTAR] | TENSAO: ' + Math.round(wn.tension * 100) + '%';
+          statusBanner.textContent = 'WINCH HOOKED [H REEL IN | U RELEASE] | TENSION: ' + Math.round(wn.tension * 100) + '%';
         } else {
           statusBanner.style.display = 'none';
         }
@@ -2580,7 +2580,7 @@ import './game/survival_and_photomode.js';
           });
         }
         if (audio.setPoliceSiren) {
-          const isPolice = !!(aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICIA' && aiSims.length > 0);
+          const isPolice = !!(aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiSims.length > 0);
           let minPolDist = 999;
           if (isPolice) {
             for (let i = 0; i < aiSims.length; i++) {
@@ -2636,7 +2636,7 @@ import './game/survival_and_photomode.js';
           mapId: currentMapId,
           activeTrack: track,
           zoneName: resolveZoneName(playerSim.pos.x, playerSim.pos.z),
-          targetMode: aiFleet ? aiFleet.getMode() : 'PARADO',
+          targetMode: aiFleet ? aiFleet.getMode() : 'IDLE',
           aiCount: aiFleet ? aiFleet.getCount() : 0,
           camIndex: camIndex,
           xray: xrayEnabled,
@@ -2650,7 +2650,7 @@ import './game/survival_and_photomode.js';
       pipe.renderer.render(pipe.scene, pipe.camera);
     }
 
-    window.__BEAMNG_PSX__ = {
+    if (import.meta.env.DEV) window.__PSX__ = { // debug hook, dev builds only
       pipe: pipe,
       getTrack: function () { return track; },
       getPlayer: function () { return playerSim; },

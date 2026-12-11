@@ -17,11 +17,11 @@ import { clamp, smoothstep } from '../shared/math.js';
   'use strict';
 
   const MAP_LIST = [
-    { id: 'proving', name: 'CAMPO DE PROVAS', shortName: 'PROVAS' },
-    { id: 'touge', name: 'SERRA TOUGE', shortName: 'SERRA' },
-    { id: 'derby', name: 'ARENA DEMOLICAO', shortName: 'ARENA' },
-    { id: 'megaRamp', name: 'MEGA RAMPA VERTICAL', shortName: 'RAMPA' },
-    { id: 'cityCross', name: 'CRUZAMENTO URBANO', shortName: 'CIDADE' }
+    { id: 'proving', name: 'PROVING GROUND', shortName: 'PROVING' },
+    { id: 'touge', name: 'MOUNTAIN TOUGE', shortName: 'MOUNTAIN' },
+    { id: 'derby', name: 'DEMOLITION ARENA', shortName: 'ARENA' },
+    { id: 'megaRamp', name: 'VERTICAL MEGA RAMP', shortName: 'RAMP' },
+    { id: 'cityCross', name: 'CITY CROSSING', shortName: 'CITY' }
   ];
 
   function makeMat(opts) {
@@ -575,12 +575,12 @@ import { clamp, smoothstep } from '../shared/math.js';
     }
 
     const zones = [
-      { id: 'vale', name: 'VALE', x: -10, z: 98, radius: 34 },
-      { id: 'subida', name: 'SUBIDA', x: 64, z: 62, radius: 34 },
-      { id: 'grampo_sul', name: 'GRAMPO SUL', x: 18, z: 16, radius: 36 },
-      { id: 'tunel', name: 'TUNEL', x: -4, z: -42, radius: 30 },
-      { id: 'mirante', name: 'MIRANTE', x: 8, z: -100, radius: 34 },
-      { id: 'atalho_terra', name: 'ATALHO TERRA', x: -94, z: -4, radius: 44 }
+      { id: 'vale', name: 'VALLEY', x: -10, z: 98, radius: 34 },
+      { id: 'subida', name: 'CLIMB', x: 64, z: 62, radius: 34 },
+      { id: 'grampo_sul', name: 'SOUTH HAIRPIN', x: 18, z: 16, radius: 36 },
+      { id: 'tunel', name: 'TUNNEL', x: -4, z: -42, radius: 30 },
+      { id: 'mirante', name: 'LOOKOUT', x: 8, z: -100, radius: 34 },
+      { id: 'atalho_terra', name: 'DIRT SHORTCUT', x: -94, z: -4, radius: 44 }
     ];
 
     // Spawns & closed AI waypoint loop
@@ -829,11 +829,11 @@ import { clamp, smoothstep } from '../shared/math.js';
       }
 
       // 6. Touge Route Signboards
-      const signSummit = createSignBoard(tf, 'MIRANTE 18M', '#1e2328', '#f0ead6', '#e8a838');
+      const signSummit = createSignBoard(tf, 'LOOKOUT 18M', '#1e2328', '#f0ead6', '#e8a838');
       signSummit.position.set(8.0, 18.0, -113.5);
       group.add(signSummit);
 
-      const signDirt = createSignBoard(tf, 'ATALHO TERRA', '#2c2218', '#f0ead6', '#d87a24');
+      const signDirt = createSignBoard(tf, 'DIRT SHORTCUT', '#2c2218', '#f0ead6', '#d87a24');
       signDirt.position.set(-64.0, tougeSampleHeight(-64.0, -86.0), -86.0);
       signDirt.rotation.y = 0.65;
       group.add(signDirt);
@@ -953,11 +953,11 @@ import { clamp, smoothstep } from '../shared/math.js';
     ];
 
     const zones = [
-      { id: 'rampa_x', name: 'RAMPA X', x: 0, z: 0, radius: 22 },
-      { id: 'centro', name: 'CENTRO', x: 0, z: 0, radius: 42 },
-      { id: 'borda_norte', name: 'BORDA NORTE', x: 0, z: -58, radius: 28 },
-      { id: 'borda_sul', name: 'BORDA SUL', x: 0, z: 58, radius: 28 },
-      { id: 'arquibancada', name: 'ARQUIBANCADA', x: 56, z: 56, radius: 32 }
+      { id: 'rampa_x', name: 'RAMP X', x: 0, z: 0, radius: 22 },
+      { id: 'centro', name: 'CENTER', x: 0, z: 0, radius: 42 },
+      { id: 'borda_norte', name: 'NORTH EDGE', x: 0, z: -58, radius: 28 },
+      { id: 'borda_sul', name: 'SOUTH EDGE', x: 0, z: 58, radius: 28 },
+      { id: 'arquibancada', name: 'GRANDSTAND', x: 56, z: 56, radius: 32 }
     ];
 
     const playerSpawn = { x: 0.0, y: 0.72, z: 44.0, yaw: 0.0 };
@@ -1163,7 +1163,7 @@ import { clamp, smoothstep } from '../shared/math.js';
         group.add(tower);
       }
 
-      const arenaSign = createSignBoard(tf, 'ARENA DEMOLICAO', '#1e2328', '#f0ead6', '#e04838');
+      const arenaSign = createSignBoard(tf, 'DEMOLITION ARENA', '#1e2328', '#f0ead6', '#e04838');
       arenaSign.position.set(0, 4.5, -72.0);
       group.add(arenaSign);
 
@@ -1255,17 +1255,17 @@ import { clamp, smoothstep } from '../shared/math.js';
     }
 
     const colliders = [
-      { cx: 0, cz: 168, hx: 48, hz: 2.2, yaw: 0, height: 4.5, label: 'BARREIRA DE POUSO' },
-      { cx: -48, cz: 20, hx: 1.8, hz: 155, yaw: 0, height: 3.0, label: 'MURO OESTE' },
-      { cx: 48, cz: 20, hx: 1.8, hz: 155, yaw: 0, height: 3.0, label: 'MURO LESTE' },
-      { cx: 0, cz: -130, hx: 14, hz: 1.8, yaw: 0, height: 38.0, label: 'FUNDO RAMPA' }
+      { cx: 0, cz: 168, hx: 48, hz: 2.2, yaw: 0, height: 4.5, label: 'LANDING BARRIER' },
+      { cx: -48, cz: 20, hx: 1.8, hz: 155, yaw: 0, height: 3.0, label: 'WEST WALL' },
+      { cx: 48, cz: 20, hx: 1.8, hz: 155, yaw: 0, height: 3.0, label: 'EAST WALL' },
+      { cx: 0, cz: -130, hx: 14, hz: 1.8, yaw: 0, height: 38.0, label: 'RAMP BOTTOM' }
     ];
 
     const zones = [
-      { name: 'PLATAFORMA 34M', minX: -14, maxX: 14, minZ: -130, maxZ: -95 },
-      { name: 'DESCIDA MEGA RAMPA', minX: -14, maxX: 14, minZ: -95, maxZ: 2 },
-      { name: 'ZONA DE POUSO', minX: -20, maxX: 20, minZ: 2, maxZ: 166 },
-      { name: 'COSTELAS DE VACA', minX: 20, maxX: 36, minZ: 16, maxZ: 98 }
+      { name: 'PLATFORM 34M', minX: -14, maxX: 14, minZ: -130, maxZ: -95 },
+      { name: 'MEGA RAMP DROP', minX: -14, maxX: 14, minZ: -95, maxZ: 2 },
+      { name: 'LANDING ZONE', minX: -20, maxX: 20, minZ: 2, maxZ: 166 },
+      { name: 'WASHBOARD', minX: 20, maxX: 36, minZ: 16, maxZ: 98 }
     ];
 
     const playerSpawn = { x: 0, y: 34.85, z: -116, yaw: Math.PI };
@@ -1393,20 +1393,20 @@ import { clamp, smoothstep } from '../shared/math.js';
     ];
 
     const colliders = [
-      { cx: 0, cz: -84, hx: 86, hz: 2.0, yaw: 0, height: 3.5, label: 'LIMITE NORTE' },
-      { cx: 0, cz:  84, hx: 86, hz: 2.0, yaw: 0, height: 3.5, label: 'LIMITE SUL' },
-      { cx: -84, cz: 0, hx: 2.0, hz: 86, yaw: 0, height: 3.5, label: 'LIMITE OESTE' },
-      { cx:  84, cz: 0, hx: 2.0, hz: 86, yaw: 0, height: 3.5, label: 'LIMITE LESTE' }
+      { cx: 0, cz: -84, hx: 86, hz: 2.0, yaw: 0, height: 3.5, label: 'NORTH LIMIT' },
+      { cx: 0, cz:  84, hx: 86, hz: 2.0, yaw: 0, height: 3.5, label: 'SOUTH LIMIT' },
+      { cx: -84, cz: 0, hx: 2.0, hz: 86, yaw: 0, height: 3.5, label: 'WEST LIMIT' },
+      { cx:  84, cz: 0, hx: 2.0, hz: 86, yaw: 0, height: 3.5, label: 'EAST LIMIT' }
     ];
     for (let i = 0; i < buildingDefs.length; i++) {
       const b = buildingDefs[i];
-      colliders.push({ cx: b.cx, cz: b.cz, hx: b.hx, hz: b.hz, yaw: 0, height: b.h, label: 'PREDIO URBANO' });
+      colliders.push({ cx: b.cx, cz: b.cz, hx: b.hx, hz: b.hz, yaw: 0, height: b.h, label: 'CITY BUILDING' });
     }
 
     const zones = [
-      { name: 'CRUZAMENTO CENTRAL', minX: -14, maxX: 14, minZ: -14, maxZ: 14 },
-      { name: 'AVENIDA NORTE-SUL', minX: -12, maxX: 12, minZ: -80, maxZ: 80 },
-      { name: 'AVENIDA LESTE-OESTE', minX: -80, maxX: 80, minZ: -12, maxZ: 12 }
+      { name: 'CENTRAL CROSSING', minX: -14, maxX: 14, minZ: -14, maxZ: 14 },
+      { name: 'NORTH-SOUTH AVENUE', minX: -12, maxX: 12, minZ: -80, maxZ: 80 },
+      { name: 'EAST-WEST AVENUE', minX: -80, maxX: 80, minZ: -12, maxZ: 12 }
     ];
 
     const playerSpawn = { x: 4.5, y: 0.72, z: 54, yaw: 0 };

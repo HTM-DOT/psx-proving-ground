@@ -13,9 +13,9 @@ import { clamp } from '../shared/math.js';
   'use strict';
 
   const PHOTO_FILTERS = [
-    { id: 'psx', name: 'PADRAO PSX', css: 'none' },
+    { id: 'psx', name: 'PSX DEFAULT', css: 'none' },
     { id: 'vhs', name: 'VHS 1998', css: 'contrast(1.18) saturate(1.35) hue-rotate(-6deg)' },
-    { id: 'noir', name: 'NOIR P&B', css: 'grayscale(1) contrast(1.38)' },
+    { id: 'noir', name: 'NOIR B&W', css: 'grayscale(1) contrast(1.38)' },
     { id: 'sepia', name: 'SEPIA 96', css: 'sepia(0.82) contrast(1.14)' }
   ];
 

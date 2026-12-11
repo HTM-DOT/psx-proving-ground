@@ -763,7 +763,7 @@ import { clamp, lerp } from '../shared/math.js';
 
     const badge = document.createElement('span');
     badge.className = 'rp-badge';
-    badge.textContent = 'MODO FOTO / REPLAY';
+    badge.textContent = 'PHOTO MODE / REPLAY';
 
     const btnPlay = document.createElement('button');
     btnPlay.type = 'button';
@@ -790,12 +790,12 @@ import { clamp, lerp } from '../shared/math.js';
     const btnCam = document.createElement('button');
     btnCam.type = 'button';
     btnCam.className = 'rp-btn rp-active';
-    btnCam.textContent = 'CAM LIVRE';
+    btnCam.textContent = 'FREE CAM';
 
     const btnExit = document.createElement('button');
     btnExit.type = 'button';
     btnExit.className = 'rp-btn rp-exit';
-    btnExit.textContent = 'SAIR [P]';
+    btnExit.textContent = 'EXIT [P]';
 
     topRow.appendChild(badge);
     topRow.appendChild(btnPlay);
@@ -817,7 +817,7 @@ import { clamp, lerp } from '../shared/math.js';
     scrubber.value = '0';
     const hintLbl = document.createElement('span');
     hintLbl.className = 'rp-hint';
-    hintLbl.textContent = 'WASD+Q/E VOAR | ARRASTAR GIRAR';
+    hintLbl.textContent = 'WASD+Q/E FLY | DRAG TO ROTATE';
 
     botRow.appendChild(timeLbl);
     botRow.appendChild(scrubber);
@@ -829,13 +829,13 @@ import { clamp, lerp } from '../shared/math.js';
 
     btnPlay.addEventListener('click', function () {
       playing = !playing;
-      btnPlay.textContent = playing ? 'PAUSA' : 'PLAY';
+      btnPlay.textContent = playing ? 'PAUSE' : 'PLAY';
       btnPlay.classList.toggle('rp-active', playing);
     });
 
     btnCam.addEventListener('click', function () {
       freeCam = !freeCam;
-      btnCam.textContent = freeCam ? 'CAM LIVRE' : 'SEGUIR';
+      btnCam.textContent = freeCam ? 'FREE CAM' : 'FOLLOW';
       btnCam.classList.toggle('rp-active', freeCam);
     });
 
@@ -1032,7 +1032,7 @@ import { clamp, lerp } from '../shared/math.js';
       togglePlay: function () {
         if (!active) return;
         playing = !playing;
-        btnPlay.textContent = playing ? 'PAUSA' : 'PLAY';
+        btnPlay.textContent = playing ? 'PAUSE' : 'PLAY';
         btnPlay.classList.toggle('rp-active', playing);
       },
       recordFrame: recordFrame,

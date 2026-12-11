@@ -38,7 +38,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
   // Fallback spec if neither options.spec nor global registry.VEHICLE_SPECS is supplied
   const FALLBACK_SPEC = {
-    name: 'IBISHU 92 SEDAN',
+    name: 'KESTREL 92 SEDAN',
     mass: 1320,
     halfWidth: 0.90,
     halfHeight: 0.68,

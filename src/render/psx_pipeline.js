@@ -183,7 +183,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       }
     }
 
-    // 1. gridConcrete (256x256) - Weathered BeamNG Gridmap concrete slabs with micro-relief, joints, tire scrubs & crosshairs
+    // 1. gridConcrete (256x256) - Weathered grid-pattern concrete slabs with micro-relief, joints, tire scrubs & crosshairs
     (function () {
       const W = 256, H = 256;
       const { canvas, ctx } = makeCanvas(W, H);
@@ -277,7 +277,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
       ctx.putImageData(img, 0, 0);
 
-      // Gridmap calibration crosshairs at major intersections
+      // Grid calibration crosshairs at major intersections
       ctx.fillStyle = '#d8cc9c';
       ctx.fillRect(122, 127, 13, 2);
       ctx.fillRect(127, 122, 2, 13);
@@ -926,7 +926,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     }
 
     /**
-     * Generates a crisp 128x64 painted industrial sign texture (e.g. "50m", "100m", "ZONA DE IMPACTO").
+     * Generates a crisp 128x64 painted industrial sign texture (e.g. "50m", "100m", "IMPACT ZONE").
      */
     function makeSignTexture(label, bgHex, fgHex, accentHex) {
       const { canvas, ctx } = makeCanvas(128, 64);

@@ -35,7 +35,7 @@ import { clamp } from '../shared/math.js';
       botBar.className = 'cc-bar cc-bot cc-hidden';
       stampEl = document.createElement('span');
       stampEl.className = 'cc-stamp';
-      stampEl.textContent = 'IMPACTO SEVERO // CAM CINEMATICA';
+      stampEl.textContent = 'SEVERE IMPACT // CINEMATIC CAM';
       botBar.appendChild(stampEl);
       hudRoot.appendChild(topBar);
       hudRoot.appendChild(botBar);
@@ -43,7 +43,7 @@ import { clamp } from '../shared/math.js';
       thermalOverlay = document.createElement('div');
       thermalOverlay.className = 'flir-overlay flir-hidden';
       thermalOverlay.innerHTML =
-        '<div class="flir-badge">FLIR TERMICO [I]</div>' +
+        '<div class="flir-badge">FLIR THERMAL [I]</div>' +
         '<div class="flir-scale"><span>22C</span><i class="flir-grad"></i><span>160C+</span></div>';
       hudRoot.appendChild(thermalOverlay);
     }
@@ -57,7 +57,7 @@ import { clamp } from '../shared/math.js';
       if (!crashCamEnabled || crashCooldown > 0) return false;
       crashActive = true;
       crashTimer = 0;
-      crashDuration = reasonLabel === 'CARRO PARTIDO' || reasonLabel === 'EXPLOSAO' ? 2.6 : 1.95;
+      crashDuration = reasonLabel === 'CAR SPLIT' || reasonLabel === 'EXPLOSION' ? 2.6 : 1.95;
       crashCooldown = 5.5;
       crashOrbitAngle = (baseYaw || 0) + 0.85;
       if (worldPoint) {
@@ -66,7 +66,7 @@ import { clamp } from '../shared/math.js';
         focusPt.z = Number.isFinite(worldPoint.z) ? worldPoint.z : 0;
       }
       if (stampEl) {
-        stampEl.textContent = (reasonLabel || 'IMPACTO SEVERO') + ' // CAM CINEMATICA';
+        stampEl.textContent = (reasonLabel || 'SEVERE IMPACT') + ' // CINEMATIC CAM';
       }
       setBarsVisible(true);
       return true;

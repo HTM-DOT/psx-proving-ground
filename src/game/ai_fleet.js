@@ -13,13 +13,13 @@ import { clamp } from '../shared/math.js';
 
   // Distinct AI fleet presets across the expanded 5-vehicle roster
   const AI_PRESETS = [
-    { specKey: 'coupeGT', paintOverride: 'crashTest', name: 'ALVO 01' },
-    { specKey: 'rally96', paintOverride: null, name: 'RALLY IA' },
-    { specKey: 'pickup4x4', paintOverride: null, name: '4X4 IA' },
-    { specKey: 'truckT65', paintOverride: null, name: 'CARGA IA' }
+    { specKey: 'coupeGT', paintOverride: 'crashTest', name: 'TARGET 01' },
+    { specKey: 'rally96', paintOverride: null, name: 'AI RALLY' },
+    { specKey: 'pickup4x4', paintOverride: null, name: 'AI 4X4' },
+    { specKey: 'truckT65', paintOverride: null, name: 'AI CARGO' }
   ];
 
-  const AI_MODES = ['PARADO', 'TRAFEGO', 'PERSEGUICAO', 'POLICIA', 'DERBY'];
+  const AI_MODES = ['IDLE', 'TRAFFIC', 'CHASE', 'POLICE', 'DERBY'];
 
   // Note: Engine forward vector is (-sin(yaw), 0, -cos(yaw)), so desired yaw = atan2(-dx, -dz)
   function computeSteerToward(sim, tx, tz) {
@@ -37,7 +37,7 @@ import { clamp } from '../shared/math.js';
 
   function createAIFleetManager(scene, texFactory, debrisMgr) {
     let vehicles = [];
-    let mode = 'PARADO';
+    let mode = 'IDLE';
     let desiredCount = 1;
     let currentTrack = null;
     let xrayEnabled = false;
@@ -106,7 +106,7 @@ import { clamp } from '../shared/math.js';
       scene.add(visuals.root);
       if (visuals.setXRay) visuals.setXRay(xrayEnabled);
       if (visuals.setHeadlights) visuals.setHeadlights(headlightsOn);
-      if (visuals.setPoliceMode) visuals.setPoliceMode(mode === 'POLICIA');
+      if (visuals.setPoliceMode) visuals.setPoliceMode(mode === 'POLICE');
 
       const sim = new VP.VehicleSim(specKey, {
         spec: VM.VEHICLE_SPECS[specKey],
@@ -171,7 +171,7 @@ import { clamp } from '../shared/math.js';
     }
 
     function applyPoliceVisuals() {
-      const isPol = (mode === 'POLICIA');
+      const isPol = (mode === 'POLICE');
       if (isPol && vehicles.length < 2 && currentTrack) {
         desiredCount = Math.max(desiredCount, 2);
         while (vehicles.length < desiredCount) {
@@ -236,7 +236,7 @@ import { clamp } from '../shared/math.js';
 
     function computeInputForAI(entry, dt, playerSim, allSims, track) {
       const sim = entry.sim;
-      if (mode === 'PARADO') {
+      if (mode === 'IDLE') {
         return { throttle: 0, brake: 0.45, steer: 0, handbrake: 1 };
       }
 
@@ -256,7 +256,7 @@ import { clamp } from '../shared/math.js';
         entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
       }
 
-      if (mode === 'TRAFEGO') {
+      if (mode === 'TRAFFIC') {
         const path = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
         if (path.length === 0) {
           return { throttle: 0.35, brake: 0, steer: 0.25, handbrake: 0 };
@@ -275,7 +275,7 @@ import { clamp } from '../shared/math.js';
         };
       }
 
-      if (mode === 'PERSEGUICAO') {
+      if (mode === 'CHASE') {
         const distP = Math.hypot(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
         const leadT = clamp(distP / 30, 0.08, 1.1);
         const tx = playerSim.pos.x + playerSim.vel.x * leadT;
@@ -290,7 +290,7 @@ import { clamp } from '../shared/math.js';
         };
       }
 
-      if (mode === 'POLICIA') {
+      if (mode === 'POLICE') {
         // Coordinated PIT maneuver: flank player's rear-left / rear-right quarter and nudge inward
         const distP = Math.hypot(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
         const pFwdX = -Math.sin(playerSim.yaw || 0);

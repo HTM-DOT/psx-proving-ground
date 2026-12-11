@@ -22,8 +22,8 @@ import { clamp, lerp } from '../shared/math.js';
 
   const VEHICLE_SPECS = {
     sedan90: {
-      name: 'IBISHU 92 SEDAN',
-      displayName: 'IBISHU 92 SEDAN',
+      name: 'KESTREL 92 SEDAN',
+      displayName: 'KESTREL 92 SEDAN',
       drive: 'RWD',
       mass: 1320,
       halfWidth: 0.90,
@@ -61,8 +61,8 @@ import { clamp, lerp } from '../shared/math.js';
       trimColor: 0x24282e
     },
     coupeGT: {
-      name: 'CIVETTA 94 GT-T',
-      displayName: 'CIVETTA 94 GT-T',
+      name: 'VANTA 94 GT-T',
+      displayName: 'VANTA 94 GT-T',
       drive: 'RWD',
       mass: 1180,
       halfWidth: 0.93,
@@ -100,8 +100,8 @@ import { clamp, lerp } from '../shared/math.js';
       trimColor: 0x1d1f22
     },
     rally96: {
-      name: 'HIROCHI 96 RALLY',
-      displayName: 'HIROCHI 96 RALLY',
+      name: 'TAKAMI 96 RALLY',
+      displayName: 'TAKAMI 96 RALLY',
       drive: 'AWD',
       mass: 1260,
       halfWidth: 0.92,
@@ -141,8 +141,8 @@ import { clamp, lerp } from '../shared/math.js';
       wheelColor: 0xd4a438
     },
     pickup4x4: {
-      name: 'D-SERIES 88 4X4',
-      displayName: 'D-SERIES 88 4X4',
+      name: 'TRAILBOSS 88 4X4',
+      displayName: 'TRAILBOSS 88 4X4',
       drive: 'AWD',
       mass: 2150,
       halfWidth: 1.02,
@@ -180,8 +180,8 @@ import { clamp, lerp } from '../shared/math.js';
       trimColor: 0x2a2f35
     },
     truckT65: {
-      name: 'GAVRIL T65 CARGA',
-      displayName: 'GAVRIL T65 CARGA',
+      name: 'BRUTUS T65 HAULER',
+      displayName: 'BRUTUS T65 HAULER',
       drive: 'RWD',
       mass: 5200,
       halfWidth: 1.18,
@@ -219,8 +219,8 @@ import { clamp, lerp } from '../shared/math.js';
       trimColor: 0x3b4046
     },
     bus88: {
-      name: 'ONIBUS URBANO 88',
-      displayName: 'ONIBUS URBANO 88',
+      name: 'CITY BUS 88',
+      displayName: 'CITY BUS 88',
       drive: 'RWD',
       mass: 5600,
       halfWidth: 1.18,
@@ -298,8 +298,8 @@ import { clamp, lerp } from '../shared/math.js';
       wheelColor: 0xd8d8d0
     },
     buggy04: {
-      name: 'BUGGY TUBULAR 04',
-      displayName: 'BUGGY TUBULAR 04',
+      name: 'TUBE BUGGY 04',
+      displayName: 'TUBE BUGGY 04',
       drive: 'AWD',
       mass: 780,
       halfWidth: 0.94,
@@ -2056,7 +2056,7 @@ import { clamp, lerp } from '../shared/math.js';
     const trunkPanel = registerPanel('trunk', 'RC', trunkBuilt, bodyMat, 0.74, 18, true);
 
     if (isTruck) {
-      // Flat ribbed cargo bed planks & perimeter stake rails on Gavril T65
+      // Flat ribbed cargo bed planks & perimeter stake rails on the T65 hauler
       const tc = trunkBuilt.center;
       const bedLen = (zTail - zTrunkFront) - 0.10;
       const bedW = hw * 1.88;

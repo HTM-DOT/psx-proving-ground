@@ -7,7 +7,7 @@ import { registry } from '../registry.js';
   const WEATHER_PRESETS = {
     day: {
       id: 'day',
-      label: 'DIA',
+      label: 'DAY',
       sky: 0x8ea6be,
       fogColor: 0x8ea6be,
       fogNear: 52,
@@ -25,7 +25,7 @@ import { registry } from '../registry.js';
     },
     sunset: {
       id: 'sunset',
-      label: 'POR DO SOL',
+      label: 'SUNSET',
       sky: 0xc26e4b,
       fogColor: 0xb8664a,
       fogNear: 44,
@@ -43,7 +43,7 @@ import { registry } from '../registry.js';
     },
     night: {
       id: 'night',
-      label: 'NOITE',
+      label: 'NIGHT',
       sky: 0x111827,
       fogColor: 0x131b2b,
       fogNear: 24,
@@ -61,7 +61,7 @@ import { registry } from '../registry.js';
     },
     rain: {
       id: 'rain',
-      label: 'CHUVA',
+      label: 'RAIN',
       sky: 0x46525e,
       fogColor: 0x495561,
       fogNear: 30,
@@ -79,7 +79,7 @@ import { registry } from '../registry.js';
     },
     fog: {
       id: 'fog',
-      label: 'NEBLINA',
+      label: 'FOG',
       sky: 0x9aa4ab,
       fogColor: 0x9aa4ab,
       fogNear: 14,
@@ -196,7 +196,7 @@ import { registry } from '../registry.js';
     header.className = 'sb-header';
     const title = document.createElement('span');
     title.className = 'sb-title';
-    title.textContent = 'MENU SANDBOX [TAB]';
+    title.textContent = 'SANDBOX MENU [TAB]';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'sb-close';
@@ -243,55 +243,55 @@ import { registry } from '../registry.js';
       body.appendChild(sec);
     }
 
-    addSection('MAPA / BIOMA', 'map', [
-      { label: 'PROVAS', value: 'proving' },
-      { label: 'SERRA TOUGE', value: 'touge' },
+    addSection('MAP / BIOME', 'map', [
+      { label: 'PROVING', value: 'proving' },
+      { label: 'MOUNTAIN TOUGE', value: 'touge' },
       { label: 'ARENA DERBY', value: 'derby' },
-      { label: 'MEGA RAMPA', value: 'megaRamp' },
-      { label: 'CIDADE', value: 'cityCross' }
+      { label: 'MEGA RAMP', value: 'megaRamp' },
+      { label: 'CITY', value: 'cityCross' }
     ], function (v) { if (callbacks.onSelectMap) callbacks.onSelectMap(v); });
 
-    addSection('VEICULO', 'car', [
+    addSection('VEHICLE', 'car', [
       { label: 'SEDAN 92', value: 'sedan90' },
       { label: 'GT-T 94', value: 'coupeGT' },
       { label: 'RALLY 96', value: 'rally96' },
       { label: '4X4 88', value: 'pickup4x4' },
-      { label: 'T65 CARGA', value: 'truckT65' },
-      { label: 'ONIBUS 88', value: 'bus88' },
+      { label: 'T65 HAULER', value: 'truckT65' },
+      { label: 'BUS 88', value: 'bus88' },
       { label: 'MONSTER', value: 'monster99' },
       { label: 'BUGGY 04', value: 'buggy04' }
     ], function (v) { if (callbacks.onSelectCar) callbacks.onSelectCar(v); });
 
-    addSection('CLIMA / HORA VOLUMETRICA', 'weather', [
-      { label: 'DIA', value: 'day' },
-      { label: 'POR DO SOL', value: 'sunset' },
-      { label: 'NOITE', value: 'night' },
-      { label: 'CICLO AUTO', value: 'auto' },
-      { label: 'CHUVA VOL', value: 'rain' }
+    addSection('WEATHER / TIME OF DAY', 'weather', [
+      { label: 'DAY', value: 'day' },
+      { label: 'SUNSET', value: 'sunset' },
+      { label: 'NIGHT', value: 'night' },
+      { label: 'AUTO CYCLE', value: 'auto' },
+      { label: 'HEAVY RAIN', value: 'rain' }
     ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); });
 
-    addSection('FROTA IA (CARROS)', 'aiCount', [
-      { label: '0 IA', value: 0 },
-      { label: '1 IA', value: 1 },
-      { label: '2 IA', value: 2 },
-      { label: '3 IA', value: 3 },
-      { label: '4 IA', value: 4 }
+    addSection('AI FLEET (CARS)', 'aiCount', [
+      { label: '0 AI', value: 0 },
+      { label: '1 AI', value: 1 },
+      { label: '2 AI', value: 2 },
+      { label: '3 AI', value: 3 },
+      { label: '4 AI', value: 4 }
     ], function (v) { if (callbacks.onSelectAICount) callbacks.onSelectAICount(v); });
 
-    addSection('MODO DA IA', 'aiMode', [
-      { label: 'PARADO', value: 'PARADO' },
-      { label: 'TRAFEGO', value: 'TRAFEGO' },
-      { label: 'PERSEGUICAO', value: 'PERSEGUICAO' },
-      { label: 'POLICIA', value: 'POLICIA' },
+    addSection('AI MODE', 'aiMode', [
+      { label: 'IDLE', value: 'IDLE' },
+      { label: 'TRAFFIC', value: 'TRAFFIC' },
+      { label: 'CHASE', value: 'CHASE' },
+      { label: 'POLICE', value: 'POLICE' },
       { label: 'DERBY', value: 'DERBY' }
     ], function (v) { if (callbacks.onSelectAIMode) callbacks.onSelectAIMode(v); });
 
-    addSection('SPAWNAR OBJETOS A FRENTE', null, [
-      { label: '+ BARRIS TNT', value: 'barrel_explosive' },
-      { label: '+ MURO TIJOLOS', value: 'brick_wall' },
-      { label: '+ CAIXAS', value: 'crate' },
-      { label: '+ BARREIRAS', value: 'barrier' },
-      { label: 'RESET OBJETOS', value: 'reset_props' }
+    addSection('SPAWN OBJECTS AHEAD', null, [
+      { label: '+ TNT BARRELS', value: 'barrel_explosive' },
+      { label: '+ BRICK WALL', value: 'brick_wall' },
+      { label: '+ CRATES', value: 'crate' },
+      { label: '+ BARRIERS', value: 'barrier' },
+      { label: 'RESET OBJECTS', value: 'reset_props' }
     ], function (v) {
       if (v === 'reset_props') {
         if (callbacks.onResetProps) callbacks.onResetProps();
@@ -302,45 +302,45 @@ import { registry } from '../registry.js';
       }
     });
 
-    addSection('OFICINA: PINTURA', 'paintColor', [
-      { label: 'VERMELHO', value: 0xc83228 },
-      { label: 'AZUL', value: 0x2658b8 },
-      { label: 'AMARELO', value: 0xd8a820 },
-      { label: 'VERDE', value: 0x2a7a3e },
-      { label: 'PRETO', value: 0x1e222a },
-      { label: 'PRATA', value: 0xc4ccd4 }
+    addSection('GARAGE: PAINT', 'paintColor', [
+      { label: 'RED', value: 0xc83228 },
+      { label: 'BLUE', value: 0x2658b8 },
+      { label: 'YELLOW', value: 0xd8a820 },
+      { label: 'GREEN', value: 0x2a7a3e },
+      { label: 'BLACK', value: 0x1e222a },
+      { label: 'SILVER', value: 0xc4ccd4 }
     ], function (v) { if (callbacks.onSetPaint) callbacks.onSetPaint(v); });
 
-    addSection('OFICINA: SUSPENSAO', 'rideHeightScale', [
-      { label: 'REBAIXADO', value: 0.68 },
+    addSection('GARAGE: SUSPENSION', 'rideHeightScale', [
+      { label: 'LOWERED', value: 0.68 },
       { label: 'ORIGINAL', value: 1.0 },
       { label: 'LIFTED 4X4', value: 1.42 }
     ], function (v) { if (callbacks.onSetRideHeight) callbacks.onSetRideHeight(v); });
 
-    addSection('OFICINA: PNEUS', 'tireCompound', [
-      { label: 'RUA', value: 'street' },
+    addSection('GARAGE: TIRES', 'tireCompound', [
+      { label: 'STREET', value: 'street' },
       { label: 'SLICK', value: 'slick' },
       { label: 'RALLY', value: 'rally' }
     ], function (v) { if (callbacks.onSetTireCompound) callbacks.onSetTireCompound(v); });
 
-    addSection('OFICINA: MOTOR / SWAP', 'engineSwap', [
-      { label: 'ASPIRADO', value: 'stock' },
+    addSection('GARAGE: ENGINE / SWAP', 'engineSwap', [
+      { label: 'NATURAL', value: 'stock' },
       { label: 'TURBO BOV', value: 'turbo' },
       { label: 'V8 SWAP', value: 'v8swap' }
     ], function (v) { if (callbacks.onSetEngineSwap) callbacks.onSetEngineSwap(v); });
 
-    addSection('OFICINA: PECAS 3D', null, [
-      { label: 'MATA-CACHORRO', value: 'bullbar' },
-      { label: 'GAIOLA', value: 'rollcage' },
-      { label: 'AEROFOLIO', value: 'spoiler' }
+    addSection('GARAGE: 3D PARTS', null, [
+      { label: 'BULLBAR', value: 'bullbar' },
+      { label: 'ROLL CAGE', value: 'rollcage' },
+      { label: 'SPOILER', value: 'spoiler' }
     ], function (v) { if (callbacks.onToggleGaragePart) callbacks.onToggleGaragePart(v); });
 
-    addSection('SANDBOX: TORNADO / GUINCHO / MODOS', null, [
+    addSection('SANDBOX: TORNADO / WINCH / MODES', null, [
       { label: 'TORNADO [Z]', value: 'tornado' },
-      { label: 'GUINCHO [U]', value: 'winch' },
-      { label: 'ESPINHOS [J]', value: 'spikes' },
-      { label: 'ONDAS SOBREV.', value: 'survival' },
-      { label: 'MODO FOTO [O]', value: 'photo' }
+      { label: 'WINCH [U]', value: 'winch' },
+      { label: 'SPIKES [J]', value: 'spikes' },
+      { label: 'SURVIVAL WAVES', value: 'survival' },
+      { label: 'PHOTO MODE [O]', value: 'photo' }
     ], function (v) {
       if (v === 'tornado' && callbacks.onToggleTornado) callbacks.onToggleTornado();
       else if (v === 'winch' && callbacks.onToggleWinch) callbacks.onToggleWinch();
@@ -349,34 +349,34 @@ import { registry } from '../registry.js';
       else if (v === 'photo' && callbacks.onTogglePhoto) callbacks.onTogglePhoto();
     });
 
-    addSection('TUNING: GRAVIDADE', 'gravity', [
-      { label: 'TERRA 1X', value: 1.0 },
-      { label: 'LUA 0.25X', value: 0.25 },
-      { label: 'MARTE 0.45X', value: 0.45 },
-      { label: 'PESADA 1.8X', value: 1.8 }
+    addSection('TUNING: GRAVITY', 'gravity', [
+      { label: 'EARTH 1X', value: 1.0 },
+      { label: 'MOON 0.25X', value: 0.25 },
+      { label: 'MARS 0.45X', value: 0.45 },
+      { label: 'HEAVY 1.8X', value: 1.8 }
     ], function (v) { if (callbacks.onSetGravity) callbacks.onSetGravity(v); });
 
-    addSection('TUNING: POTENCIA / TURBO', 'power', [
+    addSection('TUNING: POWER / TURBO', 'power', [
       { label: 'STOCK 1X', value: 1.0 },
       { label: 'TURBO 1.5X', value: 1.5 },
-      { label: 'INSANO 2.5X', value: 2.5 }
+      { label: 'INSANE 2.5X', value: 2.5 }
     ], function (v) { if (callbacks.onSetPower) callbacks.onSetPower(v); });
 
-    addSection('TUNING: ESCALA DE DANO', 'damage', [
+    addSection('TUNING: DAMAGE SCALE', 'damage', [
       { label: 'REAL 1X', value: 1.0 },
-      { label: 'FRAGIL 2.2X', value: 2.2 },
+      { label: 'FRAGILE 2.2X', value: 2.2 },
       { label: 'ZERO 0X', value: 0.0 }
     ], function (v) { if (callbacks.onSetDamage) callbacks.onSetDamage(v); });
 
-    addSection('PILOTAGEM / RESGATE', 'steerAssist', [
+    addSection('DRIVING / RECOVERY', 'steerAssist', [
       { label: 'ASSIST ON', value: true },
       { label: 'ASSIST OFF', value: false }
     ], function (v) { if (callbacks.onSetSteerAssist) callbacks.onSetSteerAssist(v); });
 
-    addSection('FREIO ABS / DESVIRAR', 'absEnabled', [
+    addSection('ABS BRAKES / FLIP', 'absEnabled', [
       { label: 'ABS ON', value: true },
       { label: 'ABS OFF', value: false },
-      { label: 'DESVIRAR [F]', value: 'flip_now' }
+      { label: 'FLIP [F]', value: 'flip_now' }
     ], function (v) {
       if (v === 'flip_now') {
         if (callbacks.onFlipUpright) callbacks.onFlipUpright();
@@ -385,7 +385,7 @@ import { registry } from '../registry.js';
       }
     });
 
-    addSection('CAMBIO / REPLAY [P]', 'transmissionMode', [
+    addSection('GEARBOX / REPLAY [P]', 'transmissionMode', [
       { label: 'AUTO [G]', value: 'auto' },
       { label: 'MANUAL [G]', value: 'manual' },
       { label: 'REPLAY [P]', value: 'replay_now' }
@@ -397,9 +397,9 @@ import { registry } from '../registry.js';
       }
     });
 
-    addSection('CRASH CAM [K] / TERMICO [I]', 'visionModes', [
+    addSection('CRASH CAM [K] / THERMAL [I]', 'visionModes', [
       { label: 'CRASH CAM [K]', value: 'crash_cam' },
-      { label: 'TERMICO [I]', value: 'thermal' }
+      { label: 'THERMAL [I]', value: 'thermal' }
     ], function (v) {
       if (v === 'crash_cam' && callbacks.onToggleCrashCam) callbacks.onToggleCrashCam();
       else if (v === 'thermal' && callbacks.onToggleThermal) callbacks.onToggleThermal();
