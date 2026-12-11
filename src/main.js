@@ -1427,6 +1427,8 @@ import './game/survival_and_photomode.js';
         unlockAudio();
         camIndex = (camIndex + 1) % 4;
         if (cockpit) cockpit.setVisible(camIndex === 2);
+        // the cockpit dash has its own gauges: drop the HUD tachometer so there are not two
+        document.body.classList.toggle('psx-cockpit', camIndex === 2);
       },
       toggleSlowMo: function () {
         unlockAudio();

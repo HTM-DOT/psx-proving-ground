@@ -414,3 +414,4 @@ canvas {
 #psx-touch .t-small { position: static; width: 52px; height: 52px; border-radius: 50%; }
 /* the pedals own the bottom corners on touch screens */
 body.psx-touch .hud-bl, body.psx-touch .hud-br { display: none; }
+body.psx-cockpit .hud-tr { display: none; }
