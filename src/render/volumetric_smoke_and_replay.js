@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, lerp } from '../shared/math.js';
 
 /**
  * PSX Volumetric Billowing Smoke Particle System + 15-Second Instant Replay & Free-Cam Photo Mode
@@ -14,14 +15,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function lerp(a, b, t) {
-    return a + (b - a) * t;
-  }
 
   // 4x4 Bayer matrix normalized to [0..1] for authentic PSX volumetric alpha dithering
   const BAYER4 = [

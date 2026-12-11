@@ -1,11 +1,8 @@
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 (function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   // Distinct cockpit styling for all 8 vehicles
   const COCKPIT_THEMES = {

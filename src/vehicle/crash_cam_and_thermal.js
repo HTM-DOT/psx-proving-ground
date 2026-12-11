@@ -1,4 +1,5 @@
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 /**
  * PSX Cinematic Burnout-Style Crash Camera + Real-Time FLIR Infrared Thermal Vision
@@ -13,10 +14,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   function createCrashCamAndThermal(hudRoot, scene, lights) {
     // --- 1. CINEMATIC CRASH CAM STATE & PS2 LETTERBOX ---

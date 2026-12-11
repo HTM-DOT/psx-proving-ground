@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, smoothstep } from '../shared/math.js';
 
 /**
  * PSX Proving Ground Track & Analytical Terrain Module
@@ -31,15 +32,6 @@ import { registry } from '../registry.js';
   const RAMP_X_MIN = -43.0;
   const RAMP_X_MAX = -29.0;
   const RAMP_X_MID = -36.0;
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function smoothstep(edge0, edge1, x) {
-    const t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-  }
 
   /**
    * Distance from (x, z) to the rounded-rectangle centerline of the outer handling loop.

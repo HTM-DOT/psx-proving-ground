@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, smoothstep } from '../shared/math.js';
 
 /**
  * PSX Maps Registry — Selectable Maps (Campo de Provas, Serra Touge, Arena Demolicao)
@@ -22,15 +23,6 @@ import { registry } from '../registry.js';
     { id: 'megaRamp', name: 'MEGA RAMPA VERTICAL', shortName: 'RAMPA' },
     { id: 'cityCross', name: 'CRUZAMENTO URBANO', shortName: 'CIDADE' }
   ];
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function smoothstep(edge0, edge1, x) {
-    const t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-  }
 
   function makeMat(opts) {
     const g = registry;

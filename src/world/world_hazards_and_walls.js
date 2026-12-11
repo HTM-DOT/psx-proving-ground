@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../shared/math.js';
 
 /**
  * PSX Breakable Brick Walls, Shatter Barriers & Deep Water / Mud Hydroplaning Hazards
@@ -14,42 +15,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function clamp255(v) {
-    return v < 0 ? 0 : (v > 255 ? 255 : (v | 0));
-  }
-
-  function hash2(ix, iy, seed) {
-    let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041)) | 0;
-    h = Math.imul(h ^ (h >>> 13), 1274126177);
-    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-  }
-
-  function tileNoise2D(u, v, freq, seed) {
-    const fx = u * freq;
-    const fy = v * freq;
-    const x0 = Math.floor(fx);
-    const y0 = Math.floor(fy);
-    const tx = fx - x0;
-    const ty = fy - y0;
-    const sx = tx * tx * (3 - 2 * tx);
-    const sy = ty * ty * (3 - 2 * ty);
-    const ix0 = ((x0 % freq) + freq) % freq;
-    const iy0 = ((y0 % freq) + freq) % freq;
-    const ix1 = (ix0 + 1) % freq;
-    const iy1 = (iy0 + 1) % freq;
-    const n00 = hash2(ix0, iy0, seed);
-    const n10 = hash2(ix1, iy0, seed);
-    const n01 = hash2(ix0, iy1, seed);
-    const n11 = hash2(ix1, iy1, seed);
-    const nx0 = n00 + (n10 - n00) * sx;
-    const nx1 = n01 + (n11 - n01) * sx;
-    return nx0 + (nx1 - nx0) * sy;
-  }
 
   function fbmTile(u, v, baseFreq, octaves, seed) {
     let sum = 0;
@@ -213,14 +178,6 @@ import { registry } from '../registry.js';
     tex.generateMipmaps = false;
     tex.needsUpdate = true;
     return tex;
-  }
-
-  function sampleTrackGround(track, x, z) {
-    if (track && typeof track.getGroundInfo === 'function') {
-      const gi = track.getGroundInfo(x, z);
-      if (gi && Number.isFinite(gi.height)) return gi.height;
-    }
-    return 0;
   }
 
   function createWorldHazardsManager(scene, track, mapId) {

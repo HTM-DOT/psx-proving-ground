@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, lerp } from '../shared/math.js';
 
 /**
  * Items 16, 17, 20: Volumetric PSX Clouds, Volumetric 3D Rain & Wheel Spray,
@@ -19,14 +20,6 @@ import { registry } from '../registry.js';
     3, 11, 1, 9,
     15, 7, 13, 5
   ];
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function lerp(a, b, t) {
-    return a + (b - a) * t;
-  }
 
   // Volumetric multi-lobe cloud puff texture with sunlit crown, soft underside shading & PSX Bayer dither
   function makeVolumetricCloudTex() {

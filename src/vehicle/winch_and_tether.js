@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 /**
  * Item 5: Physical Tow Winch & Elastic Steel Chain Tether
@@ -13,10 +14,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   function createWinchManager(scene) {
     const SEGMENTS = 14;

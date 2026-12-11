@@ -1,12 +1,9 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 (function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   function createRealismFX(scene) {
     const group = new THREE.Group();

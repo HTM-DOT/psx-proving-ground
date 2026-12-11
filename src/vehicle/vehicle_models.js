@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, lerp } from '../shared/math.js';
 
 /**
  * Detailed Sculpted PSX Vehicle Models, Internal Mechanicals & X-Ray Mode
@@ -338,14 +339,6 @@ import { registry } from '../registry.js';
       wheelColor: 0x30343a
     }
   };
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function lerp(a, b, t) {
-    return a + (b - a) * t;
-  }
 
   function getPSXMaterialMaker() {
     const g = registry;

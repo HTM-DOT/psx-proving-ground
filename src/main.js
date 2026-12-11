@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from './registry.js';
+import { clamp, wrapAngle } from './shared/math.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -29,10 +30,6 @@ import './game/survival_and_photomode.js';
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   if (window.__BEAMNG_PSX_BOOTED__) return;
   window.__BEAMNG_PSX_BOOTED__ = true;
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   // ===========================================================================
   // 1. ZERO-ALLOCATION PSX PARTICLE POOL (Smoke, Dust, Steam, Sparks)
@@ -1683,13 +1680,6 @@ import './game/survival_and_photomode.js';
     window.addEventListener('keyup', function (e) {
       keys[e.code] = false;
     });
-
-    function wrapAngle(a) {
-      let r = a % (Math.PI * 2);
-      if (r > Math.PI) r -= Math.PI * 2;
-      if (r < -Math.PI) r += Math.PI * 2;
-      return r;
-    }
 
     function isUiTarget(target) {
       if (!target || !target.closest) return false;

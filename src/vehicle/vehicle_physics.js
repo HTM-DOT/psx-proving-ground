@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
 /**
  * Hybrid Vehicle Physics, 4-Wheel Suspension, 8-Zone Plastic Crush Cage,
@@ -70,21 +71,6 @@ import { registry } from '../registry.js';
   const _localPt = { x: 0, y: 0, z: 0 };
   const _localPtB = { x: 0, y: 0, z: 0 };
   const _worldPt = { x: 0, y: 0, z: 0 };
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function safeFinite(v, fallback) {
-    return Number.isFinite(v) ? v : fallback;
-  }
-
-  function wrapAngle(a) {
-    let r = a % (Math.PI * 2);
-    if (r > Math.PI) r -= Math.PI * 2;
-    if (r < -Math.PI) r += Math.PI * 2;
-    return r;
-  }
 
   function resolveSpec(specKey, optSpec) {
     if (optSpec) return optSpec;

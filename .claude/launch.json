@@ -1,0 +1,8 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "dev", "runtimeExecutable": "npx", "runtimeArgs": ["vite", "--port", "5173", "--strictPort"], "port": 5173 },
+    { "name": "playtest", "runtimeExecutable": "node",
+      "runtimeArgs": ["C:/Users/gabri/.claude/skills/playtest/serve.js", "C:/Users/gabri/Documents/psx-proving-ground/reference/grouder.html", "8766"], "port": 8766 }
+  ]
+}

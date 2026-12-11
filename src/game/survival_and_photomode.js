@@ -1,4 +1,5 @@
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 /**
  * Items 11, 18, 19: Survival Demolition Waves, Photo Mode / Free Cam, and Live Jump Distance Tracker
@@ -10,10 +11,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   const PHOTO_FILTERS = [
     { id: 'psx', name: 'PADRAO PSX', css: 'none' },

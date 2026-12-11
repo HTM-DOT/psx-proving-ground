@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 /**
  * Items 13, 14, 15: Physical Volumetric PSX Tornado, Police Spike Strips & Destructible Scenery Props
@@ -14,10 +15,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   function makeVolumetricPuffTex(rBase, gBase, bBase) {
     if (typeof document === 'undefined' || typeof THREE === 'undefined') return null;

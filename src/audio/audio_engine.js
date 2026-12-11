@@ -1,4 +1,5 @@
 import { registry } from '../registry.js';
+import { clamp } from '../shared/math.js';
 
 /**
  * Procedural Web Audio Synthesizer for PSX Proving Ground
@@ -14,10 +15,6 @@ import { registry } from '../registry.js';
   }
 })(registry, function () {
   'use strict';
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
 
   const ENGINE_PROFILES = {
     sedan90: {

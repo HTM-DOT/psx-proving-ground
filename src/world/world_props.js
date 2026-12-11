@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
 
 /**
  * PSX Destructible World Props & Mechanical Sandbox Contraptions
@@ -20,14 +21,6 @@ import { registry } from '../registry.js';
   const MAX_PROPS = 48;
   const GRAVITY = 9.81;
   const MAX_DT = 0.05;
-
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : (v > hi ? hi : v);
-  }
-
-  function safeFinite(v, fallback) {
-    return Number.isFinite(v) ? v : fallback;
-  }
 
   function makeMat(opts) {
     const g = registry;
@@ -75,14 +68,6 @@ import { registry } from '../registry.js';
       const lz = dx * sy + dz * cy;
       vehicle.applyImpact({ x: lx, y: dy, z: lz }, Math.hypot(fx, fy, fz), spd, wp, false);
     }
-  }
-
-  function sampleTrackGround(track, x, z) {
-    if (track && typeof track.getGroundInfo === 'function') {
-      const gi = track.getGroundInfo(x, z);
-      if (gi && Number.isFinite(gi.height)) return gi.height;
-    }
-    return 0;
   }
 
   /**
