@@ -1,0 +1,56 @@
+# PSX Proving Ground
+
+A crash-test sandbox with a late-90s console look. Drive eight vehicles across five maps, smash them into walls, barrels and each other, and watch the soft-body damage, detached parts and mechanical failures pile up.
+
+It runs in any modern desktop browser. Once loaded it needs no install and no network.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| W A S D / arrows | Drive and steer |
+| Space | Handbrake (play/pause in replay) |
+| 1 – 8 | Pick a vehicle |
+| C | Cycle camera views (one is the cockpit) |
+| Q / E | Rotate the camera · V re-centers it |
+| Tab | Sandbox menu (map, weather, AI, garage, tuning) |
+| T | Cycle AI mode (idle, traffic, chase, police, derby) |
+| X | X-ray view |
+| L | Slow motion |
+| R | Repair and reset |
+| F | Flip the car upright |
+| G | Automatic / manual gearbox · ] and [ shift in manual |
+| B | Drop an explosive barrel ahead |
+| U / H | Hook the winch / reel it in |
+| J | Spike strip |
+| Z | Tornado |
+| K | Crash cam · I thermal view |
+| O | Photo mode · P replay |
+| M | Mute |
+
+Gamepads also work, with rumble where the browser supports it.
+
+## Development
+
+Needs Node 20 or newer.
+
+```sh
+npm install
+npm run dev        # local dev server with hot reload
+npm test           # unit and golden-value tests
+npm run lint       # ESLint
+npm run typecheck  # TypeScript check over the JavaScript sources
+npm run build      # production build into dist/
+npm run zip        # dist/ -> psx-proving-ground-web.zip
+```
+
+The code is in `src/` as ES modules (three.js r128). `reference/grouder.html` is the original single-file version, kept read-only. The golden tests check physics and terrain output against it.
+
+## Publishing on itch.io
+
+1. Run `npm run build && npm run zip`.
+2. On itch.io, create a new project and set **Kind of project** to **HTML**.
+3. Upload `psx-proving-ground-web.zip` and tick **This file will be played in the browser**.
+4. Set the embed size (1280 × 720 works well), turn on **Fullscreen button**, and save.
+
+The build uses relative paths, so it works from any subfolder on other static hosts too.
