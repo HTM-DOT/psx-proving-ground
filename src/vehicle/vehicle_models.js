@@ -803,6 +803,51 @@ import { clamp, lerp } from '../shared/math.js';
    * Builds the full sculpted vehicle visual assembly, internal mechanicals,
    * deformable panels, wheels, suspension articulation, thermal glow, and X-Ray mode.
    */
+  let contactShadowTex = null;
+  function getContactShadowTex() {
+    if (contactShadowTex) return contactShadowTex;
+    const c = document.createElement('canvas');
+    c.width = 32; c.height = 64;
+    const ctx = c.getContext('2d');
+    const img = ctx.createImageData(32, 64);
+    for (let y = 0; y < 64; y++) {
+      for (let x = 0; x < 32; x++) {
+        // rounded-rectangle falloff, quantized to 4 steps for the PS1 look
+        const dx = Math.max(0, Math.abs(x - 15.5) - 9) / 6.5;
+        const dy = Math.max(0, Math.abs(y - 31.5) - 22) / 9.5;
+        const d = Math.min(1, Math.hypot(dx, dy));
+        const a = Math.round((1 - d) * 4) / 4;
+        img.data[(y * 32 + x) * 4 + 3] = Math.round(a * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    contactShadowTex = new THREE.CanvasTexture(c);
+    contactShadowTex.magFilter = THREE.NearestFilter;
+    contactShadowTex.minFilter = THREE.NearestFilter;
+    contactShadowTex.generateMipmaps = false;
+    return contactShadowTex;
+  }
+
+  function makeContactShadow(spec, root) {
+    const geo = new THREE.PlaneGeometry(spec.halfWidth * 2.9, spec.halfLength * 2.5);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      map: getContactShadowTex(), color: 0x000000, transparent: true, opacity: 0.7,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+    });
+    const shadow = new THREE.Mesh(geo, mat);
+    shadow.name = 'contactShadow';
+    shadow.renderOrder = 1;
+    // follows the vehicle in and out of the scene; VehicleSim places it on the ground each frame
+    root.addEventListener('added', function () { if (root.parent) root.parent.add(shadow); });
+    root.addEventListener('removed', function () {
+      if (shadow.parent) shadow.parent.remove(shadow);
+      geo.dispose();
+      mat.dispose();
+    });
+    return shadow;
+  }
+
   function buildVehicleVisuals(specKey, texFactory, opts) {
     const spec = VEHICLE_SPECS[specKey] || VEHICLE_SPECS.sedan90;
     const isCoupe = specKey === 'coupeGT';
@@ -3231,8 +3276,11 @@ import { clamp, lerp } from '../shared/math.js';
       driveshaftGroup.rotation.set(0, 0, 0);
     }
 
+    const shadow = makeContactShadow(spec, root);
+
     return {
       root: root,
+      shadow: shadow,
       chassisGroup: chassisGroup,
       spec: spec,
       panels: panels,

@@ -792,6 +792,19 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           root.rotation.set(this.pitch, this.yaw, this.roll);
         }
       }
+      const sh = this.visuals.shadow;
+      if (sh && sh.position) {
+        const s = this.spec;
+        const gy = Number.isFinite(this.groundHeight) ? this.groundHeight : this.pos.y - s.halfHeight - s.restLength;
+        // fades and spreads as the car leaves the ground
+        const lift = Math.max(0, this.pos.y - gy - s.halfHeight - s.restLength);
+        const k = Math.max(0, 1 - lift / 5);
+        sh.visible = k > 0.03;
+        sh.position.set(this.pos.x, gy + 0.03, this.pos.z);
+        sh.rotation.set(0, this.yaw, 0);
+        sh.scale.setScalar(1 + lift * 0.12);
+        sh.material.opacity = 0.7 * k;
+      }
     }
 
     _worldToLocal(wx, wy, wz, out) {
@@ -2010,6 +2023,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       if (track && typeof track.getGroundInfo === 'function') {
         const gCenter = track.getGroundInfo(this.pos.x, this.pos.z);
         gCenterHeight = gCenter ? safeFinite(gCenter.height, 0) : 0;
+        this.groundHeight = gCenterHeight;
         const rolledOverNow = Math.abs(this.roll) > 1.05 || Math.abs(this.pitch) > 0.95;
         const minClearY = rolledOverNow
           ? (gCenterHeight + s.halfHeight * 0.72)
