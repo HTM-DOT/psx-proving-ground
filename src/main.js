@@ -1547,7 +1547,7 @@ import './game/survival_and_photomode.js';
     const MAPS = (root.PSXMapsRegistry && root.PSXMapsRegistry.MAP_LIST) || [];
     camIndex = 3;
     const titleScreen = createTitleScreen({
-      onDrive: function () { unlockAudio(); camIndex = 0; if (cockpit) cockpit.setVisible(false); },
+      onDrive: function () { unlockAudio(); camIndex = 0; if (cockpit) cockpit.setVisible(false); document.body.classList.remove('psx-cockpit'); },
       onVehicle: function () { actions.toggleCar(); return playerSim.spec.name; },
       onMap: function () {
         const i = MAPS.findIndex(function (m) { return m.id === currentMapId; });
@@ -2689,6 +2689,7 @@ import './game/survival_and_photomode.js';
 
     if (import.meta.env.DEV) window.__PSX__ = { // debug hook, dev builds only
       pipe: pipe,
+      closeTitle: function () { titleScreen.close(); },
       getTrack: function () { return track; },
       getPlayer: function () { return playerSim; },
       getAIFleet: function () { return aiFleet; },

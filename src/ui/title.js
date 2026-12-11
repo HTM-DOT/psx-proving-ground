@@ -39,7 +39,6 @@ export function createTitleScreen(h) {
     state.open = false;
     el.classList.add('tt-out');
     document.body.classList.remove('psx-title');
-    window.removeEventListener('keydown', onKey, true);
     setTimeout(() => el.remove(), 400);
     h.onDrive();
   }
@@ -51,12 +50,18 @@ export function createTitleScreen(h) {
   };
   el.querySelectorAll('.tt-btn').forEach((b) => b.addEventListener('click', () => run[b.getAttribute('data-k')]()));
 
-  // keyboard: arrows pick vehicle/map, Enter or Space drives; nothing else reaches the game yet
+  // keyboard: arrows pick vehicle/map, Enter or Space drives; no key reaches the game while open
+  let startKey = '';
   function onKey(e) {
-    if (e.code === 'Enter' || e.code === 'Space') close();
+    if (!state.open) {
+      if (e.repeat && e.code === startKey) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      window.removeEventListener('keydown', onKey, true); // first fresh key after the title: hand over
+      return;
+    }
+    if (e.code === 'Enter' || e.code === 'Space') { startKey = e.code; close(); }
     else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') run.vehicle();
     else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') run.map();
-    else return;
+    else { e.stopImmediatePropagation(); return; } // game never sees it; browser keys (F5, Ctrl+R) still work
     e.preventDefault();
     e.stopImmediatePropagation();
   }

@@ -2313,14 +2313,14 @@ import { clamp, lerp } from '../shared/math.js';
         if (bodyMat.emissive && bodyMat.emissive.setHex) bodyMat.emissive.setHex(0x0b1648);
         if (trimMat.color && trimMat.color.setHex) trimMat.color.setHex(0x0f1848);
         if (trimMat.emissive && trimMat.emissive.setHex) trimMat.emissive.setHex(0x060b28);
-        if (frameMat.color && frameMat.color.setHex) frameMat.color.setHex(0x142258);
+        if (!xrayEnabled && frameMat.color && frameMat.color.setHex) frameMat.color.setHex(0x142258);
         if (rubberMat.color && rubberMat.color.setHex) rubberMat.color.setHex(0x1c2c66);
         if (glassMat.color && glassMat.color.setHex) glassMat.color.setHex(0x1c387a);
         return;
       }
       if (bodyMat.emissive && bodyMat.emissive.setHex) bodyMat.emissive.setHex(0x000000);
       if (trimMat.emissive && trimMat.emissive.setHex) trimMat.emissive.setHex(0x000000);
-      if (frameMat.color && frameMat.color.setHex) frameMat.color.setHex(0x5c626a);
+      if (!xrayEnabled && frameMat.color && frameMat.color.setHex) frameMat.color.setHex(0x5c626a); // X-ray keeps its tint
       if (rubberMat.color && rubberMat.color.setHex) rubberMat.color.setHex(0x1e2024);
       if (glassMat.color && glassMat.color.setHex) glassMat.color.setHex(0x89a8be);
       if (policeMode) {
@@ -2722,6 +2722,13 @@ import { clamp, lerp } from '../shared/math.js';
       for (let c = 0; c < panel.mesh.children.length; c++) {
         const child = panel.mesh.children[c];
         if (xrayWireframes.indexOf(child) !== -1) continue;
+        if (innerSheetMeshes.indexOf(child) !== -1) {
+          const skin = new THREE.Mesh(clonedGeo, innerSheetMat);
+          skin.visible = !xrayEnabled;
+          innerSheetMeshes.push(skin);
+          debrisMesh.add(skin);
+          continue;
+        }
         debrisMesh.add(child.clone());
       }
       if (typeof panel.mesh.getWorldPosition === 'function') {

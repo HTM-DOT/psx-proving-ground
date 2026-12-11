@@ -72,6 +72,7 @@ export function createTouchControls(actions, win = window) {
     };
     zone.addEventListener('pointerup', endSteer);
     zone.addEventListener('pointercancel', endSteer);
+    zone.addEventListener('lostpointercapture', endSteer);
 
     // held pedals
     for (const [cls, key] of [['t-gas', 'throttle'], ['t-brake', 'brake'], ['t-hand', 'handbrake']]) {
@@ -81,6 +82,7 @@ export function createTouchControls(actions, win = window) {
       b.addEventListener('pointerdown', on);
       b.addEventListener('pointerup', off);
       b.addEventListener('pointercancel', off);
+      b.addEventListener('lostpointercapture', off);
     }
     // one-shot buttons
     root.querySelectorAll('[data-act]').forEach((b) => {
