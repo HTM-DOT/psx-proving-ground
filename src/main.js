@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { registry } from './registry.js';
 import { clamp, wrapAngle } from './shared/math.js';
 import { createHorizon } from './render/horizon.js';
+import { liftOverCar } from './shared/camera.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -2211,6 +2212,8 @@ import './game/survival_and_photomode.js';
         const safeT = Math.max(0.18, bestT - 0.02);
         outVec.set(px + dx * safeT, py + dy * safeT, pz + dz * safeT);
         clipped = true;
+        // pulled in closer than the car itself: rise over the roof instead of ending up inside the body
+        liftOverCar(px, py, pz, outVec, playerSim && playerSim.spec ? playerSim.spec.halfLength + 1.2 : 3.4);
       }
 
       // Ground / ramp / hillside clearance so camera never dips under terrain
