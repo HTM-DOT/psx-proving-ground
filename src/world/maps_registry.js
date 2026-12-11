@@ -1500,7 +1500,22 @@ import { clamp, smoothstep } from '../shared/math.js';
     };
   }
 
-  function buildMap(mapId, scene, texFactory) {
+  // Some maps list colliders as {cx, cz, hx, hz, height}; physics needs cy/hy and solid,
+  // and skips anything without solid. Stand those boxes on the ground.
+  function normalizeColliders(list, groundAt) {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (c && typeof c.height === 'number' && typeof c.hy !== 'number') {
+        const gy = groundAt ? groundAt(c.cx, c.cz) : 0;
+        c.hy = c.height / 2;
+        c.cy = gy + c.height / 2;
+        if (typeof c.solid !== 'boolean') c.solid = true;
+      }
+    }
+    return list;
+  }
+
+  function buildMapRaw(mapId, scene, texFactory) {
     if (mapId === 'touge') return buildTougeMap(scene, texFactory);
     if (mapId === 'derby') return buildDerbyMap(scene, texFactory);
     if (mapId === 'megaRamp') return buildMegaRampMap(scene, texFactory);
@@ -1508,9 +1523,18 @@ import { clamp, smoothstep } from '../shared/math.js';
     return buildProvingMap(scene, texFactory);
   }
 
+  function buildMap(mapId, scene, texFactory) {
+    const built = buildMapRaw(mapId, scene, texFactory);
+    if (built && Array.isArray(built.colliders)) {
+      normalizeColliders(built.colliders, typeof built.sampleHeight === 'function' ? built.sampleHeight : null);
+    }
+    return built;
+  }
+
   return {
     MAP_LIST: MAP_LIST,
-    buildMap: buildMap
+    buildMap: buildMap,
+    normalizeColliders: normalizeColliders
   };
 });
 
