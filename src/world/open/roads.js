@@ -1,0 +1,299 @@
+import { makeRng } from './rng.js';
+
+// Settlements and the road network of the open world. Pure data: nodes, edges with a
+// centreline polyline {x, y, z} (y = road elevation, grade-limited), settlements with names.
+
+const WIDTH = { highway: 16, ring: 14, avenue: 12, street: 8, rural: 7, dirt: 5 };
+const MAX_GRADE = { highway: 0.08, ring: 0.08, avenue: 0.1, street: 0.12, rural: 0.12, dirt: 0.16 };
+const RING_R = 1400;
+const PREFIX = ['Ash', 'Bram', 'Cedar', 'Elm', 'Fair', 'Glen', 'Hart', 'Iron', 'Kings', 'Lark', 'Mill', 'North',
+  'Oak', 'Pine', 'Red', 'Silver', 'Stone', 'Thorn', 'West', 'Wolf', 'Amber', 'Bright', 'Cold', 'Dun'];
+const SUFFIX = ['ford', 'field', 'haven', 'ridge', 'wood', 'brook', 'dale', 'ton', 'water', 'gate', 'hollow', 'crest'];
+
+/** @param {{sample(x:number,z:number):number}} terrain @param {number} seed */
+export function generateRoads(terrain, seed) {
+  const rng = makeRng((seed ^ 0x51ed270b) >>> 0);
+  const nodes = [];
+  const edges = [];
+  const nodeKey = new Map();
+  const usedNames = new Set();
+
+  function name(suffixWord) {
+    for (let tries = 0; tries < 200; tries++) {
+      const base = PREFIX[Math.floor(rng() * PREFIX.length)] + SUFFIX[Math.floor(rng() * SUFFIX.length)];
+      const n = suffixWord ? base + ' ' + suffixWord : base;
+      if (!usedNames.has(n)) { usedNames.add(n); return n; }
+    }
+    return 'Place ' + usedNames.size;
+  }
+  function addNode(x, z) {
+    const k = Math.round(x) + ',' + Math.round(z);
+    if (nodeKey.has(k)) return nodeKey.get(k);
+    const n = { id: nodes.length, x, z };
+    nodes.push(n);
+    nodeKey.set(k, n);
+    return n;
+  }
+  function profile(pts, kind) {
+    // terrain-following elevation, smoothed, then grade-limited both ways
+    const ys = pts.map((p) => Math.max(1.2, terrain.sample(p.x, p.z)));
+    const sm = ys.map((_, i) => {
+      let s = 0, c = 0;
+      for (let k = Math.max(0, i - 3); k <= Math.min(ys.length - 1, i + 3); k++) { s += ys[k]; c++; }
+      return s / c;
+    });
+    const g = MAX_GRADE[kind];
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 1; i < sm.length; i++) {
+        const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+        sm[i] = Math.min(sm[i - 1] + g * d, Math.max(sm[i - 1] - g * d, sm[i]));
+      }
+      for (let i = sm.length - 2; i >= 0; i--) {
+        const d = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+        sm[i] = Math.min(sm[i + 1] + g * d, Math.max(sm[i + 1] - g * d, sm[i]));
+      }
+    }
+    return pts.map((p, i) => ({ x: p.x, y: sm[i], z: p.z }));
+  }
+  function addEdge(a, b, kind, mid) {
+    if (a === b) return null;
+    const raw = [{ x: a.x, z: a.z }].concat(mid || [], [{ x: b.x, z: b.z }]);
+    const e = { id: edges.length, a: a.id, b: b.id, kind, width: WIDTH[kind], pts: profile(raw, kind) };
+    edges.push(e);
+    return e;
+  }
+  /** Interior polyline point nearest (x, z) over edges passing `filter`. */
+  function nearestOnEdges(x, z, filter) {
+    let best = null, bi = -1, bd = Infinity;
+    for (const e of edges) {
+      if (filter && !filter(e)) continue;
+      for (let i = 1; i < e.pts.length - 1; i++) {
+        const d = Math.hypot(e.pts[i].x - x, e.pts[i].z - z);
+        if (d < bd) { bd = d; best = e; bi = i; }
+      }
+    }
+    return best ? { edge: best, i: bi, dist: bd } : null;
+  }
+  /** Split an edge at its polyline point nearest (x, z); returns the junction node. */
+  function splitNearest(x, z, filter) {
+    const hit = nearestOnEdges(x, z, filter);
+    return hit ? { node: splitAt(hit.edge, hit.i), dist: hit.dist } : null;
+  }
+  function splitAt(best, bi) {
+    const p = best.pts[bi];
+    const n = addNode(p.x, p.z);
+    const tail = best.pts.slice(bi);
+    const oldB = best.b;
+    best.pts = best.pts.slice(0, bi + 1);
+    best.b = n.id;
+    edges.push({ id: edges.length, a: n.id, b: oldB, kind: best.kind, width: best.width, pts: tail });
+    return n;
+  }
+  const onLand = (x, z, m = 1.5) => terrain.sample(x, z) >= m;
+  const lineOnLand = (a, b) => {
+    const n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 20);
+    for (let i = 0; i <= n; i++) if (!onLand(a.x + (b.x - a.x) * i / n, a.z + (b.z - a.z) * i / n)) return false;
+    return true;
+  };
+  const subdiv = (a, b, step) => {
+    const n = Math.max(1, Math.round(Math.hypot(b.x - a.x, b.z - a.z) / step));
+    const out = [];
+    for (let i = 1; i < n; i++) out.push({ x: a.x + (b.x - a.x) * i / n, z: a.z + (b.z - a.z) * i / n });
+    return out;
+  };
+
+  // ---- settlements --------------------------------------------------------------------
+  const settlements = [{ name: name('City'), kind: 'metro', x: 0, z: 0, radius: 1500 }];
+  const villages = [];
+  for (let t = 0; t < 600 && villages.length < 4; t++) {
+    const x = (rng() * 2 - 1) * 3100, z = (rng() * 2 - 1) * 3100;
+    if (Math.hypot(x, z) < 2100) continue;
+    const h = terrain.sample(x, z);
+    if (h < 4 || h > 70) continue;
+    const slope = Math.abs(terrain.sample(x + 60, z) - terrain.sample(x - 60, z)) / 120 +
+      Math.abs(terrain.sample(x, z + 60) - terrain.sample(x, z - 60)) / 120;
+    if (slope > 0.05) continue;
+    if (villages.some((v) => Math.hypot(v.x - x, v.z - z) < 1800)) continue;
+    villages.push({ name: name(), kind: 'village', x, z, radius: 450 });
+  }
+  // port on the east coast: walk east until the shore
+  const portZ = (rng() * 2 - 1) * 1200;
+  let portX = 1800;
+  while (portX < 4200 && onLand(portX + 120, portZ, 3)) portX += 20;
+  const port = { name: name('Harbor'), kind: 'port', x: portX - 60, z: portZ, radius: 350 };
+  settlements.push(...villages, port);
+
+  // ---- city grid inside the ring --------------------------------------------------------
+  const lines = () => {
+    const out = [0];
+    for (const sgn of [1, -1]) {
+      let p = 0;
+      while (true) {
+        p += sgn * (80 + 40 * Math.min(1, Math.abs(p) / RING_R));
+        if (Math.abs(p) > RING_R - 70) break;
+        out.push(p + (rng() - 0.5) * 10);
+      }
+    }
+    return out.sort((a, b) => a - b);
+  };
+  const gx = lines(), gz = lines();
+  const inside = (x, z) => Math.hypot(x, z) <= RING_R - 40;
+  const grid = gx.map((x) => gz.map((z) => (inside(x, z) ? addNode(x, z) : null)));
+  const avenueX = new Set(gx.map((_, i) => i).filter((i) => i % 4 === 0));
+  const avenueZ = new Set(gz.map((_, j) => j).filter((j) => j % 4 === 0));
+  for (let i = 0; i < gx.length; i++) {
+    for (let j = 0; j < gz.length; j++) {
+      const n = grid[i][j];
+      if (!n) continue;
+      if (i + 1 < gx.length && grid[i + 1][j]) addEdge(n, grid[i + 1][j], avenueZ.has(j) ? 'avenue' : 'street');
+      if (j + 1 < gz.length && grid[i][j + 1]) addEdge(n, grid[i][j + 1], avenueX.has(i) ? 'avenue' : 'street');
+    }
+  }
+
+  // ---- ring road --------------------------------------------------------------------------
+  const RING_N = 48;
+  const ring = [];
+  for (let k = 0; k < RING_N; k++) {
+    const a = (k / RING_N) * Math.PI * 2;
+    ring.push(addNode(Math.cos(a) * RING_R, Math.sin(a) * RING_R));
+  }
+  for (let k = 0; k < RING_N; k++) {
+    const a = ring[k], b = ring[(k + 1) % RING_N];
+    addEdge(a, b, 'ring', subdiv(a, b, 40));
+  }
+  const nearestRing = (x, z) => ring.reduce((m, r) => (Math.hypot(r.x - x, r.z - z) < Math.hypot(m.x - x, m.z - z) ? r : m), ring[0]);
+  // every grid line's outer ends join the ring
+  const linkOut = (n, kind) => { const r = nearestRing(n.x, n.z); addEdge(n, r, kind, subdiv(n, r, 30)); };
+  for (let i = 0; i < gx.length; i++) {
+    const col = grid[i].filter(Boolean);
+    if (col.length) { linkOut(col[0], avenueX.has(i) ? 'avenue' : 'street'); linkOut(col[col.length - 1], avenueX.has(i) ? 'avenue' : 'street'); }
+  }
+  for (let j = 0; j < gz.length; j++) {
+    const row = grid.map((c) => c[j]).filter(Boolean);
+    if (row.length) { linkOut(row[0], avenueZ.has(j) ? 'avenue' : 'street'); linkOut(row[row.length - 1], avenueZ.has(j) ? 'avenue' : 'street'); }
+  }
+
+  // ---- least-cost paths for highways and rural roads -----------------------------------------
+  const CELL = 64, HALF = 4500, NC = Math.ceil((HALF * 2) / CELL);
+  const cx = (i) => -HALF + (i + 0.5) * CELL;
+  const cellOf = (v) => Math.max(0, Math.min(NC - 1, Math.floor((v + HALF) / CELL)));
+  const hgrid = new Float32Array(NC * NC);
+  for (let j = 0; j < NC; j++) for (let i = 0; i < NC; i++) hgrid[j * NC + i] = terrain.sample(cx(i), cx(j));
+  function path(from, to, avoidCity) {
+    const si = cellOf(from.x), sj = cellOf(from.z), ti = cellOf(to.x), tj = cellOf(to.z);
+    const g = new Float64Array(NC * NC).fill(Infinity);
+    const prev = new Int32Array(NC * NC).fill(-1);
+    const heap = [];
+    const push = (k, f) => { heap.push([f, k]); let c = heap.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; } };
+    const pop = () => { const top = heap[0]; const last = heap.pop(); if (heap.length) { heap[0] = last; let c = 0; for (;;) { const l = 2 * c + 1, r = l + 1; let m = c; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === c) break; [heap[m], heap[c]] = [heap[c], heap[m]]; c = m; } } return top; };
+    const start = sj * NC + si, goal = tj * NC + ti;
+    g[start] = 0; push(start, 0);
+    while (heap.length) {
+      const [, k] = pop();
+      if (k === goal) break;
+      const i = k % NC, j = (k - i) / NC;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        if (!di && !dj) continue;
+        const ni = i + di, nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= NC || nj >= NC) continue;
+        const nk = nj * NC + ni;
+        const h = hgrid[nk];
+        if (h < 2 && nk !== goal) continue;
+        if (avoidCity && Math.hypot(cx(ni), cx(nj)) < RING_R + 60 && nk !== goal) continue;
+        const d = Math.hypot(di, dj) * CELL;
+        const slope = Math.abs(h - hgrid[k]) / d;
+        const cost = d * (1 + 60 * slope * slope + (h > 90 ? 2 : 0));
+        if (g[k] + cost < g[nk]) {
+          g[nk] = g[k] + cost; prev[nk] = k;
+          push(nk, g[nk] + Math.hypot(ni - ti, nj - tj) * CELL);
+        }
+      }
+    }
+    if (prev[goal] < 0 && goal !== start) return null;
+    const cells = [];
+    for (let k = goal; k !== -1; k = prev[k]) cells.push({ x: cx(k % NC), z: cx(Math.floor(k / NC)) });
+    cells.reverse();
+    let pts = [{ x: from.x, z: from.z }].concat(cells.slice(1, -1), [{ x: to.x, z: to.z }]);
+    for (let it = 0; it < 2; it++) { // Chaikin smoothing keeps the ends fixed
+      const out = [pts[0]];
+      for (let q = 0; q < pts.length - 1; q++) {
+        const a = pts[q], b = pts[q + 1];
+        out.push({ x: a.x * 0.75 + b.x * 0.25, z: a.z * 0.75 + b.z * 0.25 }, { x: a.x * 0.25 + b.x * 0.75, z: a.z * 0.25 + b.z * 0.75 });
+      }
+      out.push(pts[pts.length - 1]);
+      pts = out;
+    }
+    if (!pts.every((p) => onLand(p.x, p.z, 0.8))) return null;
+    return pts.slice(1, -1);
+  }
+
+  // villages: main street and cross streets around a centre node
+  const villageNodes = villages.map((v) => {
+    const c = addNode(v.x, v.z);
+    const ang = rng() * Math.PI;
+    const dx = Math.cos(ang), dz = Math.sin(ang);
+    const ends = [-1, 1].map((s) => addNode(v.x + dx * 260 * s, v.z + dz * 260 * s));
+    for (const e of ends) if (lineOnLand(c, e)) addEdge(c, e, 'street', subdiv(c, e, 40));
+    const crosses = 2 + Math.floor(rng() * 3);
+    for (let k = 0; k < crosses; k++) {
+      const off = (k / (crosses - 1) - 0.5) * 360;
+      const mx = v.x + dx * off, mz = v.z + dz * off;
+      if (Math.abs(off) < 30) continue;
+      const hit = nearestOnEdges(mx, mz, (e) => e.kind === 'street' && Math.hypot(e.pts[0].x - v.x, e.pts[0].z - v.z) < 300);
+      const m = hit && hit.dist < 40 ? splitAt(hit.edge, hit.i) : c;
+      for (const s of [-1, 1]) {
+        const e = addNode(mx - dz * 150 * s, mz + dx * 150 * s);
+        if (lineOnLand(m, e)) addEdge(m, e, 'street', subdiv(m, e, 40));
+      }
+    }
+    return c;
+  });
+
+  // highways from the ring to each village and the port
+  const targets = villageNodes.map((n) => n).concat([addNode(port.x, port.z)]);
+  for (const t of targets) {
+    const r = nearestRing(t.x, t.z);
+    const mid = path(r, t, true);
+    if (mid) addEdge(r, t, 'highway', mid);
+    else addEdge(r, t, 'highway', subdiv(r, t, 60)); // straight fallback, still grade-limited
+  }
+  // industry sits on the port highway, between the ring and the coast
+  const ind = splitNearest((RING_R + port.x) / 2, port.z * 0.6, (e) => e.kind === 'highway' && e.b === targets[targets.length - 1].id);
+  if (ind) settlements.push({ name: name('Works'), kind: 'industry', x: ind.node.x, z: ind.node.z, radius: 400 });
+
+  // rural roads between neighbouring villages
+  for (let i = 0; i < villageNodes.length; i++) {
+    const a = villageNodes[i];
+    const b = villageNodes.filter((n) => n !== a).sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z))[0];
+    if (!b || a.id > b.id && villageNodes.length > 2) continue;
+    const mid = path(a, b, true);
+    if (mid) addEdge(a, b, 'rural', mid);
+  }
+
+  // farmsteads with dirt tracks to the nearest road
+  const farms = [];
+  for (let t = 0; t < 500 && farms.length < 28; t++) {
+    const x = (rng() * 2 - 1) * 3300, z = (rng() * 2 - 1) * 3300;
+    if (Math.hypot(x, z) < 1900 || !onLand(x, z, 4) || terrain.sample(x, z) > 80) continue;
+    if (villages.some((v) => Math.hypot(v.x - x, v.z - z) < 550)) continue;
+    if (farms.some((f) => Math.hypot(f.x - x, f.z - z) < 450)) continue;
+    const hit = nearestOnEdges(x, z, (e) => e.kind === 'highway' || e.kind === 'rural');
+    if (!hit || hit.dist > 1400 || hit.dist < 80) continue;
+    const p = hit.edge.pts[hit.i];
+    if (!lineOnLand(p, { x, z })) continue;
+    const j = splitAt(hit.edge, hit.i);
+    const f = addNode(x, z);
+    addEdge(j, f, 'dirt', subdiv(j, f, 40));
+    farms.push(f);
+  }
+
+  // drop nodes nobody uses (e.g. village ends that ran into water)
+  const used = new Set();
+  for (const e of edges) { used.add(e.a); used.add(e.b); }
+  const remap = new Map();
+  const outNodes = [];
+  for (const n of nodes) if (used.has(n.id)) { remap.set(n.id, outNodes.length); outNodes.push({ id: outNodes.length, x: n.x, z: n.z }); }
+  const outEdges = edges.map((e, i) => ({ id: i, a: remap.get(e.a), b: remap.get(e.b), kind: e.kind, width: e.width, pts: e.pts }));
+
+  return { nodes: outNodes, edges: outEdges, settlements, farms: farms.map((f) => ({ x: f.x, z: f.z })) };
+}
