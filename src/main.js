@@ -6,6 +6,7 @@ import { liftOverCar } from './shared/camera.js';
 import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
 import { createTouchControls, isTouchDevice } from './input/touch.js';
 import { loadRegion, normalizeSeed } from './world/open/region.js';
+import { createTraffic } from './world/open/traffic.js';
 import { createTitleScreen } from './ui/title.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
@@ -1136,6 +1137,9 @@ import './game/survival_and_photomode.js';
     let worldRegion = null;
     let pendingMapId = null;
     let outOfBoundsSec = 0;
+    let traffic = null;
+    const promoted = []; // traffic cars a crash turned into physics cars: {sim, vis}
+    const PROMOTED_MAX = 3;
     let currentWeatherId = 'day';
     let playerSpecKey = 'sedan90';
     let xrayEnabled = false;
@@ -1341,6 +1345,38 @@ import './game/survival_and_photomode.js';
       syncDrawer();
     }
 
+    function releasePromoted(entry) {
+      pipe.scene.remove(entry.vis.root);
+      entry.vis.root.traverse(function (o) { if (o.geometry) o.geometry.dispose(); });
+      debrisManager.clearForVehicle(entry.sim);
+    }
+
+    // a traffic car was touched: swap it for a real physics car moving at its speed
+    function promoteTraffic(car) {
+      const VM = root.VehicleModels, VP = root.VehiclePhysics;
+      const specKey = VM.VEHICLE_SPECS[car.specKey] ? car.specKey : 'sedan90';
+      if (promoted.length >= PROMOTED_MAX) releasePromoted(promoted.shift());
+      const vis = VM.buildVehicleVisuals(specKey, texFactory, {});
+      if (vis.setPaintColor) vis.setPaintColor(car.color);
+      if (vis.setXRay) vis.setXRay(xrayEnabled);
+      if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
+      pipe.scene.add(vis.root);
+      const y = track.sampleHeight(car.x, car.z) + 0.75;
+      const sim = new VP.VehicleSim(specKey, { spec: VM.VEHICLE_SPECS[specKey], visuals: vis, debrisManager: debrisManager, spawn: { x: car.x, y: y, z: car.z, yaw: car.yaw }, isTarget: true });
+      sim.vel.x = -Math.sin(car.yaw) * car.speed;
+      sim.vel.z = -Math.cos(car.yaw) * car.speed;
+      promoted.push({ sim: sim, vis: vis });
+      return true;
+    }
+
+    function rebuildTraffic() {
+      if (traffic) { traffic.dispose(); traffic = null; }
+      while (promoted.length) releasePromoted(promoted.pop());
+      if (track && track.update && track.region) {
+        traffic = createTraffic(track.region, pipe.scene, { count: worldDetail === 'low' ? 16 : 40, onPromote: promoteTraffic });
+      }
+    }
+
     function switchMap(newMapId) {
       pendingMapId = newMapId;
       if (newMapId === currentMapId && track) { showLoading(false); return; }
@@ -1370,6 +1406,7 @@ import './game/survival_and_photomode.js';
       if (track.update) pipe.setViewDistance(900, 120, 820);
       else pipe.setViewDistance(240, 48, 195);
       if (weather && currentWeatherId !== 'auto') weather.apply(currentWeatherId === 'rain' ? 'day' : currentWeatherId); // re-scale weather fog
+      rebuildTraffic();
       propsManager = (root.PSXWorldProps && root.PSXWorldProps.createWorldPropsManager)
         ? root.PSXWorldProps.createWorldPropsManager(pipe.scene, texFactory, track)
         : null;
@@ -2539,11 +2576,27 @@ import './game/survival_and_photomode.js';
       }
 
       const aiSims = aiFleet ? aiFleet.getAISims() : [];
+      for (let i = 0; i < promoted.length; i++) aiSims.push(promoted[i].sim);
       playerSim.step(simDt, controls, track, aiSims);
       if (aiFleet) aiFleet.stepAll(simDt, playerSim, track);
+      if (promoted.length) {
+        // crashed traffic coasts and brakes; released once far away and stopped
+        for (let i = promoted.length - 1; i >= 0; i--) {
+          const ps = promoted[i].sim;
+          // holding brake at a standstill would engage reverse, so park on the handbrake instead
+          const moving = Math.hypot(ps.vel.x, ps.vel.z) > 2;
+          const coast = { throttle: 0, brake: moving ? 0.35 : 0, steer: 0, handbrake: moving ? 0 : 1, nitro: 0 };
+          const others = [playerSim].concat(aiSims.filter(function (s) { return s !== ps; }));
+          ps.step(simDt, coast, track, others);
+          const far = Math.hypot(ps.pos.x - playerSim.pos.x, ps.pos.z - playerSim.pos.z) > 250;
+          if (far && Math.hypot(ps.vel.x, ps.vel.z) < 1) releasePromoted(promoted.splice(i, 1)[0]);
+        }
+      }
+      if (traffic) traffic.update(playerSim.pos.x, playerSim.pos.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }));
       debrisManager.step(simDt, track);
 
       const allSims = aiFleet ? aiFleet.getAllSims(playerSim) : [playerSim];
+      for (let i = 0; i < promoted.length; i++) allSims.push(promoted[i].sim);
       if (replaySys) replaySys.recordFrame(simDt, allSims);
       if (propsManager) {
         const propEvs = propsManager.step(simDt, allSims, particles);
@@ -2754,6 +2807,7 @@ import './game/survival_and_photomode.js';
       getCrashCamThermal: function () { return crashCamThermal; },
       actions: actions,
       getPropsManager: function () { return propsManager; },
+      getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
       switchMap: switchMap,
       applyWeather: applyWeather
     };

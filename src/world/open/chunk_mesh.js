@@ -7,7 +7,7 @@ import { valueNoise2 } from './rng.js';
 const SIZE = 256;
 
 /** Accumulates quads/triangles for one material; winding is fixed from a wanted facing. */
-class Bucket {
+export class Bucket {
   constructor() { this.p = []; this.uv = []; this.c = []; this.i = []; }
   v(x, y, z, u, w, col) {
     this.p.push(x, y, z); this.uv.push(u, w); this.c.push(col[0], col[1], col[2]);

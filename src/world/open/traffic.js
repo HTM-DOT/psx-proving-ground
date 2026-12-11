@@ -1,0 +1,225 @@
+import * as THREE from 'three';
+import { registry } from '../../registry.js';
+import { makeRng } from './rng.js';
+import { Bucket } from './chunk_mesh.js';
+
+// Ambient traffic for the open world: cheap kinematic cars that follow the road graph near
+// the player and hand themselves to the physics engine (onPromote) when something touches them.
+
+const SPEED = { highway: 30, ring: 16, avenue: 16, street: 11, rural: 20, dirt: 9 };
+const SHAPES = [
+  { name: 'sedan', hx: 0.9, hz: 2.2, specKey: 'sedan90' },
+  { name: 'van', hx: 1.0, hz: 2.6, specKey: 'pickup4x4' },
+  { name: 'truck', hx: 1.25, hz: 3.8, specKey: 'truckT65' },
+];
+const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a8f96, 0x6b2d5c];
+const SPAWN_MIN = 120, SPAWN_MAX = 450, DESPAWN = 500;
+const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
+
+/** Point on segment i (pts[i-1] -> pts[i]) at fraction t, shifted to the right-hand lane. */
+export function laneOffsetPoint(edge, i, t, dir) {
+  const a = edge.pts[i - 1], b = edge.pts[i];
+  const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1;
+  // travel direction; with +Y up and forward f, the right side is (-fz, fx)
+  const fx = (dx / L) * dir, fz = (dz / L) * dir;
+  const off = edge.width / 4;
+  return { x: a.x + dx * t - fz * off, z: a.z + dz * t + fx * off };
+}
+
+function shapeGeometry(sh) {
+  const b = new Bucket();
+  const body = [1, 1, 1], glass = [0.25, 0.3, 0.38], tire = [0.12, 0.12, 0.13];
+  const { hx, hz } = sh;
+  if (sh.name === 'truck') {
+    b.box(0, -hz + 1.1, 0.5, 2.9, hx, 1.1, 0, body);           // cab at the front (-Z)
+    b.box(0, -hz + 1.75, 1.9, 2.6, hx * 0.92, 0.4, 0, glass);
+    b.box(0, 1.1, 0.7, 3.4, hx, hz - 1.1, 0, [0.85, 0.85, 0.85]); // box body
+  } else {
+    const roofY = sh.name === 'van' ? 2.1 : 1.45;
+    b.box(0, 0, 0.35, 1.0, hx, hz, 0, body);
+    b.box(0, sh.name === 'van' ? -0.2 : 0.2, 1.0, roofY, hx * 0.88, hz * (sh.name === 'van' ? 0.8 : 0.55), 0, glass);
+  }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(sx * (hx - 0.05), sz * (hz - 0.75), 0, 0.7, 0.14, 0.35, 0, tire);
+  return b.geometry();
+}
+
+/** Do two yawed boxes come within `margin` of each other? (physics yaw convention) */
+function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
+  const axes = [ayaw, byaw];
+  const dx = bx - ax, dz = bz - az;
+  for (const y of axes) {
+    for (const [ux, uz] of [[Math.cos(y), -Math.sin(y)], [Math.sin(y), Math.cos(y)]]) {
+      const ra = Math.abs(ahx * (Math.cos(ayaw) * ux - Math.sin(ayaw) * uz)) + Math.abs(ahz * (Math.sin(ayaw) * ux + Math.cos(ayaw) * uz));
+      const rb = Math.abs(bhx * (Math.cos(byaw) * ux - Math.sin(byaw) * uz)) + Math.abs(bhz * (Math.sin(byaw) * ux + Math.cos(byaw) * uz));
+      if (Math.abs(dx * ux + dz * uz) > ra + rb + margin) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * @param {any} region @param {any} scene THREE.Scene or null
+ * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,speed:number,specKey:string,color:number}) => boolean}} opts
+ */
+export function createTraffic(region, scene, opts) {
+  const rng = makeRng(((opts.seed != null ? opts.seed : region.seed) ^ 0x7a11c) >>> 0);
+  const edges = region.roads.edges;
+  const H = region.ground.sampleHeight;
+  const lengths = edges.map((e) => {
+    const cum = [0];
+    for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z));
+    return cum;
+  });
+  const adj = new Map();
+  for (const e of edges) for (const id of [e.a, e.b]) { if (!adj.has(id)) adj.set(id, []); adj.get(id).push(e); }
+  const degree = (id) => (adj.get(id) || []).length;
+  const mid = edges.map((e) => e.pts[Math.floor(e.pts.length / 2)]);
+  const cars = [];
+  let nextId = 1;
+
+  function place(c) {
+    const e = edges[c.edgeId], cum = lengths[c.edgeId], L = cum[cum.length - 1];
+    const u = c.dir > 0 ? c.s : L - c.s;
+    let i = 1;
+    while (i < cum.length - 1 && cum[i] < u) i++;
+    const seg = cum[i] - cum[i - 1] || 1;
+    const t = Math.max(0, Math.min(1, (u - cum[i - 1]) / seg));
+    const p = laneOffsetPoint(e, i, t, c.dir);
+    const a = e.pts[i - 1], b = e.pts[i];
+    const fx = (b.x - a.x) * c.dir, fz = (b.z - a.z) * c.dir;
+    c.x = p.x; c.z = p.z;
+    c.yaw = Math.atan2(-fx, -fz); // cars face (-sin yaw, -cos yaw)
+  }
+  const laneLen = (c) => { const cum = lengths[c.edgeId]; return cum[cum.length - 1]; };
+  const lane = (edgeId, dir) => cars.filter((o) => o.edgeId === edgeId && o.dir === dir);
+  const endNode = (c) => (c.dir > 0 ? edges[c.edgeId].b : edges[c.edgeId].a);
+
+  function trySpawn(px, pz, fx, fz) {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const id = Math.floor(rng() * edges.length);
+      const e = edges[id];
+      if (e.kind === 'dirt') continue;
+      const m = mid[id];
+      const d = Math.hypot(m.x - px, m.z - pz);
+      if (d < SPAWN_MIN - 60 || d > SPAWN_MAX + 60) continue;
+      if ((fx || fz) && ((m.x - px) * fx + (m.z - pz) * fz) / (d || 1) < 0 && rng() < 0.7) continue; // prefer ahead
+      const c = { id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, s: 0, speed: 0, stop: 0, waited: false, x: 0, z: 0, yaw: 0, shape: 0, color: 0 };
+      c.s = rng() * laneLen(c);
+      place(c);
+      const dd = Math.hypot(c.x - px, c.z - pz);
+      if (dd < SPAWN_MIN || dd > SPAWN_MAX) continue;
+      if (lane(c.edgeId, c.dir).some((o) => Math.abs(o.s - c.s) < GAP + 3)) continue;
+      const r = rng();
+      c.shape = r < 0.62 ? 0 : r < 0.88 ? 1 : 2;
+      c.color = COLORS[Math.floor(rng() * COLORS.length)];
+      c.speed = SPEED[e.kind] * 0.8;
+      nextId++;
+      cars.push(c);
+      return;
+    }
+  }
+
+  function advance(c, dt) {
+    const e = edges[c.edgeId], L = laneLen(c);
+    const cruise = SPEED[e.kind];
+    let target = cruise;
+    const toEnd = L - c.s;
+    const junction = degree(endNode(c)) >= 3;
+    if (junction && !c.waited) target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, toEnd - 1)));
+    // follow the car ahead in this lane
+    let leader = null;
+    for (const o of cars) if (o !== c && o.edgeId === c.edgeId && o.dir === c.dir && o.s > c.s && (!leader || o.s < leader.s)) leader = o;
+    if (leader) target = Math.min(target, Math.sqrt(2 * 5 * Math.max(0, leader.s - c.s - GAP)));
+    if (c.stop > 0) { c.stop -= dt; target = 0; c.speed = 0; }
+    c.speed += Math.max(-8 * dt, Math.min(3 * dt, target - c.speed));
+    c.speed = Math.max(0, c.speed);
+    c.s += c.speed * dt;
+    if (leader && c.s > leader.s - MIN_GAP) { c.s = leader.s - MIN_GAP; c.speed = Math.min(c.speed, leader.speed); }
+    if (c.s >= L - 0.5) {
+      c.s = L - 0.5;
+      if (junction && !c.waited && c.stop <= 0) { c.stop = STOP_SEC; c.waited = true; return; }
+      if (c.stop > 0) return;
+      // pick the next road at this node; U-turn only at dead ends
+      const node = endNode(c);
+      const out = (adj.get(node) || []).filter((x) => x !== e && x.kind !== 'dirt');
+      const list = out.length ? out : [e];
+      const next = list[Math.floor(rng() * list.length)];
+      const dir = next.a === node ? 1 : -1;
+      if (lane(next.id, dir).some((o) => o.s < ENTRY_CLEAR)) { c.speed = 0; return; } // wait for space
+      c.edgeId = next.id; c.dir = dir; c.s = 0; c.waited = false;
+    }
+  }
+
+  // ---- rendering ----------------------------------------------------------------------------
+  let meshes = null;
+  if (scene) {
+    const p = registry.PSXPipeline;
+    const mat = p && p.makePSXMaterial ? p.makePSXMaterial({ vertexColors: true }) : new THREE.MeshLambertMaterial({ vertexColors: true });
+    meshes = SHAPES.map((sh) => {
+      const m = new THREE.InstancedMesh(shapeGeometry(sh), mat, opts.count);
+      m.count = 0;
+      m.frustumCulled = false;
+      m.name = 'traffic-' + sh.name;
+      scene.add(m);
+      return m;
+    });
+  }
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _up = new THREE.Vector3(0, 1, 0), _c = new THREE.Color();
+  function render() {
+    if (!meshes) return;
+    const n = [0, 0, 0];
+    for (const c of cars) {
+      const m = meshes[c.shape];
+      _q.setFromAxisAngle(_up, c.yaw);
+      _m.compose(_p.set(c.x, H(c.x, c.z), c.z), _q, _s);
+      m.setMatrixAt(n[c.shape], _m);
+      m.setColorAt(n[c.shape], _c.setHex(c.color));
+      n[c.shape]++;
+    }
+    meshes.forEach((m, i) => {
+      m.count = n[i];
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    });
+  }
+
+  function touching(c, sims) {
+    const sh = SHAPES[c.shape];
+    for (const s of sims) {
+      if (!s || !s.pos) continue;
+      if (Math.hypot(s.pos.x - c.x, s.pos.z - c.z) > 12) continue;
+      const sp = s.spec || { halfWidth: 0.9, halfLength: 2.2 };
+      if (nearOBB(s.pos.x, s.pos.z, sp.halfWidth, sp.halfLength, s.yaw || 0, c.x, c.z, sh.hx, sh.hz, c.yaw, 0.6)) return true;
+    }
+    return false;
+  }
+
+  function update(px, pz, dt, playerSim, otherSims) {
+    const fx = playerSim ? -Math.sin(playerSim.yaw || 0) : 0, fz = playerSim ? -Math.cos(playerSim.yaw || 0) : 0;
+    for (let k = 0; k < 4 && cars.length < opts.count; k++) trySpawn(px, pz, fx, fz);
+    // leaders first so followers see where they are now
+    cars.sort((a, b) => (a.edgeId - b.edgeId) || (a.dir - b.dir) || (b.s - a.s));
+    for (const c of cars) { advance(c, dt); place(c); }
+    const sims = [playerSim].concat(otherSims || []);
+    for (let i = cars.length - 1; i >= 0; i--) {
+      const c = cars[i];
+      if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) { cars.splice(i, 1); continue; }
+      if (touching(c, sims)) {
+        const ok = opts.onPromote({ x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, specKey: SHAPES[c.shape].specKey, color: c.color });
+        if (ok) cars.splice(i, 1);
+      }
+    }
+    render();
+  }
+
+  return {
+    update,
+    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s })),
+    dispose() {
+      cars.length = 0;
+      if (meshes) for (const m of meshes) { if (scene) scene.remove(m); m.geometry.dispose(); }
+      if (meshes) meshes[0].material.dispose();
+      meshes = null;
+    },
+  };
+}

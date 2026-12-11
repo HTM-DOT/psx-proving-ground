@@ -76,7 +76,7 @@ export function createOpenMaterials(tf) {
   const mats = {
     terrain: makeMat({ map: ground, ...vc }),
     road: makeMat({ map: road, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    junction: makeMat({ map: tf && tf.asphalt ? tf.asphalt : null, color: 0x8a8a8e, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    junction: makeMat({ map: tf && tf.asphalt ? tf.asphalt : null, color: 0xc4c4c8, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     glass: makeMat({ map: facade('#2a3440', '#5d7f9c', '#1a1f26', '#f2e4a8', 'glass'), ...vc }),
     office: makeMat({ map: facade('#a89a88', '#34404c', '#6e6458', '#f0d890', 'office-lit'), ...vc }),
