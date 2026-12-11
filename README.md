@@ -4,6 +4,17 @@ A crash-test sandbox with a late-90s console look. Drive eight vehicles across f
 
 It runs in any modern desktop browser. Once loaded it needs no install and no network.
 
+## Open region
+
+The OPEN REGION map is a 9 km × 9 km world generated from a seed: a gridded city inside a ring road, villages, a harbour and an industrial works joined by highways and country roads, farms on dirt tracks, a mountain ridge to the west and north and beaches on the east and south coast. The world streams in around the car as you drive, with ambient traffic that turns into full crash-physics cars when you hit it.
+
+- **Minimap:** top right while on the open region. Open the full map from the menu (TAB → OPEN REGION SEED → MAP VIEW); Escape or a tap closes it.
+- **Seeds:** type a word or number in the seed field and press APPLY SEED (or Enter), or press NEW SEED for a random world. The seed is remembered between visits. The same seed always builds the same world.
+- **Phones and tablets** use a lighter version: shorter view distance, fewer traffic cars and a smaller minimap.
+- Drive into the sea or off the edge of the region and you are put back on the nearest road after a second.
+
+Screenshots are in `docs/screenshots/after/open-world-*.jpg`.
+
 ## Controls
 
 | Key | Action |

@@ -545,7 +545,9 @@ import './game/survival_and_photomode.js';
       drawRivet(ctx, 7, 7);
       drawRivet(ctx, 7, h - 7);
 
-      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'YARD').slice(0, 10);
+      const zFull = String(uiState.zoneName || 'YARD');
+      // the plaque fits ~13 chars before the car tag: long open-region names keep their first word
+      const zShort = ZONE_SHORT[zFull] || (zFull.length > 13 ? zFull.split(' ')[0].slice(0, 13) : zFull);
       const tBase = TARGET_SHORT[uiState.targetMode] || 'IDLE';
       const aiCount = uiState.aiCount != null ? uiState.aiCount : 1;
       const tShort = aiCount > 0 ? (tBase + ' x' + aiCount) : 'NO AI';
@@ -1054,7 +1056,7 @@ import './game/survival_and_photomode.js';
       }
 
       // Zone name label inside minimap
-      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'YARD').slice(0, 10);
+      const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'YARD').slice(0, 16);
       drawOutlinedText(ctx, zShort, mx + mw - 4, my + 10, '#f4f6f8', 'right', 'bold 8px "Courier New", monospace', 1);
 
       ctx.restore();
@@ -1427,7 +1429,7 @@ import './game/survival_and_photomode.js';
       if (realismFX) realismFX.clear();
 
       track = buildActiveMap(currentMapId);
-      if (track.update) pipe.setViewDistance(900, 120, 820);
+      if (track.update) { if (worldDetail === 'low') pipe.setViewDistance(640, 90, 580); else pipe.setViewDistance(900, 120, 820); }
       else pipe.setViewDistance(240, 48, 195);
       if (weather && currentWeatherId !== 'auto') weather.apply(currentWeatherId === 'rain' ? 'day' : currentWeatherId); // re-scale weather fog
       rebuildTraffic();
