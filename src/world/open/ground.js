@@ -101,10 +101,11 @@ export function makeGround(terrain, roads, lots) {
     return { height, normal: { x: nx / len, y: ny / len, z: nz / len }, surface, grip: GRIP[surface] };
   }
 
-  /** Closest point on any road that sits on land (for respawns). */
-  function nearestRoadPoint(x, z) {
+  /** Closest point on a road that sits on land (for respawns); pavedOnly skips dirt tracks. */
+  function nearestRoadPoint(x, z, pavedOnly) {
     let best = null, bd = Infinity;
     for (const s of segs) {
+      if (pavedOnly && !PAVED[s.kind]) continue;
       let t = ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.L2;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const px = s.ax + s.dx * t, pz = s.az + s.dz * t;

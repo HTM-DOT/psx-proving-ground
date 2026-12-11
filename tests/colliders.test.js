@@ -12,7 +12,7 @@ describe('colliders defined only by height', () => {
     const [c] = PSXMapsRegistry.normalizeColliders([{ cx: 0, cy: 3, cz: 0, hx: 1, hy: 2, hz: 1, solid: false }]);
     expect(c).toEqual({ cx: 0, cy: 3, cz: 0, hx: 1, hy: 2, hz: 1, solid: false });
   });
-  for (const id of ['megaRamp', 'cityCross']) {
+  for (const id of ['megaRamp']) {
     it(`${id}: every collider has cy, hy and solid`, () => {
       const built = PSXMapsRegistry.buildMap(id, null, null);
       expect(built.colliders.length).toBeGreaterThan(0);

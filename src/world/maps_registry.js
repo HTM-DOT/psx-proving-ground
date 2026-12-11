@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
 import { clamp, smoothstep } from '../shared/math.js';
+import { buildOpenWorldMap } from './open/open_world_map.js';
+import { generateRegion } from './open/region.js';
 
 /**
  * PSX Maps Registry — Selectable Maps (Campo de Provas, Serra Touge, Arena Demolicao)
@@ -21,7 +23,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     { id: 'touge', name: 'MOUNTAIN TOUGE', shortName: 'MOUNTAIN' },
     { id: 'derby', name: 'DEMOLITION ARENA', shortName: 'ARENA' },
     { id: 'megaRamp', name: 'VERTICAL MEGA RAMP', shortName: 'RAMP' },
-    { id: 'cityCross', name: 'CITY CROSSING', shortName: 'CITY' }
+    { id: 'cityCross', name: 'OPEN REGION', shortName: 'REGION' }
   ];
 
   function makeMat(opts) {
@@ -1344,162 +1346,6 @@ import { clamp, smoothstep } from '../shared/math.js';
     };
   }
 
-  // =========================================================================
-  // MAP 5: CRUZAMENTO URBANO CAOTICO (Item 12)
-  // =========================================================================
-  function buildCityCrossMap(scene, texFactory) {
-    const tf = texFactory || null;
-    const group = (typeof THREE !== 'undefined' && scene) ? new THREE.Group() : null;
-    if (group) group.name = 'Map_CityCross';
-
-    function citySampleHeight(x, z) {
-      // Sidewalks raised 0.22m outside main 22m wide avenues
-      if (Math.abs(x) > 11.2 && Math.abs(z) > 11.2) {
-        const sx = smoothstep(11.2, 11.9, Math.abs(x));
-        const sz = smoothstep(11.2, 11.9, Math.abs(z));
-        return 0.22 * sx * sz;
-      }
-      return 0;
-    }
-
-    function citySampleSurface(x, z) {
-      if (Math.abs(x) <= 11.2 || Math.abs(z) <= 11.2) return 'asphalt';
-      return 'concrete';
-    }
-
-    function cityGetGroundInfo(x, z) {
-      const h = citySampleHeight(x, z);
-      const surf = citySampleSurface(x, z);
-      return {
-        height: h,
-        normal: { x: 0, y: 1, z: 0 },
-        surface: surf,
-        grip: surf === 'asphalt' ? 1.0 : 0.94
-      };
-    }
-
-    // 4 quadrant city blocks with buildings + perimeter
-    const buildingDefs = [
-      { cx: -36, cz: -36, hx: 18, hz: 18, h: 24, col: 0x7c848c },
-      { cx:  36, cz: -36, hx: 18, hz: 18, h: 30, col: 0x8e7c6c },
-      { cx: -36, cz:  36, hx: 18, hz: 18, h: 20, col: 0x6f7c86 },
-      { cx:  36, cz:  36, hx: 18, hz: 18, h: 28, col: 0x847e74 }
-    ];
-
-    const colliders = [
-      { cx: 0, cz: -84, hx: 86, hz: 2.0, yaw: 0, height: 3.5, label: 'NORTH LIMIT' },
-      { cx: 0, cz:  84, hx: 86, hz: 2.0, yaw: 0, height: 3.5, label: 'SOUTH LIMIT' },
-      { cx: -84, cz: 0, hx: 2.0, hz: 86, yaw: 0, height: 3.5, label: 'WEST LIMIT' },
-      { cx:  84, cz: 0, hx: 2.0, hz: 86, yaw: 0, height: 3.5, label: 'EAST LIMIT' }
-    ];
-    for (let i = 0; i < buildingDefs.length; i++) {
-      const b = buildingDefs[i];
-      colliders.push({ cx: b.cx, cz: b.cz, hx: b.hx, hz: b.hz, yaw: 0, height: b.h, label: 'CITY BUILDING' });
-    }
-
-    const zones = [
-      { name: 'CENTRAL CROSSING', minX: -14, maxX: 14, minZ: -14, maxZ: 14 },
-      { name: 'NORTH-SOUTH AVENUE', minX: -12, maxX: 12, minZ: -80, maxZ: 80 },
-      { name: 'EAST-WEST AVENUE', minX: -80, maxX: 80, minZ: -12, maxZ: 12 }
-    ];
-
-    const playerSpawn = { x: 4.5, y: 0.72, z: 54, yaw: 0 };
-    const targetSpawn = { x: -48, y: 0.72, z: 4.5, yaw: -Math.PI * 0.5 };
-    const targetPath = [
-      { x: -64, z: 4.5 }, { x: 64, z: 4.5 }, { x: 64, z: -4.5 }, { x: -64, z: -4.5 }
-    ];
-    const aiSpawns = [
-      { x: -50, y: 0.72, z: 4.5, yaw: -Math.PI * 0.5 },
-      { x: 50, y: 0.72, z: -4.5, yaw: Math.PI * 0.5 },
-      { x: -4.5, y: 0.72, z: -52, yaw: Math.PI }
-    ];
-
-    if (group && typeof THREE !== 'undefined') {
-      // Base city sidewalks & concrete (subdivided + pushed back in Z-buffer)
-      const baseMesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(170, 170, 28, 28),
-        makeMat({ map: getTiledTex(tf, 'gridConcrete', 16, 16), color: 0xb8bcb6, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 })
-      );
-      baseMesh.rotation.x = -Math.PI * 0.5;
-      baseMesh.position.y = 0.0;
-      group.add(baseMesh);
-
-      // North-South & East-West wide asphalt avenues (split EW wings -> ZERO intersection overlap!)
-      const roadMatNS = makeMat({ map: getTiledTex(tf, 'asphalt', 2, 18), color: 0xd0d4d8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
-      const nsRoad = new THREE.Mesh(new THREE.PlaneGeometry(22.4, 166, 4, 24), roadMatNS);
-      nsRoad.rotation.x = -Math.PI * 0.5;
-      nsRoad.position.y = 0.06;
-      group.add(nsRoad);
-
-      const roadMatEW = makeMat({ map: getTiledTex(tf, 'asphalt', 8, 2), color: 0xd0d4d8, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
-      const ewWingLen = (166 - 22.4) * 0.5; // 71.8m each side, meeting nsRoad cleanly at x = +/-11.2
-      const ewWest = new THREE.Mesh(new THREE.PlaneGeometry(ewWingLen, 22.4, 12, 4), roadMatEW);
-      ewWest.rotation.x = -Math.PI * 0.5;
-      ewWest.position.set(-(11.2 + ewWingLen * 0.5), 0.06, 0);
-      group.add(ewWest);
-      const ewEast = new THREE.Mesh(new THREE.PlaneGeometry(ewWingLen, 22.4, 12, 4), roadMatEW);
-      ewEast.rotation.x = -Math.PI * 0.5;
-      ewEast.position.set(11.2 + ewWingLen * 0.5, 0.06, 0);
-      group.add(ewEast);
-
-      // Painted zebra crosswalks around the central intersection
-      const stripeMat = makeMat({ color: 0xe6e4da, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 });
-      for (let s = -8; s <= 8; s += 3.2) {
-        const zN = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 3.2), stripeMat);
-        zN.rotation.x = -Math.PI * 0.5;
-        zN.position.set(s, 0.095, -13.2);
-        group.add(zN);
-        const zS = zN.clone(); zS.position.z = 13.2; group.add(zS);
-        const zW = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 1.6), stripeMat);
-        zW.rotation.x = -Math.PI * 0.5;
-        zW.position.set(-13.2, 0.095, s);
-        group.add(zW);
-        const zE = zW.clone(); zE.position.x = 13.2; group.add(zE);
-      }
-
-      // 4 sculpted PSX mid-rise city block buildings
-      const winMat = makeMat({ map: getTiledTex(tf, 'glass', 1, 1), color: 0x3b5064 });
-      for (let i = 0; i < buildingDefs.length; i++) {
-        const b = buildingDefs[i];
-        const bMat = makeMat({ map: getTiledTex(tf, 'concreteBarrier', 4, 4), color: b.col });
-        const bMesh = new THREE.Mesh(new THREE.BoxGeometry(b.hx * 2, b.h, b.hz * 2), bMat);
-        bMesh.position.set(b.cx, b.h * 0.5, b.cz);
-        group.add(bMesh);
-
-        // Facade window strips
-        for (let wy = 4.5; wy < b.h - 2; wy += 4.2) {
-          const strip = new THREE.Mesh(new THREE.BoxGeometry(b.hx * 2.02, 1.8, b.hz * 2.02), winMat);
-          strip.position.set(b.cx, wy, b.cz);
-          group.add(strip);
-        }
-      }
-
-      scene.add(group);
-    }
-
-    return {
-      mapId: 'cityCross',
-      mapBounds: { minX: -84, maxX: 84, minZ: -84, maxZ: 84 },
-      getGroundInfo: cityGetGroundInfo,
-      sampleHeight: citySampleHeight,
-      sampleSurface: citySampleSurface,
-      colliders: colliders,
-      zones: zones,
-      spawns: {
-        player: playerSpawn,
-        target: targetSpawn,
-        targetParked: targetSpawn,
-        targetPath: targetPath,
-        aiSpawns: aiSpawns
-      },
-      targetPath: targetPath,
-      propSpawns: [],
-      gadgetSpawns: [],
-      group: group,
-      dispose: function () { disposeGroup(group, scene); }
-    };
-  }
-
   // Some maps list colliders as {cx, cz, hx, hz, height}; physics needs cy/hy and solid,
   // and skips anything without solid. Stand those boxes on the ground.
   function normalizeColliders(list, groundAt) {
@@ -1515,16 +1361,21 @@ import { clamp, smoothstep } from '../shared/math.js';
     return list;
   }
 
-  function buildMapRaw(mapId, scene, texFactory) {
+  function buildMapRaw(mapId, scene, texFactory, openOpts) {
     if (mapId === 'touge') return buildTougeMap(scene, texFactory);
     if (mapId === 'derby') return buildDerbyMap(scene, texFactory);
     if (mapId === 'megaRamp') return buildMegaRampMap(scene, texFactory);
-    if (mapId === 'cityCross') return buildCityCrossMap(scene, texFactory);
+    if (mapId === 'cityCross') {
+      // the open world keeps the old City Crossing id; main.js passes a region loaded off-thread
+      const o = openOpts || {};
+      const seed = o.seed || 1234, detail = o.detail || 'high';
+      return buildOpenWorldMap(scene, texFactory, { seed, detail, region: o.region || generateRegion(seed, detail) });
+    }
     return buildProvingMap(scene, texFactory);
   }
 
-  function buildMap(mapId, scene, texFactory) {
-    const built = buildMapRaw(mapId, scene, texFactory);
+  function buildMap(mapId, scene, texFactory, openOpts) {
+    const built = buildMapRaw(mapId, scene, texFactory, openOpts);
     if (built && Array.isArray(built.colliders)) {
       normalizeColliders(built.colliders, typeof built.sampleHeight === 'function' ? built.sampleHeight : null);
     }

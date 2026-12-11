@@ -25,12 +25,6 @@ function roadIndex(roads) {
   return map;
 }
 
-function segPoint(s, px, pz) {
-  const dx = s.bx - s.ax, dz = s.bz - s.az, L = dx * dx + dz * dz || 1;
-  const t = Math.max(0, Math.min(1, ((px - s.ax) * dx + (pz - s.az) * dz) / L));
-  return Math.hypot(s.ax + dx * t - px, s.az + dz * t - pz);
-}
-
 /** True if an oriented box (plus margin) stays clear of every road corridor. */
 function clearOfRoads(idx, b, margin) {
   const r = Math.hypot(b.hx, b.hz) + margin;
@@ -227,9 +221,18 @@ export function generateLots(terrain, roads, seed, detail) {
       placed.get(kk).push(c); // reserve the space so nothing else lands on it
     }
   }
+  // up to three quay cranes: nearest free spot to the shore, clear of roads and buildings
   for (let k = 0; k < 3; k++) {
-    const x = port.x - 10, z = port.z + (k - 1) * 70;
-    if (land(x, z)) chunk(x, z).props.push({ x, z, yaw: 0, kind: 'crane' });
+    const z = port.z + (k - 1) * 70;
+    for (let x = port.x + 40; x > port.x - 220; x -= 6) {
+      const cr = { x, z, hx: 9, hz: 9, yaw: 0, h: 28, kind: 'crane' };
+      if (!land(x, z) || !clearOfRoads(ridx, cr, 0) || nearBuildings(cr, 0.5)) continue;
+      chunk(x, z).props.push({ x, z, yaw: 0, kind: 'crane' });
+      const kk = Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
+      if (!placed.has(kk)) placed.set(kk, []);
+      placed.get(kk).push(cr);
+      break;
+    }
   }
 
   // farms: barn, silo, shed and fields around each farmstead

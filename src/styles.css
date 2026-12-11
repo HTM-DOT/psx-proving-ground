@@ -440,3 +440,10 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   font-size: 13px; letter-spacing: .14em; text-transform: uppercase; background: #0e1014; border: 2px solid #ffcf4a; color: #ffcf4a;
   opacity: 0; pointer-events: none; transition: opacity .12s; }
 #psx-title .tt-btn:hover .tt-tip, #psx-title .tt-btn:focus-visible .tt-tip, #psx-title .tt-btn:active .tt-tip { opacity: 1; }
+
+/* open world: region loading and respawn fade */
+#psx-loading { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(10, 12, 16, 0.82); color: #f0ead6; font: bold 22px "Courier New", monospace; letter-spacing: 6px; z-index: 60; pointer-events: none; }
+#psx-loading.on { display: flex; }
+#psx-loading.on::after { content: ''; width: 10px; height: 10px; margin-left: 14px; background: #d9a02b; animation: psx-blink 0.6s steps(2) infinite; }
+@keyframes psx-blink { to { visibility: hidden; } }
+#psx-fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 55; }

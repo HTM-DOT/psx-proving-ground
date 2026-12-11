@@ -21,9 +21,11 @@ describe('split modules match the original game', () => {
   it('runs every scenario the original ran', () => {
     expect(skipped).toEqual([]);
   });
+  // cityCross is now the procedural open world; tests/open-world-map.test.js covers it
+  const keep = (name, cases) => (name === 'maps' ? cases.filter((c) => c.input[0] !== 'cityCross') : cases);
   for (const name of ['ground', 'maps', 'physics']) {
     it(`${name} outputs are identical`, () => {
-      expect(out[name]).toEqual(golden(name));
+      expect(keep(name, out[name])).toEqual(keep(name, golden(name)));
     });
   }
   it('never produces NaN', () => {

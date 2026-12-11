@@ -4,7 +4,8 @@ import { clamp, wrapAngle } from './shared/math.js';
 import { createHorizon } from './render/horizon.js';
 import { liftOverCar } from './shared/camera.js';
 import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
-import { createTouchControls } from './input/touch.js';
+import { createTouchControls, isTouchDevice } from './input/touch.js';
+import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTitleScreen } from './ui/title.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
@@ -1127,6 +1128,14 @@ import './game/survival_and_photomode.js';
       : ['sedan90', 'coupeGT', 'rally96', 'pickup4x4', 'truckT65'];
 
     let currentMapId = 'proving';
+    // open world (map id cityCross): region generated off-thread, seed kept between visits
+    const WORLD_SEED_KEY = 'psx_pg_world_seed';
+    let worldSeed = 1234;
+    try { worldSeed = normalizeSeed(localStorage.getItem(WORLD_SEED_KEY) || 1234); } catch { /* storage blocked */ }
+    const worldDetail = isTouchDevice(window) ? 'low' : 'high';
+    let worldRegion = null;
+    let pendingMapId = null;
+    let outOfBoundsSec = 0;
     let currentWeatherId = 'day';
     let playerSpecKey = 'sedan90';
     let xrayEnabled = false;
@@ -1164,7 +1173,7 @@ import './game/survival_and_photomode.js';
     function buildActiveMap(mapId) {
       horizon.setMap(mapId);
       if (root.PSXMapsRegistry && root.PSXMapsRegistry.buildMap) {
-        return root.PSXMapsRegistry.buildMap(mapId, pipe.scene, texFactory);
+        return root.PSXMapsRegistry.buildMap(mapId, pipe.scene, texFactory, { seed: worldSeed, detail: worldDetail, region: worldRegion });
       }
       return root.ProvingGround.buildTrack(pipe.scene, texFactory);
     }
@@ -1203,6 +1212,22 @@ import './game/survival_and_photomode.js';
       : null;
 
     // Compact game-native PSX banner for Jump Distance / Survival Wave / Winch / Photo Mode
+    const loadingEl = document.createElement('div');
+    loadingEl.id = 'psx-loading';
+    loadingEl.textContent = 'LOADING';
+    document.body.appendChild(loadingEl);
+    const fadeEl = document.createElement('div');
+    fadeEl.id = 'psx-fade';
+    document.body.appendChild(fadeEl);
+    function showLoading(on) { loadingEl.classList.toggle('on', !!on); }
+    function flashFade() {
+      fadeEl.style.transition = 'none';
+      fadeEl.style.opacity = '1';
+      void fadeEl.offsetWidth; // restart the transition
+      fadeEl.style.transition = 'opacity 0.7s ease-out';
+      fadeEl.style.opacity = '0';
+    }
+
     const statusBanner = document.createElement('div');
     statusBanner.id = 'psx-live-banner';
     statusBanner.style.cssText = 'position:absolute;top:52px;left:50%;transform:translateX(-50%);padding:4px 10px;background:#181c22;border:2px solid #d9a02b;color:#f0ead6;font:bold 12px monospace;letter-spacing:1px;display:none;pointer-events:none;text-align:center;z-index:22;';
@@ -1317,7 +1342,21 @@ import './game/survival_and_photomode.js';
     }
 
     function switchMap(newMapId) {
-      if (newMapId === currentMapId && track) return;
+      pendingMapId = newMapId;
+      if (newMapId === currentMapId && track) { showLoading(false); return; }
+      if (newMapId === 'cityCross' && !(worldRegion && worldRegion.seed === worldSeed)) {
+        showLoading(true);
+        loadRegion(worldSeed, worldDetail).then(function (r) {
+          if (!r || pendingMapId !== 'cityCross') return; // a newer request took over
+          worldRegion = r;
+          switchMap('cityCross');
+        }).catch(function (err) {
+          showLoading(false);
+          console.error('open world failed to load', err);
+        });
+        return;
+      }
+      showLoading(false);
       currentMapId = newMapId;
       if (propsManager && propsManager.dispose) propsManager.dispose();
       if (track && track.dispose) track.dispose();
@@ -1456,9 +1495,12 @@ import './game/survival_and_photomode.js';
         if (realismFX) realismFX.clear();
         if (hazardsManager) hazardsManager.reset();
         if (crashCamThermal) crashCamThermal.cancelCrash();
-        const baseSpawn = (track && track.spawns && track.spawns.player)
-          ? track.spawns.player
-          : { x: 0, y: 0.85, z: 45, yaw: 0 };
+        // the open world resets onto the nearest road instead of driving back to the city
+        const baseSpawn = (track && track.respawnPoint && playerSim)
+          ? track.respawnPoint(playerSim.pos.x, playerSim.pos.z)
+          : (track && track.spawns && track.spawns.player)
+            ? track.spawns.player
+            : { x: 0, y: 0.85, z: 45, yaw: 0 };
         const groundInfo = (track && track.getGroundInfo) ? track.getGroundInfo(baseSpawn.x, baseSpawn.z) : null;
       const groundH = (groundInfo && Number.isFinite(groundInfo.height))
         ? groundInfo.height
@@ -1944,7 +1986,7 @@ import './game/survival_and_photomode.js';
 
     function resolveZoneName(x, z) {
       const zs = (track && track.zones) || [];
-      let best = 'CENTRAL YARD';
+      let best = (track && track.defaultZone) || 'CENTRAL YARD';
       let bestDist = Infinity;
       for (let i = 0; i < zs.length; i++) {
         const zn = zs[i];
@@ -2479,6 +2521,18 @@ import './game/survival_and_photomode.js';
         // gamepad A / right trigger starts from the title; nothing drives the car behind it
         if (gpInput.throttle > 0.5) titleScreen.close();
         controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = 0; controls.nitro = 0;
+      }
+
+      if (track.update) track.update(playerSim.pos.x, playerSim.pos.z, playerSim.yaw, clampedDt);
+      if (track.isOutOfBounds) {
+        // in the sea or past the ridge for a second: back onto the nearest road
+        outOfBoundsSec = track.isOutOfBounds(playerSim.pos.x, playerSim.pos.y, playerSim.pos.z) ? outOfBoundsSec + clampedDt : 0;
+        if (outOfBoundsSec > 1.0) {
+          outOfBoundsSec = 0;
+          const rp = track.respawnPoint(playerSim.pos.x, playerSim.pos.z);
+          playerSim.reset({ x: rp.x, y: rp.y, z: rp.z, yaw: rp.yaw });
+          flashFade();
+        }
       }
 
       const aiSims = aiFleet ? aiFleet.getAISims() : [];

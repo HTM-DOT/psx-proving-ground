@@ -45,6 +45,19 @@ describe('lots', () => {
     }
     expect(bad.slice(0, 5)).toEqual([]);
   });
+  it('keeps cranes and containers off the roads', () => {
+    const heavy = all('props').filter((p) => p.kind === 'crane' || p.kind === 'container');
+    expect(heavy.length).toBeGreaterThan(0);
+    const bad = [];
+    for (const p of heavy) {
+      const r = p.kind === 'crane' ? 9 : 1.3; // container: its half width
+      for (const e of roads.edges) for (let i = 1; i < e.pts.length; i++) {
+        const a = e.pts[i - 1], q = e.pts[i];
+        if (segPointDist(a.x, a.z, q.x, q.z, p.x, p.z) < e.width / 2 + r) bad.push(p.kind + ' on ' + e.kind);
+      }
+    }
+    expect(bad.slice(0, 5)).toEqual([]);
+  });
   it('never stacks buildings', () => {
     const bad = [];
     for (let i = 0; i < buildings.length; i++) {
