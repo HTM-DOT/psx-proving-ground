@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
 import { generateRegion } from '../src/world/open/region.js';
 import { createTraffic, laneOffsetPoint } from '../src/world/open/traffic.js';
 
@@ -58,6 +59,29 @@ describe('ambient traffic', () => {
     const t = createTraffic(region, { add: (m) => added.push(m), remove() {} }, { count: 16, seed: 9, onPromote: () => false });
     expect(added.length).toBe(3);
     for (const m of added) expect(m.instanceColor).toBeTruthy();
+    t.dispose();
+  });
+  it('draws the nearest cars with full vehicle models, the rest as simple shapes', () => {
+    const added = [];
+    const scene = { add: (o) => added.push(o), remove() {} };
+    let built = 0;
+    const build = () => { built++; const root = new THREE.Group(); return { root, shadow: new THREE.Object3D(), spec: { halfHeight: 0.6, restLength: 0.3 }, setPaintColor() {} }; };
+    const t = createTraffic(region, scene, { count: 40, seed: 5, onPromote: () => false, near: { count: 4, radius: 90, build } });
+    for (let f = 0; f < 5; f++) t.update(0, 0, DT, null);
+    const c0 = t.cars()[0];
+    const px = c0.x + 10, pz = c0.z; // stand next to a car
+    for (let f = 0; f < 3; f++) t.update(px, pz, DT, null);
+    const cars = t.cars();
+    const near = cars.map((c) => ({ c, d: Math.hypot(c.x - px, c.z - pz) })).filter((o) => o.d <= 90).sort((a, b) => a.d - b.d).slice(0, 4);
+    expect(near.length).toBeGreaterThan(0);
+    const roots = added.filter((o) => o.isGroup);
+    expect(built).toBeLessThanOrEqual(4 * 3); // a fixed pool, never one model per car
+    for (const { c } of near) {
+      expect(roots.some((r) => r.visible && Math.hypot(r.position.x - c.x, r.position.z - c.z) < 0.5), 'model for car ' + c.id).toBe(true);
+    }
+    expect(roots.filter((r) => r.visible).length).toBe(near.length);
+    const shapes = added.filter((o) => o.isInstancedMesh).reduce((n, m) => n + m.count, 0);
+    expect(shapes).toBe(cars.length - near.length);
     t.dispose();
   });
   it('is deterministic for a seed', () => {

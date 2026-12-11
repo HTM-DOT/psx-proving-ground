@@ -59,7 +59,9 @@ function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
 
 /**
  * @param {any} region @param {any} scene THREE.Scene or null
- * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,speed:number,specKey:string,color:number}) => boolean}} opts
+ * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,speed:number,specKey:string,color:number}) => boolean,
+ *   near?: {count: number, radius: number, build: (specKey: string) => any}}} opts
+ *   near: the closest `count` cars within `radius` m are drawn with full vehicle models from a fixed pool
  */
 export function createTraffic(region, scene, opts) {
   const rng = makeRng(((opts.seed != null ? opts.seed : region.seed) ^ 0x7a11c) >>> 0);
@@ -165,11 +167,45 @@ export function createTraffic(region, scene, opts) {
       return m;
     });
   }
+  // full models for the nearest cars: a pool per shape, built on first use and reused
+  const near = scene && opts.near ? opts.near : null;
+  const pool = SHAPES.map(() => []); // {vis, car}
+  const nearSet = new Set();
+  function pickNear(px, pz) {
+    nearSet.clear();
+    if (!near) return;
+    const cand = [];
+    for (const c of cars) { const d = Math.hypot(c.x - px, c.z - pz); if (d <= near.radius) cand.push([d, c]); }
+    cand.sort((a, b) => a[0] - b[0]);
+    for (let i = 0; i < Math.min(near.count, cand.length); i++) nearSet.add(cand[i][1]);
+    for (const list of pool) for (const p of list) if (p.car && !nearSet.has(p.car)) p.car = null;
+    for (const c of nearSet) {
+      const list = pool[c.shape];
+      let p = list.find((q) => q.car === c);
+      if (!p) {
+        p = list.find((q) => !q.car);
+        if (!p) { p = { vis: near.build(SHAPES[c.shape].specKey), car: null }; list.push(p); scene.add(p.vis.root); }
+        p.car = c;
+        if (p.vis.setPaintColor) p.vis.setPaintColor(c.color);
+      }
+    }
+    for (const list of pool) for (const p of list) {
+      const c = p.car, r = p.vis.root, sh = p.vis.shadow;
+      r.visible = !!c;
+      if (sh) sh.visible = !!c;
+      if (!c) continue;
+      const gy = H(c.x, c.z), s = p.vis.spec || {};
+      r.position.set(c.x, gy + (s.halfHeight || 0.6) + (s.restLength || 0.3), c.z);
+      r.rotation.set(0, c.yaw, 0);
+      if (sh) { sh.position.set(c.x, gy + 0.03, c.z); sh.rotation.set(0, c.yaw, 0); }
+    }
+  }
   const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _up = new THREE.Vector3(0, 1, 0), _c = new THREE.Color();
   function render() {
     if (!meshes) return;
     const n = [0, 0, 0];
     for (const c of cars) {
+      if (nearSet.has(c)) continue;
       const m = meshes[c.shape];
       _q.setFromAxisAngle(_up, c.yaw);
       _m.compose(_p.set(c.x, H(c.x, c.z), c.z), _q, _s);
@@ -210,6 +246,7 @@ export function createTraffic(region, scene, opts) {
         if (ok) cars.splice(i, 1);
       }
     }
+    pickNear(px, pz);
     render();
   }
 
@@ -220,6 +257,8 @@ export function createTraffic(region, scene, opts) {
       cars.length = 0;
       if (meshes) for (const m of meshes) { if (scene) scene.remove(m); m.geometry.dispose(); }
       if (meshes) meshes[0].material.dispose();
+      for (const list of pool) for (const p of list) { if (scene) scene.remove(p.vis.root); p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
+      for (const list of pool) list.length = 0;
       meshes = null;
     },
   };

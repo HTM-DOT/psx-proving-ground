@@ -169,7 +169,7 @@ function buildRoads(region, cx, cz, lod, mats, group) {
         const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
         let nx = nrm[i - 1][0] + (nrm[i][0] - nrm[i - 1][0]) * t, nz = nrm[i - 1][1] + (nrm[i][1] - nrm[i - 1][1]) * t;
         const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
-        const v = (dist + len * t) / 8;
+        const v = (dist + len * t) / (e.kind === 'dirt' ? 8 : e.width); // square texels: u spans the road width
         const wu = e.kind === 'dirt' ? hw / 4 : 1;
         const lx = x + nx * hw, lz = z + nz * hw, rx = x - nx * hw, rz = z - nz * hw;
         const row = lod === 0

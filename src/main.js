@@ -1364,6 +1364,13 @@ import './game/survival_and_photomode.js';
     }
 
     // a traffic car was touched: swap it for a real physics car moving at its speed
+    function buildTrafficModel(specKey) {
+      const VM = root.VehicleModels;
+      const vis = VM.buildVehicleVisuals(VM.VEHICLE_SPECS[specKey] ? specKey : 'sedan90', texFactory, {});
+      if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
+      return vis;
+    }
+
     function promoteTraffic(car) {
       const VM = root.VehicleModels, VP = root.VehiclePhysics;
       const specKey = VM.VEHICLE_SPECS[car.specKey] ? car.specKey : 'sedan90';
@@ -1398,7 +1405,10 @@ import './game/survival_and_photomode.js';
       if (traffic) { traffic.dispose(); traffic = null; }
       while (promoted.length) releasePromoted(promoted.pop());
       if (track && track.update && track.region) {
-        traffic = createTraffic(track.region, pipe.scene, { count: worldDetail === 'low' ? 16 : 40, onPromote: promoteTraffic });
+        traffic = createTraffic(track.region, pipe.scene, {
+          count: worldDetail === 'low' ? 16 : 40, onPromote: promoteTraffic,
+          near: { count: worldDetail === 'low' ? 3 : 6, radius: 90, build: buildTrafficModel },
+        });
       }
     }
 
