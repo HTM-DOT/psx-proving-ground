@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { makeRng } from './rng.js';
-import { Bucket } from './chunk_mesh.js';
+import { Bucket, ROAD_LIFT } from './chunk_mesh.js';
 
 // Ambient traffic for the open world: cheap kinematic cars that follow the road graph near
 // the player and hand themselves to the physics engine (onPromote) when something touches them.
@@ -13,7 +13,11 @@ const SHAPES = [
   { name: 'truck', hx: 1.25, hz: 3.8, specKey: 'truckT65' },
 ];
 const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a8f96, 0x6b2d5c];
-const SPAWN_MIN = 120, SPAWN_MAX = 450, DESPAWN = 500;
+// Cars appear at least SPAWN_MIN m away in front of the player, but as close as SPAWN_BEHIND
+// behind them (out of view), and anywhere past SPAWN_FILL while the pool is refilling after a
+// load or a teleport, so the streets around the player are busy instead of empty.
+export const SPAWN_MIN = 120, SPAWN_BEHIND = 40, SPAWN_FILL = 25, SPAWN_MAX = 300, DESPAWN = 360;
+const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40;
 const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
 
 /** Point on segment i (pts[i-1] -> pts[i]) at fraction t, shifted to the right-hand lane. */
@@ -75,8 +79,7 @@ export function createTraffic(region, scene, opts) {
   const adj = new Map();
   for (const e of edges) for (const id of [e.a, e.b]) { if (!adj.has(id)) adj.set(id, []); adj.get(id).push(e); }
   const degree = (id) => (adj.get(id) || []).length;
-  const mid = edges.map((e) => e.pts[Math.floor(e.pts.length / 2)]);
-  const cars = [];
+    const cars = [];
   let nextId = 1;
 
   function place(c) {
@@ -96,20 +99,31 @@ export function createTraffic(region, scene, opts) {
   const lane = (edgeId, dir) => cars.filter((o) => o.edgeId === edgeId && o.dir === dir);
   const endNode = (c) => (c.dir > 0 ? edges[c.edgeId].b : edges[c.edgeId].a);
 
-  function trySpawn(px, pz, fx, fz) {
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const id = Math.floor(rng() * edges.length);
-      const e = edges[id];
+  // edges with a point near the player, refreshed as they move; spawning picks from these
+  let cand = [], candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
+  function refreshCandidates(px, pz) {
+    if (Math.hypot(px - candX, pz - candZ) < CAND_REFRESH) return;
+    candX = px; candZ = pz; cand = [];
+    const r2 = CAND_RADIUS * CAND_RADIUS;
+    for (const e of edges) {
       if (e.kind === 'dirt') continue;
-      const m = mid[id];
-      const d = Math.hypot(m.x - px, m.z - pz);
-      if (d < SPAWN_MIN - 60 || d > SPAWN_MAX + 60) continue;
-      if ((fx || fz) && ((m.x - px) * fx + (m.z - pz) * fz) / (d || 1) < 0 && rng() < 0.7) continue; // prefer ahead
+      if (e.pts.some((q) => (q.x - px) * (q.x - px) + (q.z - pz) * (q.z - pz) < r2)) cand.push(e.id);
+    }
+  }
+
+  function trySpawn(px, pz, fx, fz, filling) {
+    if (!cand.length) return;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const id = cand[Math.floor(rng() * cand.length)];
+      const e = edges[id];
       const c = { id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, s: 0, speed: 0, stop: 0, waited: false, x: 0, z: 0, yaw: 0, shape: 0, color: 0 };
       c.s = rng() * laneLen(c);
       place(c);
       const dd = Math.hypot(c.x - px, c.z - pz);
-      if (dd < SPAWN_MIN || dd > SPAWN_MAX) continue;
+      if (dd > SPAWN_MAX) continue;
+      const ahead = (fx || fz) ? ((c.x - px) * fx + (c.z - pz) * fz) / (dd || 1) : 1;
+      const minD = filling ? SPAWN_FILL : ahead < -0.3 ? SPAWN_BEHIND : SPAWN_MIN;
+      if (dd < minD) continue;
       if (lane(c.edgeId, c.dir).some((o) => Math.abs(o.s - c.s) < GAP + 3)) continue;
       const r = rng();
       c.shape = r < 0.62 ? 0 : r < 0.88 ? 1 : 2;
@@ -121,17 +135,37 @@ export function createTraffic(region, scene, opts) {
     }
   }
 
+  // physics cars (the player, promoted traffic, AI) on the road ahead: brake behind them
+  // instead of driving through them, which would hand a 40 km/h shove to a parked player
+  const obstacles = [];
+  function obstacleGap(c) {
+    const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw), hz = SHAPES[c.shape].hz;
+    let gap = Infinity;
+    for (const o of obstacles) {
+      const dx = o.x - c.x, dz = o.z - c.z;
+      if (dx * dx + dz * dz > 40 * 40) continue;
+      const along = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
+      if (along > 0 && lat < 2.4) gap = Math.min(gap, along - hz - o.r);
+    }
+    return gap;
+  }
+
   function advance(c, dt) {
     const e = edges[c.edgeId], L = laneLen(c);
     const cruise = SPEED[e.kind];
     let target = cruise;
     const toEnd = L - c.s;
     const junction = degree(endNode(c)) >= 3;
-    if (junction && !c.waited) target = Math.min(target, Math.sqrt(2 * 4 * Math.max(0, toEnd - 1)));
+    // brake for the stop line but keep creeping: a pure sqrt(2ad) profile only reaches the line
+    // in the limit, and every car used to freeze 1 m short of its first junction
+    if (junction && !c.waited) target = Math.min(target, Math.max(1.5, Math.sqrt(2 * 4 * Math.max(0, toEnd - 1))));
     // follow the car ahead in this lane
     let leader = null;
     for (const o of cars) if (o !== c && o.edgeId === c.edgeId && o.dir === c.dir && o.s > c.s && (!leader || o.s < leader.s)) leader = o;
     if (leader) target = Math.min(target, Math.sqrt(2 * 5 * Math.max(0, leader.s - c.s - GAP)));
+    const og = obstacles.length ? obstacleGap(c) : Infinity;
+    if (og < Infinity) target = Math.min(target, og < 1.5 ? 0 : Math.sqrt(2 * 6 * Math.max(0, og - 2)));
+    if (og < 1) c.speed = 0;
     if (c.stop > 0) { c.stop -= dt; target = 0; c.speed = 0; }
     c.speed += Math.max(-8 * dt, Math.min(3 * dt, target - c.speed));
     c.speed = Math.max(0, c.speed);
@@ -195,9 +229,11 @@ export function createTraffic(region, scene, opts) {
       if (sh) sh.visible = !!c;
       if (!c) continue;
       const gy = H(c.x, c.z), s = p.vis.spec || {};
-      r.position.set(c.x, gy + (s.halfHeight || 0.6) + (s.restLength || 0.3), c.z);
+      // a physics car at rest sits with its body centre halfHeight above the ground (the
+      // suspension is compressed by the car's weight), so the kinematic model does the same
+      r.position.set(c.x, gy + (s.halfHeight || 0.6), c.z);
       r.rotation.set(0, c.yaw, 0);
-      if (sh) { sh.position.set(c.x, gy + 0.03, c.z); sh.rotation.set(0, c.yaw, 0); }
+      if (sh) { sh.position.set(c.x, gy + ROAD_LIFT + 0.04, c.z); sh.rotation.set(0, c.yaw, 0); }
     }
   }
   const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _up = new THREE.Vector3(0, 1, 0), _c = new THREE.Color();
@@ -233,7 +269,18 @@ export function createTraffic(region, scene, opts) {
 
   function update(px, pz, dt, playerSim, otherSims) {
     const fx = playerSim ? -Math.sin(playerSim.yaw || 0) : 0, fz = playerSim ? -Math.cos(playerSim.yaw || 0) : 0;
-    for (let k = 0; k < 4 && cars.length < opts.count; k++) trySpawn(px, pz, fx, fz);
+    refreshCandidates(px, pz);
+    // a fresh pool or a teleport: fill the streets around the player for a moment (the screen
+    // is loading or the view just cut), afterwards cars only appear out of view or far ahead
+    if (!(Math.hypot(px - lastX, pz - lastZ) < 150)) fillLeft = 20;
+    lastX = px; lastZ = pz;
+    const filling = fillLeft > 0;
+    if (filling) fillLeft--;
+    for (let k = 0; k < (filling ? 12 : 4) && cars.length < opts.count; k++) trySpawn(px, pz, fx, fz, filling);
+    obstacles.length = 0;
+    for (const s of [playerSim].concat(otherSims || [])) {
+      if (s && s.pos) obstacles.push({ x: s.pos.x, z: s.pos.z, r: s.spec && s.spec.halfLength ? s.spec.halfLength : 2.3 });
+    }
     // leaders first so followers see where they are now
     cars.sort((a, b) => (a.edgeId - b.edgeId) || (a.dir - b.dir) || (b.s - a.s));
     for (const c of cars) { advance(c, dt); place(c); }

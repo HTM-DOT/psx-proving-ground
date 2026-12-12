@@ -7,6 +7,9 @@ import { valueNoise2 } from './rng.js';
 const SIZE = 256;
 
 /** Accumulates quads/triangles for one material; winding is fixed from a wanted facing. */
+/** Height of near (LOD0) road ribbons above the terrain; anything drawn on a road sits above it. */
+export const ROAD_LIFT = 0.06;
+
 export class Bucket {
   constructor() { this.p = []; this.uv = []; this.c = []; this.i = []; }
   v(x, y, z, u, w, col) {
@@ -146,7 +149,7 @@ function inChunk(x, z, cx, cz) { return Math.floor(x / SIZE) === cx && Math.floo
 function buildRoads(region, cx, cz, lod, mats, group) {
   const H = region.ground.sampleHeight;
   const paved = new Bucket(), dirt = new Bucket(), junction = new Bucket();
-  const lift = lod === 0 ? 0.06 : 0.3;
+  const lift = lod === 0 ? ROAD_LIFT : 0.3;
   for (const e of region.roads.edges) {
     const pts = e.pts;
     // miter normals per polyline point

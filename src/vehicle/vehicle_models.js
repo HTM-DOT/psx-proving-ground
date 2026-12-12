@@ -833,7 +833,7 @@ import { clamp, lerp } from '../shared/math.js';
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       map: getContactShadowTex(), color: 0x000000, transparent: true, opacity: 0.7,
-      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -8,
     });
     const shadow = new THREE.Mesh(geo, mat);
     shadow.name = 'contactShadow';

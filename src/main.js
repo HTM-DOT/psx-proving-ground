@@ -1406,7 +1406,7 @@ import './game/survival_and_photomode.js';
       while (promoted.length) releasePromoted(promoted.pop());
       if (track && track.update && track.region) {
         traffic = createTraffic(track.region, pipe.scene, {
-          count: worldDetail === 'low' ? 16 : 40, onPromote: promoteTraffic,
+          count: worldDetail === 'low' ? 20 : 56, onPromote: promoteTraffic,
           near: { count: worldDetail === 'low' ? 3 : 6, radius: 90, build: buildTrafficModel },
         });
       }
