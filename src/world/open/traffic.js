@@ -17,7 +17,7 @@ const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a
 // behind them (out of view), and anywhere past SPAWN_FILL while the pool is refilling after a
 // load or a teleport, so the streets around the player are busy instead of empty.
 export const SPAWN_MIN = 120, SPAWN_BEHIND = 40, SPAWN_FILL = 25, SPAWN_MAX = 300, DESPAWN = 360;
-const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40;
+const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40, LANE_SPACING = 70;
 const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
 
 /** Point on segment i (pts[i-1] -> pts[i]) at fraction t, shifted to the right-hand lane. */
@@ -100,14 +100,16 @@ export function createTraffic(region, scene, opts) {
   const endNode = (c) => (c.dir > 0 ? edges[c.edgeId].b : edges[c.edgeId].a);
 
   // edges with a point near the player, refreshed as they move; spawning picks from these
-  let cand = [], candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
+  let cand = [], candLen = 0, candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
   function refreshCandidates(px, pz) {
     if (Math.hypot(px - candX, pz - candZ) < CAND_REFRESH) return;
-    candX = px; candZ = pz; cand = [];
+    candX = px; candZ = pz; cand = []; candLen = 0;
     const r2 = CAND_RADIUS * CAND_RADIUS;
+    const inR = (q) => (q.x - px) * (q.x - px) + (q.z - pz) * (q.z - pz) < r2;
     for (const e of edges) {
-      if (e.kind === 'dirt') continue;
-      if (e.pts.some((q) => (q.x - px) * (q.x - px) + (q.z - pz) * (q.z - pz) < r2)) cand.push(e.id);
+      if (e.kind === 'dirt' || !e.pts.some(inR)) continue;
+      cand.push(e.id);
+      for (let i = 1; i < e.pts.length; i++) if (inR(e.pts[i]) || inR(e.pts[i - 1])) candLen += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
     }
   }
 
@@ -276,7 +278,10 @@ export function createTraffic(region, scene, opts) {
     lastX = px; lastZ = pz;
     const filling = fillLeft > 0;
     if (filling) fillLeft--;
-    for (let k = 0; k < (filling ? 12 : 4) && cars.length < opts.count; k++) trySpawn(px, pz, fx, fz, filling);
+    // about one car per LANE_SPACING m of lane nearby, so a lone country road gets a few cars
+    // instead of the whole pool queueing on it
+    const want = Math.min(opts.count, Math.round((candLen * 2) / LANE_SPACING));
+    for (let k = 0; k < (filling ? 12 : 4) && cars.length < want; k++) trySpawn(px, pz, fx, fz, filling);
     obstacles.length = 0;
     for (const s of [playerSim].concat(otherSims || [])) {
       if (s && s.pos) obstacles.push({ x: s.pos.x, z: s.pos.z, r: s.spec && s.spec.halfLength ? s.spec.halfLength : 2.3 });

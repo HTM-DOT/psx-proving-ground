@@ -62,7 +62,14 @@ function weathered(img, c, blotch, grain, seed) {
 /** Neutral ground detail; vertex colours tint it to grass, sand, rock or pavement. */
 export function paintGround(size = 256) {
   const img = newImg(size, size);
-  weathered(img, [206, 206, 206], 0.22, 0.16, 11);
+  weathered(img, [206, 206, 206], 0.24, 0.16, 11);
+  // grass tufts: short upright strokes, a dark stem under a lit tip, so meadows read as grass
+  // and not as a dyed sheet; subtle enough to pass as grit where the tint is pavement grey
+  for (let k = 0; k < size * size / 40; k++) {
+    const x = Math.floor(hashi(k, 5, 13) * size), y = Math.floor(hashi(k, 6, 13) * size);
+    const len = 2 + Math.floor(hashi(k, 7, 13) * 2);
+    for (let j = 0; j < len; j++) setPx(img, x, y - j, j === len - 1 ? [236, 236, 228] : [140, 140, 136], 0.35);
+  }
   // small stones and clods: 1-2 px dots, light and dark
   for (let k = 0; k < size * size / 90; k++) {
     const x = Math.floor(hashi(k, 1, 12) * size), y = Math.floor(hashi(k, 2, 12) * size);
@@ -189,7 +196,8 @@ export function createOpenMaterials(tf) {
     terrain: makeMat({ map: texFromImg(paintGround(256), true), ...vc }),
     // the same asphalt (lanes, edge lines, wear) as the other maps' roads
     road: makeMat({ map: tf && tf.asphalt ? tf.asphalt : null, color: tf && tf.asphalt ? 0xffffff : 0x46484c, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0x909094, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    // tinted to the road asphalt's average tone (~59 grey); 0x909094 left every crossing a dark patch
+    junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     glass: makeMat({ map: facade('glass'), ...vc }),
     office: makeMat({ map: facade('office-lit'), ...vc }),

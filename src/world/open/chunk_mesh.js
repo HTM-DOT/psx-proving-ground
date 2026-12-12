@@ -80,7 +80,11 @@ function terrainColor(region, fields, x, z) {
     const co = Math.cos(-f.yaw), si = Math.sin(-f.yaw), dx = x - f.x, dz = z - f.z;
     if (Math.abs(co * dx - si * dz) <= f.hx && Math.abs(si * dx + co * dz) <= f.hz) return tint(CROPS[f.crop], 0.92 + 0.16 * n);
   }
-  let col = [0.3 + 0.12 * n, 0.46 + 0.1 * n, 0.2 + 0.06 * n];
+  // meadow: muted olive like the Touge hillsides rather than lime, drifting between lush and
+  // sun-dried patches over a few hundred metres so the countryside is not one flat colour
+  const dry = Math.min(1, Math.max(0, (valueNoise2(x / 150, z / 150, region.seed + 7) - 0.35) / 0.4));
+  const b = 0.88 + 0.24 * n;
+  let col = [(0.3 + 0.2 * dry) * b, (0.39 + 0.08 * dry) * b, (0.2 + 0.08 * dry) * b];
   if (base > 110) { const k = Math.min(1, (base - 110) / 80); col = col.map((c, i) => c + ([0.5, 0.48, 0.44][i] - c) * k); }
   if (base > 240) { const k = Math.min(1, (base - 240) / 40); col = col.map((c) => c + (0.82 - c) * k); }
   return col;
