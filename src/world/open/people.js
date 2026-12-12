@@ -201,7 +201,7 @@ function city(region) {
     byChunk.set(k, c);
     return c;
   }
-  const out = { chunk, size, S };
+  const out = { chunk, size, S, near: new Map() };
   cities.set(region, out);
   return out;
 }
@@ -209,11 +209,19 @@ function city(region) {
 /** Choose a place of a kind near (x, z), within maxD metres (widening once if none). */
 function pick(C, kind, x, z, maxD, rng, notThis) {
   for (const R of [maxD, maxD * 1.8]) {
-    const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size), list = [];
-    const n = Math.ceil(R / C.size);
-    for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
-      for (const p of C.chunk(cx + i, cz + j)[kind]) if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && Math.hypot(p.x - x, p.z - z) < R) list.push(p);
+    // places of this kind near the chunk (x, z) is in, cached: most picks start from a few chunks
+    const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size), key = kind + ':' + R + ':' + cx + ',' + cz;
+    let pool = C.near.get(key);
+    if (!pool) {
+      pool = [];
+      const n = Math.ceil(R / C.size) + 1, mx = (cx + 0.5) * C.size, mz = (cz + 0.5) * C.size, reach = R + C.size * 0.75;
+      for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+        for (const p of C.chunk(cx + i, cz + j)[kind]) if (Math.abs(p.x - mx) < reach && Math.abs(p.z - mz) < reach) pool.push(p);
+      }
+      C.near.set(key, pool);
     }
+    const list = [];
+    for (const p of pool) if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && Math.hypot(p.x - x, p.z - z) < R) list.push(p);
     if (list.length) return list[Math.floor(rng() * list.length)];
   }
   return null;
@@ -227,9 +235,9 @@ const ROLES = ['worker', 'worker', 'worker', 'worker', 'worker', 'retiree', 'ret
 export function residentsOf(door, seed) {
   const rng = makeRng((seed ^ Math.imul(door.id + 1, 0x2c1b3c6d) ^ 0x9e0f) >>> 0);
   const flats = door.building.kind !== 'house';
-  // flats: about one person per 60 m² of floor, a family per house
+  // flats: about one person per 20 m² of floor, a family per house
   const b = door.building, floors = Math.max(1, Math.floor((b.h || 6) / 3.2) - (b.kind === 'house' ? 0 : 1));
-  const n = flats ? Math.max(4, Math.min(28, Math.round((b.hx * b.hz * 4 * floors) / 60 * (0.6 + rng() * 0.5)))) : 1 + Math.floor(rng() * 2.6);
+  const n = flats ? Math.max(5, Math.min(64, Math.round((b.hx * b.hz * 4 * floors) / 20 * (0.6 + rng() * 0.5)))) : 1 + Math.floor(rng() * 2.6);
   const out = [];
   for (let k = 0; k < n; k++) {
     const id = door.id * 32 + k;

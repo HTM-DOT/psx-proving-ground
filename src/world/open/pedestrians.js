@@ -12,7 +12,7 @@ import { walkRoute, routeAt, residentsNear, daySchedule, stateAt, obstacleGrid, 
 const HOME_RADIUS = 440; // residents whose home is this close may be about
 const LIVE = 150; // people are simulated this close to the player
 const POP_IN = 70; // and only appear from nowhere farther than this (doors are fine anywhere)
-const DRAW = 95, MAX_DRAWN = 64, MAX_LIVE = 140;
+const DRAW = 110, MAX_DRAWN = 120, MAX_LIVE = 300;
 const R = 0.3; // body radius
 const RUN = 4.6;
 
@@ -82,9 +82,9 @@ export function createPedestrians(region, scene, opts = {}) {
 
   /** Every so often: who should be out near the player now, and who is gone. */
   function evaluate(px, pz, minute, camFx, camFz) {
-    if (!candAt || Math.hypot(px - candAt.x, pz - candAt.z) > 60) { candidates = residentsNear(region, px, pz, HOME_RADIUS, homes); candAt = { x: px, z: pz }; }
+    if (!candAt || Math.hypot(px - candAt.x, pz - candAt.z) > 60) { candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => Math.hypot(p.home.x - px, p.home.z - pz) - Math.hypot(q.home.x - px, q.home.z - pz)); candAt = { x: px, z: pz }; }
     const day = Math.floor(minute / DAY), m = minute - day * DAY;
-    let budget = filled ? 40 : 2000; // schedules and routes worked out per call
+    let budget = filled ? 120 : 3000; // schedules and routes worked out per call
     for (const res of candidates) {
       if (live.has(res.id)) continue;
       if (live.size >= MAX_LIVE) break;
