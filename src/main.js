@@ -11,6 +11,7 @@ import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
+import { buildInterior, doorNear } from './world/open/interiors.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1177,7 +1178,43 @@ import './game/survival_and_photomode.js';
       if (on && !walkerBody) { walkerBody = createCharacterMesh(walkerMakeMat, lookFor(7)); pipe.scene.add(walkerBody.root); }
       if (walkerBody) walkerBody.root.visible = !!on;
     }
-    function leaveOnFoot() { onFoot.leave(); showWalker(false); }
+    // inside a shop, home or lobby: a room in a pocket under the map, with its own colliders
+    let interior = null, keeperBody = null, nearDoor = null, interiorCam = null;
+    function closeInterior() {
+      if (!interior) return;
+      pipe.scene.remove(interior.group);
+      interior.dispose();
+      if (keeperBody) { pipe.scene.remove(keeperBody.root); keeperBody.dispose(); keeperBody = null; }
+      interior = null; interiorCam = null;
+    }
+    function enterDoor(d) {
+      const gy = track.getGroundInfo(d.x, d.z).height;
+      interior = buildInterior(d, track.mats, gy);
+      interior.door = d;
+      pipe.scene.add(interior.group);
+      const w = onFoot.state;
+      w.pos.x = interior.spawn.x; w.pos.z = interior.spawn.z; w.pos.y = interior.floorY;
+      w.vel.x = 0; w.vel.z = 0; w.yaw = interior.spawn.yaw;
+      footCamYaw = w.yaw;
+      if (interior.keeper) {
+        keeperBody = createCharacterMesh(walkerMakeMat, lookFor(interior.keeper.look));
+        keeperBody.root.position.set(interior.keeper.x, interior.floorY, interior.keeper.z);
+        keeperBody.root.rotation.y = interior.keeper.yaw;
+        keeperBody.pose(0, 0);
+        pipe.scene.add(keeperBody.root);
+      }
+      flashFade();
+    }
+    function leaveDoor() {
+      const d = interior.door, w = onFoot.state;
+      closeInterior();
+      w.pos.x = d.x + d.nx * 1.0; w.pos.z = d.z + d.nz * 1.0;
+      w.pos.y = track.getGroundInfo(w.pos.x, w.pos.z).height;
+      w.vel.x = 0; w.vel.z = 0; w.yaw = Math.atan2(-d.nx, -d.nz);
+      footCamYaw = w.yaw;
+      flashFade();
+    }
+    function leaveOnFoot() { closeInterior(); onFoot.leave(); showWalker(false); }
 
     const tuning = {
       gravityScale: 1.0,
@@ -1638,6 +1675,11 @@ import './game/survival_and_photomode.js';
         unlockAudio();
         if (!playerSim || !track) return;
         if (onFoot.state.active) {
+          const w = onFoot.state;
+          if (interior) { if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) leaveDoor(); return; }
+          const carD = Math.hypot(playerSim.pos.x - w.pos.x, playerSim.pos.z - w.pos.z);
+          const doorD = nearDoor ? Math.hypot(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
+          if (nearDoor && (doorD < carD - 1.5 || !onFoot.canEnter(playerSim))) { enterDoor(nearDoor); return; }
           if (onFoot.canEnter(playerSim)) { leaveOnFoot(); flashFade(); }
           return;
         }
@@ -2430,8 +2472,24 @@ import './game/survival_and_photomode.js';
       return clipped;
     }
 
+    function updateInteriorCamera(dt) {
+      const w = onFoot.state;
+      // the front corner farther from the walker sees them across the room
+      let best = interior.cameras[0], bd = -1;
+      for (const c of interior.cameras) { const d = Math.hypot(c.x - w.pos.x, c.z - w.pos.z); if (d > bd) { bd = d; best = c; } }
+      if (!interiorCam) interiorCam = { x: best.x, y: best.y, z: best.z };
+      const k = Math.min(1, dt * 2.5);
+      interiorCam.x += (best.x - interiorCam.x) * k; interiorCam.y += (best.y - interiorCam.y) * k; interiorCam.z += (best.z - interiorCam.z) * k;
+      pipe.camera.position.set(interiorCam.x, interiorCam.y, interiorCam.z);
+      if (pipe.camera.up && pipe.camera.up.set) pipe.camera.up.set(0, 1, 0);
+      if (pipe.camera.fov !== undefined && Math.abs(pipe.camera.fov - 66) > 0.05) { pipe.camera.fov = 66; pipe.camera.updateProjectionMatrix(); }
+      _camLook.set(w.pos.x, w.pos.y + 1.1, w.pos.z);
+      pipe.camera.lookAt(_camLook);
+    }
+
     function updateFootCamera(dt) {
       const w = onFoot.state;
+      if (interior) { updateInteriorCamera(dt); return; }
       const yawRate = ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 1.9 - gpInput.camX * 2.4;
       const pitchRate = gpInput.camY * 1.5;
       if (Math.abs(yawRate) > 0.001 || Math.abs(pitchRate) > 0.001) {
@@ -2695,7 +2753,7 @@ import './game/survival_and_photomode.js';
         controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = 0; controls.nitro = 0;
       }
 
-      const focus = onFoot.state.active ? onFoot.state.pos : playerSim.pos;
+      const focus = interior ? interior.door : onFoot.state.active ? onFoot.state.pos : playerSim.pos;
       const focusYaw = onFoot.state.active ? onFoot.state.yaw : playerSim.yaw;
       if (track.update) track.update(focus.x, focus.z, focusYaw, clampedDt);
       if (track.isOutOfBounds) {
@@ -2726,7 +2784,7 @@ import './game/survival_and_photomode.js';
           if (far && Math.hypot(ps.vel.x, ps.vel.z) < 1) releasePromoted(promoted.splice(i, 1)[0]);
         }
       }
-      if (traffic) traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), onFoot.state.active ? [onFoot.state.pos] : null);
+      if (traffic) traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), onFoot.state.active && !interior ? [onFoot.state.pos] : null);
       if (minimap) minimap.update(focus.x, focus.z, focusYaw);
       if (onFoot.state.active && footMove) {
         const bump = [];
@@ -2744,7 +2802,9 @@ import './game/survival_and_photomode.js';
             bump.push({ x: c.x, z: c.z, yaw: c.yaw, hw: c.hx, hl: c.hz, vx: -Math.sin(c.yaw) * c.speed, vz: -Math.cos(c.yaw) * c.speed });
           }
         }
-        const fev = onFoot.step(simDt, footMove, track, bump);
+        const fev = onFoot.step(simDt, footMove, interior || track, interior ? [] : bump);
+        nearDoor = !interior && track.doorsNear ? doorNear(track.doorsNear(focus.x, focus.z), focus.x, focus.z, onFoot.state.yaw) : null;
+        if (keeperBody) keeperBody.pose(simClockSec * 0.8, 0.04);
         if (fev && fev.type === 'hit') {
           camShake = Math.max(camShake, 0.35);
           if (audio && audio.playBrickSmash) audio.playBrickSmash(Math.min(1, fev.speed / 15));
@@ -2918,8 +2978,11 @@ import './game/survival_and_photomode.js';
       }
       if (onFoot.state.active) {
         statusBanner.style.display = 'block';
-        statusBanner.textContent = onFoot.state.down > 0 ? 'KNOCKED DOWN'
-          : (onFoot.canEnter(playerSim) ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK');
+        const w = onFoot.state;
+        statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
+          : interior ? ((interior.label || 'INSIDE') + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
+            : nearDoor ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
+              : (onFoot.canEnter(playerSim) ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK');
       }
 
       if (cockpit && camIndex === 2) {
@@ -2981,6 +3044,8 @@ import './game/survival_and_photomode.js';
       getTrack: function () { return track; },
       getPlayer: function () { return playerSim; },
       getOnFoot: function () { return onFoot; },
+      getInterior: function () { return interior; },
+      getNearDoor: function () { return nearDoor; },
       getAIFleet: function () { return aiFleet; },
       getHazards: function () { return hazardsManager; },
       getCrashCamThermal: function () { return crashCamThermal; },

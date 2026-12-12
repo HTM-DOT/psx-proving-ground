@@ -268,6 +268,45 @@ export function paintAwning(size = 32) {
   return img;
 }
 
+/** Interior floors: checker tiles (shops, diners), planks (homes), carpet (lobbies, offices). */
+export function paintFloor(kind, size = 64) {
+  const img = newImg(size, size);
+  if (kind === 'tile') {
+    const t = size / 4;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const dark = (Math.floor(x / t) + Math.floor(y / t)) % 2 === 1;
+      setPx(img, x, y, dark ? [70, 74, 78] : [214, 210, 198]);
+      if (x % t === 0 || y % t === 0) setPx(img, x, y, [120, 118, 112], 0.7);
+    }
+    weathered(img, [150, 146, 136], 0.0, 0.05, 101);
+  } else if (kind === 'wood') {
+    weathered(img, [150, 104, 64], 0.12, 0.1, 103);
+    const pw = size / 8;
+    for (let x = 0; x < size; x++) {
+      const row = Math.floor(x / pw);
+      for (let y = 0; y < size; y++) {
+        const g = Math.sin((y + row * 13) * 0.4 + Math.sin(y * 0.11 + row) * 2) * 0.08;
+        setPx(img, x, y, shade([150, 104, 64], 0.9 + g + (row % 3) * 0.05));
+        if (x % pw === 0 || (y + row * 23) % size === 0) setPx(img, x, y, [70, 46, 28], 0.8);
+      }
+    }
+  } else {
+    weathered(img, [92, 82, 104], 0.15, 0.25, 105);
+    for (let y = 0; y < size; y += 4) for (let x = (y / 4) % 2 * 2; x < size; x += 4) setPx(img, x, y, [120, 108, 134], 0.5);
+  }
+  return img;
+}
+
+/** Interior walls: plaster with a dado rail and skirting; vertex colour tints the paint. */
+export function paintWall(size = 64) {
+  const img = newImg(size, size);
+  weathered(img, [222, 218, 206], 0.1, 0.06, 107);
+  rect(img, 0, size - 4, size, 4, [110, 96, 80]); // skirting (v=0 is the bottom row after the flip)
+  rect(img, 0, size - 26, size, 2, [190, 184, 170]);
+  for (let y = 0; y < size - 26; y++) for (let x = 0; x < size; x++) { const n = tileFbm(x, y, size, 2, 3, 109); if (n > 0.62) setPx(img, x, y, [180, 170, 150], (n - 0.62) * 0.8); }
+  return img;
+}
+
 function texFromImg(img, repeat) {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
@@ -310,6 +349,11 @@ export function createOpenMaterials(tf) {
   mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a });
   mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
   mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a });
+  mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc });
+  mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc });
+  mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet'), true), ...vc });
+  mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc });
+  mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8 });
   mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => makeMat(opts);

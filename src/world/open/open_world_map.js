@@ -1,3 +1,4 @@
+import { streetscape } from './streetscape.js';
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { makeRng } from './rng.js';
@@ -172,6 +173,13 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     refreshSpawns,
     routeToward: router.routeToward,
     isOutOfBounds,
+    mats,
+    /** Doors of shops, homes and lobbies in the chunks around a point. */
+    doorsNear(x, z) {
+      const S = streetscape(region), cx = Math.floor(x / 256), cz = Math.floor(z / 256), out = [];
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const d of S.chunk(cx + i, cz + j).doors) if (Math.abs(d.x - x) < 40 && Math.abs(d.z - z) < 40) out.push(d);
+      return out;
+    },
     dispose() {
       streamer.dispose();
       group.remove(sea);
