@@ -7,6 +7,7 @@ import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
 import { createTouchControls, isTouchDevice } from './input/touch.js';
 import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
+import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
@@ -1144,6 +1145,9 @@ import './game/survival_and_photomode.js';
     let pendingMapId = null;
     let outOfBoundsSec = 0;
     let traffic = null;
+    let people = null; // residents out and about near the player
+    let gameMinute = 7 * 60 + 45; // the city's clock: people follow their day by it
+    const _camFwd = new THREE.Vector3();
     let minimap = null;
     let forceMapRebuild = false;
     const promoted = []; // traffic cars a crash turned into physics cars: {sim, vis}
@@ -1295,6 +1299,21 @@ import './game/survival_and_photomode.js';
     statusBanner.id = 'psx-live-banner';
     statusBanner.style.cssText = 'position:absolute;top:52px;left:50%;transform:translateX(-50%);padding:4px 10px;background:#181c22;border:2px solid #d9a02b;color:#f0ead6;font:bold 12px monospace;letter-spacing:1px;display:none;pointer-events:none;text-align:center;z-index:22;';
     hudRoot.appendChild(statusBanner);
+
+    // the time of day in the open city, under the minimap
+    const clockEl = document.createElement('div');
+    clockEl.id = 'psx-clock';
+    clockEl.style.display = 'none';
+    hudRoot.appendChild(clockEl);
+    let clockShown = '';
+    function showClock() {
+      const on = !!people;
+      clockEl.style.display = on ? 'block' : 'none';
+      if (!on) return;
+      const m = Math.floor(gameMinute) % (24 * 60), h = Math.floor(m / 60), mm = m % 60;
+      const txt = (h % 12 || 12) + ':' + (mm < 10 ? '0' : '') + mm + (h < 12 ? ' AM' : ' PM');
+      if (txt !== clockShown) { clockEl.textContent = txt; clockShown = txt; }
+    }
 
     const aiFleet = (root.PSXAIFleet && root.PSXAIFleet.createAIFleetManager)
       ? root.PSXAIFleet.createAIFleetManager(pipe.scene, texFactory, debrisManager)
@@ -1457,8 +1476,10 @@ import './game/survival_and_photomode.js';
     function rebuildTraffic() {
       rebuildMinimap();
       if (traffic) { traffic.dispose(); traffic = null; }
+      if (people) { people.dispose(); people = null; }
       while (promoted.length) releasePromoted(promoted.pop());
       if (track && track.update && track.region) {
+        people = createPedestrians(track.region, pipe.scene, { ground: track });
         traffic = createTraffic(track.region, pipe.scene, {
           count: worldDetail === 'low' ? 20 : 56, onPromote: promoteTraffic,
           near: { count: worldDetail === 'low' ? 3 : 6, radius: 90, build: buildTrafficModel },
@@ -1898,6 +1919,7 @@ import './game/survival_and_photomode.js';
       else if (code === 'Tab') actions.toggleSandbox();
       else if (code === 'KeyB' && propsManager && playerSim) propsManager.spawnPropInFront('barrel_explosive', playerSim);
       else if (code === 'KeyT') actions.cycleTargetMode();
+      else if (code === 'BracketRight' && people) gameMinute += 60; // an hour later
       else if (code === 'KeyX') actions.toggleXRay();
       else if (code === 'KeyC') actions.cycleCamera();
       else if (code === 'KeyL') actions.toggleSlowMo();
@@ -2784,7 +2806,36 @@ import './game/survival_and_photomode.js';
           if (far && Math.hypot(ps.vel.x, ps.vel.z) < 1) releasePromoted(promoted.splice(i, 1)[0]);
         }
       }
-      if (traffic) traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), onFoot.state.active && !interior ? [onFoot.state.pos] : null);
+      let roadWalkers = onFoot.state.active && !interior ? [onFoot.state.pos] : null;
+      if (people) roadWalkers = (roadWalkers || []).concat(people.inRoad());
+      if (traffic) traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), roadWalkers);
+      gameMinute += simDt * CLOCK_RATE / 60;
+      if (people) {
+        // everything with wheels near the player, for people to dodge or be hit by
+        const wheels = [];
+        const simsAll = [playerSim].concat(aiSims);
+        for (let i = 0; i < simsAll.length; i++) {
+          const sm = simsAll[i];
+          if (!sm || !sm.pos || Math.abs(sm.pos.x - focus.x) > 160 || Math.abs(sm.pos.z - focus.z) > 160) continue;
+          wheels.push({ x: sm.pos.x, z: sm.pos.z, yaw: sm.yaw, hw: sm.spec.halfWidth, hl: sm.spec.halfLength, vx: sm.vel.x, vz: sm.vel.z, player: sm === playerSim });
+        }
+        if (traffic) {
+          const tcs = traffic.cars();
+          for (let i = 0; i < tcs.length; i++) {
+            const c = tcs[i];
+            if (Math.abs(c.x - focus.x) > 160 || Math.abs(c.z - focus.z) > 160) continue;
+            wheels.push({ x: c.x, z: c.z, yaw: c.yaw, hw: c.hx, hl: c.hz, vx: -Math.sin(c.yaw) * c.speed, vz: -Math.cos(c.yaw) * c.speed });
+          }
+        }
+        pipe.camera.getWorldDirection(_camFwd);
+        const pev = people.update(focus.x, focus.z, simDt, gameMinute, wheels, onFoot.state.active && !interior ? onFoot.state.pos : null, { x: _camFwd.x, z: _camFwd.z });
+        for (let i = 0; i < pev.length; i++) {
+          if (!pev[i].player) continue;
+          camShake = Math.max(camShake, 0.25);
+          if (audio && audio.playBrickSmash) audio.playBrickSmash(Math.min(0.6, pev[i].speed / 25));
+        }
+      }
+      showClock();
       if (minimap) minimap.update(focus.x, focus.z, focusYaw);
       if (onFoot.state.active && footMove) {
         const bump = [];
@@ -3046,6 +3097,9 @@ import './game/survival_and_photomode.js';
       getOnFoot: function () { return onFoot; },
       getInterior: function () { return interior; },
       getNearDoor: function () { return nearDoor; },
+      getPeople: function () { return people; },
+      getClock: function () { return gameMinute; },
+      setClock: function (m) { gameMinute = m; if (people) people.reset(); },
       getAIFleet: function () { return aiFleet; },
       getHazards: function () { return hazardsManager; },
       getCrashCamThermal: function () { return crashCamThermal; },

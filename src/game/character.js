@@ -94,8 +94,10 @@ export function poseParts(phase, amp, out, mod) {
   const lean = 0.08 * amp * amp;
   const ang = {
     torso: [-lean, 0], head: [lean * 0.6, 0],
-    legL: [leg - sit * 1.45, 0], legR: [-leg - sit * 1.45, 0],
-    armL: [-arm - sit * 0.3, 0.06], armR: [arm - sit * 0.3, -0.06],
+    // a positive x turn swings a limb forward (toward -Z); one-piece legs can't bend at the knee,
+    // so a seated person sits on the front edge with the legs reaching down to the ground
+    legL: [leg + sit * 1.05, 0], legR: [-leg + sit * 1.05, 0],
+    armL: [-arm + sit * 0.35, 0.06], armR: [arm + sit * 0.35, -0.06],
   };
   for (let i = 0; i < PARTS.length; i++) {
     const P = PARTS[i], a = ang[P.swing];
