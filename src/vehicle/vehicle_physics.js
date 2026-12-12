@@ -1320,9 +1320,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const minY = this.pos.y - s.halfHeight;
       const maxY = this.pos.y + s.halfHeight;
 
+      const reach = Math.hypot(s.halfWidth, s.halfLength);
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         if (!c.solid) continue;
+        // cheap reject before the box test: open-world lists hold hundreds of far buildings
+        const lim = reach + c.hx + c.hz;
+        const ddx = this.pos.x - c.cx, ddz = this.pos.z - c.cz;
+        if (ddx > lim || ddx < -lim || ddz > lim || ddz < -lim) continue;
         // Vertical overlap check
         if (maxY < c.cy - c.hy || minY > c.cy + c.hy) continue;
 

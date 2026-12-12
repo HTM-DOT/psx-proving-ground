@@ -1,4 +1,6 @@
 import { buildChunk, disposeChunk } from './chunk_mesh.js';
+import { streetscape, PROP_SIZE } from './streetscape.js';
+import { ROAD_LIFT } from './bucket.js';
 
 // Streams open-world chunks around the player (two LOD rings) and keeps the physics
 // collider list limited to buildings near the player.
@@ -6,8 +8,10 @@ import { buildChunk, disposeChunk } from './chunk_mesh.js';
 const SIZE = 256;
 const HALF_CHUNKS = 18; // ±4500 m
 const COLLIDER_RADIUS = 300;
-const COLLIDER_REFILL = 64;
+const COLLIDER_REFILL = 48;
 const SOLID_PROPS = { container: { hx: 6, hz: 1.3, h: 2.8 } };
+const STREET_RADIUS = 150; // street furniture and parked cars: only near the player
+const NOT_IN_THE_WAY = { manhole: 1, ac: 1 };
 
 /**
  * @param {any} region @param {import('three').Object3D} parent @param {any} mats
@@ -40,6 +44,25 @@ export function createStreamer(region, parent, mats, opts = {}) {
         if (!sp || Math.hypot(p.x - x, p.z - z) > COLLIDER_RADIUS) continue;
         const ground = H(p.x, p.z);
         colliders.push({ cx: p.x, cz: p.z, cy: ground + sp.h / 2, hy: sp.h / 2, hx: sp.hx, hz: sp.hz, yaw: -p.yaw, solid: true, label: p.kind });
+      }
+    }
+    // street furniture: solid things stop cars too, the rest (benches, bins) only people
+    if (region.roads && region.roads.nodes && region.roads.settlements) {
+      const S = streetscape(region), rs = Math.ceil(STREET_RADIUS / SIZE);
+      for (let cx = pcx - rs; cx <= pcx + rs; cx++) for (let cz = pcz - rs; cz <= pcz + rs; cz++) {
+        const ch = S.chunk(cx, cz);
+        for (const p of ch.props) {
+          if (NOT_IN_THE_WAY[p.kind] || Math.abs(p.x - x) > STREET_RADIUS || Math.abs(p.z - z) > STREET_RADIUS) continue;
+          const sz = PROP_SIZE[p.kind] || { r: 0.4 };
+          const h = sz.h || 1.0, gy = H(p.x, p.z) + ROAD_LIFT;
+          const hx = sz.r != null ? sz.r * (p.s || 1) : sz.hx, hz = sz.r != null ? hx : sz.hz;
+          colliders.push({ cx: p.x, cz: p.z, cy: gy + h / 2, hy: h / 2, hx, hz, yaw: -(p.yaw || 0), solid: !!sz.solid, label: p.kind });
+        }
+        for (const c of ch.parked) {
+          if (Math.abs(c.x - x) > STREET_RADIUS || Math.abs(c.z - z) > STREET_RADIUS) continue;
+          const sz = PROP_SIZE.parked, gy = H(c.x, c.z);
+          colliders.push({ cx: c.x, cz: c.z, cy: gy + sz.h / 2, hy: sz.h / 2, hx: sz.hx, hz: sz.hz, yaw: c.yaw, solid: true, label: 'parked' });
+        }
       }
     }
     lastFill = { x, z };

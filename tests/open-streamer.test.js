@@ -7,7 +7,7 @@ import { createStreamer } from '../src/world/open/streamer.js';
 const region = generateRegion(1234, 'high');
 const mats = createOpenMaterials(null);
 const lodOf = (parent) => new Map(parent.children.map((g) => { const m = g.name.match(/chunk (-?\d+),(-?\d+) lod(\d)/); return [m[1] + ',' + m[2], +m[3]]; }));
-const validCollider = (c) => Number.isFinite(c.cy) && Number.isFinite(c.hy) && c.hy > 0 && c.solid === true && Number.isFinite(c.yaw);
+const validCollider = (c) => Number.isFinite(c.cy) && Number.isFinite(c.hy) && c.hy > 0 && typeof c.solid === 'boolean' && Number.isFinite(c.yaw);
 
 describe('chunk streamer', () => {
   it('fills colliders around the player before any mesh exists', () => {
@@ -16,6 +16,10 @@ describe('chunk streamer', () => {
     s.update(0, 0, 0);
     expect(s.colliders.length).toBeGreaterThan(50);
     for (const c of s.colliders) { expect(Math.hypot(c.cx, c.cz)).toBeLessThan(400); expect(validCollider(c)).toBe(true); }
+    // buildings and parked cars stop cars; benches and bins only stop people
+    expect(s.colliders.filter((c) => c.label === 'parked').every((c) => c.solid)).toBe(true);
+    expect(s.colliders.filter((c) => c.label === 'bench').every((c) => !c.solid)).toBe(true);
+    expect(s.colliders.some((c) => c.label === 'tree')).toBe(true);
   });
   it('builds a bounded number of chunks per update, nearest first, until LOD0 surrounds the player', () => {
     const parent = new THREE.Group();

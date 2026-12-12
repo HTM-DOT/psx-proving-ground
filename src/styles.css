@@ -468,3 +468,8 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   background: #0d1016; color: #f4f6f8; border: 2px solid #3a4250; text-transform: uppercase;
 }
 @media (pointer: coarse) { #psx-minimap { top: 112px; right: 8px; } }
+#psx-clock {
+  position: absolute; right: 14px; top: 298px; width: 150px; text-align: center; pointer-events: none; z-index: 5;
+  color: #f0ead6; font: bold 13px "Courier New", monospace; letter-spacing: 2px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000;
+}
+@media (pointer: coarse) { #psx-clock { top: 206px; right: 8px; width: 90px; font-size: 11px; } }

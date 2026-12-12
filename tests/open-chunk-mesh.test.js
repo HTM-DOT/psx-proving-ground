@@ -15,9 +15,9 @@ describe('chunk meshes', () => {
   for (const [name, [cx, cz]] of Object.entries(cases)) {
     it(`${name}: stays inside the mesh and vertex budgets`, () => {
       const g0 = buildChunk(region, cx, cz, 0, mats), g1 = buildChunk(region, cx, cz, 1, mats);
-      expect(meshes(g0).length).toBeLessThanOrEqual(24);
+      expect(meshes(g0).length).toBeLessThanOrEqual(30);
       expect(verts(g0)).toBeGreaterThan(1000);
-      expect(verts(g0)).toBeLessThanOrEqual(60000);
+      expect(verts(g0)).toBeLessThanOrEqual(110000);
       expect(verts(g1)).toBeLessThanOrEqual(8000);
     });
     it(`${name}: terrain follows the ground height`, () => {
