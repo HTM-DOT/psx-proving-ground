@@ -800,7 +800,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const lift = Math.max(0, this.pos.y - gy - s.halfHeight - s.restLength);
         const k = Math.max(0, 1 - lift / 5);
         sh.visible = k > 0.03;
-        sh.position.set(this.pos.x, gy + 0.03, this.pos.z);
+        // 0.1 m clears the open world's road ribbons (drawn 0.06 m above the terrain)
+        sh.position.set(this.pos.x, gy + 0.1, this.pos.z);
         sh.rotation.set(0, this.yaw, 0);
         sh.scale.setScalar(1 + lift * 0.12);
         sh.material.opacity = 0.7 * k;

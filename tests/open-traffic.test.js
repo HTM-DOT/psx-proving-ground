@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { generateRegion } from '../src/world/open/region.js';
-import { createTraffic, laneOffsetPoint } from '../src/world/open/traffic.js';
+import { createTraffic, laneOffsetPoint, SPAWN_MIN, SPAWN_FILL, DESPAWN } from '../src/world/open/traffic.js';
 
 const region = generateRegion(1234, 'high');
 const DT = 1 / 60;
@@ -28,8 +28,12 @@ describe('ambient traffic', () => {
       t.update(px, pz, DT, null);
       const cars = t.cars();
       for (const c of cars) {
-        expect(Math.hypot(c.x - px, c.z - pz)).toBeLessThanOrEqual(500);
-        if (!seen.has(c.id)) { seen.set(c.id, true); if (f > 0) expect(Math.hypot(c.x - px, c.z - pz)).toBeGreaterThanOrEqual(120); }
+        expect(Math.hypot(c.x - px, c.z - pz)).toBeLessThanOrEqual(DESPAWN);
+        if (!seen.has(c.id)) {
+          seen.set(c.id, true);
+          // the first frames fill the streets around a fresh player; after that new cars appear far ahead
+          expect(Math.hypot(c.x - px, c.z - pz)).toBeGreaterThanOrEqual(f < 20 ? SPAWN_FILL : SPAWN_MIN - 1);
+        }
         expect(laneDistance(c)).toBeLessThanOrEqual(0.5);
       }
       for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
@@ -39,6 +43,36 @@ describe('ambient traffic', () => {
     }
     expect(t.cars().length).toBeGreaterThan(20);
     expect(t.cars().some((c) => c.speed > 5)).toBe(true);
+  });
+  it('keeps the streets around a player in town busy', () => {
+    const metro = region.roads.settlements.find((s) => s.kind === 'metro');
+    const t = createTraffic(region, null, { count: 56, seed: 3, onPromote: () => false });
+    const counts = [];
+    for (let f = 0; f < 60 * 40; f++) {
+      t.update(metro.x, metro.z, DT, null);
+      if (f % 300 === 299) counts.push(t.cars().filter((c) => Math.hypot(c.x - metro.x, c.z - metro.z) < 120).length);
+    }
+    // every 5 s for 40 s there are several cars within 120 m, not one now and then
+    expect(Math.min(...counts)).toBeGreaterThanOrEqual(3);
+  });
+  it('keeps flowing through junctions instead of freezing in front of them', () => {
+    const metro = region.roads.settlements.find((s) => s.kind === 'metro');
+    const t = createTraffic(region, null, { count: 56, seed: 3, onPromote: () => false });
+    for (let f = 0; f < 60 * 60; f++) t.update(metro.x, metro.z, DT, null);
+    const cars = t.cars();
+    expect(cars.filter((c) => c.speed > 1).length).toBeGreaterThan(cars.length * 0.6);
+  });
+  it('brakes behind a car parked in its lane instead of ramming it', () => {
+    const t = createTraffic(region, null, { count: 40, seed: 5, onPromote: () => true });
+    for (let f = 0; f < 5; f++) t.update(0, 0, DT, null);
+    // a car on a long enough stretch, with the player stopped 25 m ahead in its lane
+    const c0 = t.cars().find((c) => c.speed > 5);
+    const fx = -Math.sin(c0.yaw), fz = -Math.cos(c0.yaw);
+    const player = { pos: { x: c0.x + fx * 25, y: 0, z: c0.z + fz * 25 }, yaw: c0.yaw, spec: { halfWidth: 0.9, halfLength: 2.2 } };
+    for (let f = 0; f < 60 * 8; f++) t.update(player.pos.x, player.pos.z, DT, player);
+    const after = t.cars().find((c) => c.id === c0.id);
+    expect(after).toBeDefined(); // never touched the player, so never promoted
+    expect(after.speed).toBeLessThan(0.5);
   });
   it('promotes a car the player touches, or leaves it alone when the pool is full', () => {
     for (const accept of [true, false]) {

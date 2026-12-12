@@ -6,8 +6,12 @@ import * as THREE from 'three';
 
 const RING_RADIUS = 200;   // inside the camera far plane (240)
 const DOME_RADIUS = 228;
-const TEX_W = 512;
-const TEX_H = 64;
+// The ring is ~2400 screen pixels around at 480x360 but only ~120 tall, so 512 columns
+// stretched each texel ~4.6 px wide against ~2 px tall and every slope read as a staircase.
+// 1024x128 keeps the texels chunky, close to square and about one screen pixel tall.
+const TEX_W = 1024;
+const TEX_H = 128;
+const BASE_W = 512, BASE_H = 64; // the grid the profiles and lit windows were designed at
 
 // kind: 'hills' smooth, 'peaks' sharp ridges, 'mesa' flat tops, 'skyline' rectangles.
 // height: ring height in metres; shade: how dark the layer is before haze (0 = fog color).
@@ -38,7 +42,7 @@ export function ridgeProfile(layer, samples) {
     // blocks of random width; heights are steps, so the seam is just another block edge
     let i = 0;
     while (i < samples) {
-      const w = 4 + Math.floor(r() * 14);
+      const w = Math.max(1, Math.round((4 + Math.floor(r() * 14)) * samples / BASE_W));
       const h = r() < (layer.density || 0.5) ? 0.25 + r() * 0.75 : 0.05 + r() * 0.12;
       for (let k = 0; k < w && i < samples; k++, i++) out[i] = h;
     }
@@ -73,24 +77,37 @@ function silhouetteTexture(layer) {
   const c = document.createElement('canvas');
   c.width = TEX_W; c.height = TEX_H;
   const ctx = c.getContext('2d');
+  const img = ctx.createImageData(TEX_W, TEX_H);
+  const px = img.data;
   const prof = ridgeProfile(layer, TEX_W);
   const r = rand(layer.seed * 7 + 3);
+  const set = (x, y, v, g, b) => { const i = (y * TEX_W + x) * 4; px[i] = v; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; };
+  const span = TEX_W / BASE_W;
   for (let x = 0; x < TEX_W; x++) {
     const top = Math.round(TEX_H - prof[x] * TEX_H);
     for (let y = top; y < TEX_H; y++) {
       // white base (tinted by material color); a little vertical shading and grain
       const depth = (y - top) / TEX_H;
-      const v = 200 + depth * 55 + (r() - 0.5) * 18;
-      ctx.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
-      ctx.fillRect(x, y, 1, 1);
+      const v = Math.max(0, Math.min(255, 200 + depth * 55 + (r() - 0.5) * 18)) | 0;
+      set(x, y, v, v, v);
     }
-    if (layer.kind === 'skyline' && prof[x] > 0.2 && (x % 3 === 1)) {
-      // lit windows: sparse warm pixels
-      for (let y = top + 2; y < TEX_H - 2; y += 3) {
-        if (r() < 0.22) { ctx.fillStyle = 'rgb(255,236,170)'; ctx.fillRect(x, y, 1, 1); }
+  }
+  if (layer.kind === 'skyline') {
+    // lit windows: sparse warm cells on the original 512x64 grid, so they keep their size
+    for (let u = 1; u < BASE_W; u += 3) {
+      const x0 = Math.floor(u * span);
+      if (prof[x0] <= 0.2) continue;
+      const top = Math.round(TEX_H - prof[x0] * TEX_H);
+      const vs = TEX_H / BASE_H;
+      for (let v = Math.ceil(top / vs) + 2; v < BASE_H - 2; v += 3) {
+        if (r() >= 0.22) continue;
+        for (let y = Math.floor(v * vs); y < Math.floor((v + 1) * vs); y++) {
+          for (let x = x0; x < Math.floor((u + 1) * span); x++) set(x, y, 255, 236, 170);
+        }
       }
     }
   }
+  ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
