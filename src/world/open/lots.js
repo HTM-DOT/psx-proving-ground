@@ -145,11 +145,13 @@ export function generateLots(terrain, roads, seed, detail) {
         else if (inPort || inInd) spec = { kind: 'warehouse', hx: 14 + rng() * 14, hz: 9 + rng() * 9, h: 8 + rng() * 5, step: 48 };
         if (!spec) { t += 40; continue; }
         for (const side of [-1, 1]) {
-          const off = e.width / 2 + 3 + spec.hz;
-          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind };
+          // houses sit back behind a front yard; everything else builds up to the sidewalk
+          const off = e.width / 2 + (spec.kind === 'house' ? 6 : 3) + spec.hz;
+          // e: the edge it fronts; f: which local-z face looks at that road (its street front)
+          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind, e: e.id, f: -side };
           if (tryBuilding(b) && spec.kind === 'house') {
             // front fence along the yard
-            const fo = e.width / 2 + 1.2;
+            const fo = e.width / 2 + 2.0; // just behind the sidewalk
             chunk(mx, mz).props.push({ x: mx - tz * fo * side, z: mz + tx * fo * side, yaw, kind: 'fence' });
           }
         }
@@ -168,6 +170,29 @@ export function generateLots(terrain, roads, seed, detail) {
     }
   }
   function r0(p) { return Math.hypot(p.x - metro.x, p.z - metro.z); }
+
+  // infill: low shop buildings in the gaps between the big ones, so downtown has a street-level
+  // frontage of small businesses and not only tower lobbies
+  for (const e of roads.edges) {
+    if (e.kind !== 'street' && e.kind !== 'avenue') continue;
+    for (let i = 1; i < e.pts.length; i++) {
+      const a = e.pts[i - 1], p = e.pts[i];
+      const len = Math.hypot(p.x - a.x, p.z - a.z);
+      if (len < 30 || r0(a) > 1050) continue;
+      const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len, yaw = Math.atan2(tz, tx);
+      for (const side of [-1, 1]) {
+        for (let t = 14 + rng() * 4; t < len - 14; t += 3) {
+          const hx = 4 + rng() * 3.5, hz = 5 + rng() * 2.5;
+          const off = e.width / 2 + 3 + hz;
+          const mx = a.x + tx * t, mz = a.z + tz * t;
+          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(6.5 + rng() * 5).toFixed(1), kind: 'shop', e: e.id, f: -side };
+          // the cheap overlap test first: most gaps along a block are already taken
+          if (nearBuildings(b, 0.6)) { t += 3; continue; }
+          if (tryBuilding(b, 1.5, 0.6)) t += hx * 2;
+        }
+      }
+    }
+  }
 
   // traffic lights at busy city junctions
   const degree = new Map();

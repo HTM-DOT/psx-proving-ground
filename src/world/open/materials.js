@@ -175,6 +175,99 @@ export function paintRoof(size = 128) {
   return img;
 }
 
+/** Sidewalk slabs, 1.5 m square at 64 px: joints, chips, gum and stains, seamless. */
+export function paintSidewalk(size = 64) {
+  const img = newImg(size, size);
+  weathered(img, [176, 174, 168], 0.22, 0.16, 41);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // darker slab edges, a lit top-left lip
+    if (x === 0 || y === 0) setPx(img, x, y, [92, 90, 86], 0.85);
+    else if (x === 1 || y === 1) setPx(img, x, y, [206, 204, 198], 0.5);
+  }
+  for (let k = 0; k < 26; k++) { // gum spots and grit
+    const x = Math.floor(hashi(k, 1, 42) * size), y = Math.floor(hashi(k, 2, 42) * size);
+    setPx(img, x, y, hashi(k, 3, 42) > 0.5 ? [70, 68, 66] : [214, 212, 206], 0.6);
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // water stains
+    const n = tileFbm(x, y, size, 2, 3, 43);
+    if (n > 0.6) setPx(img, x, y, [120, 116, 110], Math.min(0.3, (n - 0.6) * 1.8));
+  }
+  for (let j = 0; j < 9; j++) setPx(img, 20 + j, 30 + Math.round(Math.sin(j) * 1.5), [100, 98, 94], 0.7); // a crack
+  return img;
+}
+
+/** Faded road paint for crossings. */
+export function paintPaint(size = 32) {
+  const img = newImg(size, size);
+  weathered(img, [232, 230, 222], 0.28, 0.2, 51);
+  for (let k = 0; k < size * size / 6; k++) setPx(img, Math.floor(hashi(k, 1, 52) * size), Math.floor(hashi(k, 2, 52) * size), [120, 120, 118], 0.55);
+  return img;
+}
+
+/** Light dirt for street furniture; vertex colours carry the actual colour. */
+export function paintGrime(size = 32) {
+  const img = newImg(size, size);
+  weathered(img, [236, 236, 236], 0.18, 0.14, 61);
+  for (let k = 0; k < 40; k++) setPx(img, Math.floor(hashi(k, 1, 62) * size), Math.floor(hashi(k, 2, 62) * size), [190, 190, 188], 0.6);
+  return img;
+}
+
+/** Ground-floor shop window bay, 2.4 m × 3.6 m: lit interior with shelves, kick plate, transom. */
+export function paintStorefront(size = 64) {
+  const img = newImg(size, size), S = (v) => Math.round((v * size) / 64);
+  const frame = [52, 50, 48];
+  rect(img, 0, 0, size, size, frame);
+  for (let j = S(10); j < S(52); j++) { // interior seen through glass: warm light, darker at the floor
+    const k = 0.75 + 0.35 * (1 - (j - S(10)) / S(42));
+    rect(img, S(3), j, S(58), 1, shade([214, 182, 120], k));
+  }
+  for (let r = 0; r < 3; r++) { // shelves with goods
+    const y = S(22 + r * 10);
+    rect(img, S(3), y, S(58), S(2), [92, 70, 48]);
+    for (let x = S(5); x < S(59); x += S(3)) {
+      const c = [[180, 60, 50], [60, 110, 170], [220, 200, 90], [80, 150, 90], [230, 230, 220]][Math.floor(hashi(x, r, 71) * 5)];
+      rect(img, x, y - S(4), S(2), S(4), shade(c, 0.8 + hashi(x, r, 72) * 0.3));
+    }
+  }
+  for (let j = S(10); j < S(52); j++) { const rx = S(8) + Math.floor((j - S(10)) * 0.9); if (rx < S(60)) setPx(img, rx, j, [255, 250, 235], 0.25); } // reflection
+  rect(img, 0, S(52), size, S(12), [70, 66, 62]); rect(img, 0, S(52), size, 1, [120, 116, 110]); // kick plate
+  rect(img, S(3), S(2), S(58), S(6), [70, 86, 100]); // transom glass
+  rect(img, 0, 0, 1, size, [90, 88, 84]); rect(img, size - 1, 0, 1, size, [30, 30, 30]);
+  return img;
+}
+
+/** Doors at 32×64: glass shop door, wooden house door, apartment lobby door. */
+export function paintDoor(kind, w = 32, h = 64) {
+  const img = newImg(w, h);
+  if (kind === 'house') {
+    weathered(img, [120, 70, 44], 0.15, 0.12, 81);
+    for (const [y0, y1] of [[6, 26], [32, 58]]) { rect(img, 5, y0, 22, 1, [70, 40, 26]); rect(img, 5, y1, 22, 1, [160, 104, 70]); rect(img, 5, y0, 1, y1 - y0, [70, 40, 26]); rect(img, 26, y0, 1, y1 - y0, [160, 104, 70]); }
+    rect(img, 10, 10, 12, 10, [60, 74, 86]); rect(img, 15, 10, 1, 10, [120, 70, 44]);
+    rect(img, 24, 36, 3, 3, [220, 190, 90]);
+  } else {
+    const glass = kind === 'shop' ? [200, 170, 110] : [150, 140, 110];
+    rect(img, 0, 0, w, h, [44, 42, 40]);
+    for (const x0 of [2, 17]) {
+      for (let j = 3; j < h - 8; j++) rect(img, x0, j, 13, 1, shade(glass, 0.75 + 0.35 * (1 - j / h)));
+      rect(img, x0 + 2, 30, 9, 2, [180, 180, 176]); // push bar
+    }
+    rect(img, 0, h - 6, w, 6, [70, 66, 60]);
+    for (let j = 3; j < h - 8; j++) setPx(img, 5 + Math.floor(j / 6), j, [255, 255, 240], 0.25);
+    if (kind === 'shop') { rect(img, 4, 14, 9, 5, [200, 40, 30]); rect(img, 5, 15, 7, 3, [240, 230, 220]); } // OPEN sign
+  }
+  return img;
+}
+
+/** Striped awning canvas (white stripes; vertex colour paints the dark stripes). */
+export function paintAwning(size = 32) {
+  const img = newImg(size, size);
+  for (let x = 0; x < size; x++) {
+    const stripe = Math.floor(x / (size / 4)) % 2 === 0;
+    for (let y = 0; y < size; y++) setPx(img, x, y, stripe ? [230, 230, 230] : [130, 130, 130]);
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { const n = tileFbm(x, y, size, 2, 3, 91); setPx(img, x, y, [60, 60, 60], Math.max(0, (n - 0.55)) * 0.6); }
+  return img;
+}
+
 function texFromImg(img, repeat) {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
@@ -210,6 +303,16 @@ export function createOpenMaterials(tf) {
     foliage: makeMat({ ...vc, side: THREE.DoubleSide }),
     lamp: makeMat({ ...vc, emissive: 0x221a08 }),
   };
+  mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
+  mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
+  mats.storefront = makeMat({ map: texFromImg(paintStorefront(64), true), ...vc, emissive: 0x2a2010 });
+  mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a });
+  mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
+  mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a });
+  mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
+  /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
+  mats.makeLocal = (opts) => makeMat(opts);
   const signs = new Map();
   mats.sign = (label) => {
     if (!signs.has(label)) {

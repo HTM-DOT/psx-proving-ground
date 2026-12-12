@@ -1,3 +1,5 @@
+import { makeCurbQuery } from './streetscape.js';
+
 // Ground queries for the open world: terrain bent to the roads, surface type and grip.
 
 const CELL = 32;
@@ -33,6 +35,7 @@ export function makeGround(terrain, roads, lots) {
       }
     }
   }
+  const curbAt = /** @type {any} */ (roads).nodes && roads.settlements ? makeCurbQuery(/** @type {any} */ (roads)) : () => 0;
   const paved = (roads.settlements || []).filter((s) => s.kind === 'metro' || s.kind === 'port' || s.kind === 'industry');
 
   // nearest road influence at (x, z): reused by height and surface
@@ -94,8 +97,10 @@ export function makeGround(terrain, roads, lots) {
     const hz0 = sampleHeight(x, z - e), hz1 = sampleHeight(x, z + e);
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
-    const height = rW > 0 ? base + (rY - base) * rW : base;
+    const onRoad = !!(rSeg && rD <= rSeg.hw);
     const surface = surfaceAfterRoad(x, z, base);
+    // the raised sidewalk: wheels and feet step up the curb (the terrain mesh itself stays low)
+    const height = (rW > 0 ? base + (rY - base) * rW : base) + (rSeg && !onRoad && rD <= rSeg.hw + 3.2 ? curbAt(x, z, onRoad) : 0);
     const nx = hx0 - hx1, ny = 2 * e, nz = hz0 - hz1;
     const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
     return { height, normal: { x: nx / len, y: ny / len, z: nz / len }, surface, grip: GRIP[surface] };
@@ -115,5 +120,5 @@ export function makeGround(terrain, roads, lots) {
     return best;
   }
 
-  return { sampleHeight, sampleSurface, getGroundInfo, nearestRoadPoint };
+  return { sampleHeight, sampleSurface, getGroundInfo, nearestRoadPoint, curbAt };
 }

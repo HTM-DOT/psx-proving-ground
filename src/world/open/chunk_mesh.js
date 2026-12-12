@@ -1,64 +1,14 @@
 import * as THREE from 'three';
 import { valueNoise2 } from './rng.js';
+import { Bucket, ROAD_LIFT } from './bucket.js';
+import { buildStreetLevel } from './street_mesh.js';
 
 // Builds the meshes of one 256 m chunk of the open world at two levels of detail.
 // Geometry is in world coordinates; materials are shared and never disposed here.
 
 const SIZE = 256;
 
-/** Accumulates quads/triangles for one material; winding is fixed from a wanted facing. */
-/** Height of near (LOD0) road ribbons above the terrain; anything drawn on a road sits above it. */
-export const ROAD_LIFT = 0.06;
-
-export class Bucket {
-  constructor() { this.p = []; this.uv = []; this.c = []; this.i = []; }
-  v(x, y, z, u, w, col) {
-    this.p.push(x, y, z); this.uv.push(u, w); this.c.push(col[0], col[1], col[2]);
-    return this.p.length / 3 - 1;
-  }
-  /** Quad a-b-c-d (any winding) made to face along (fx, fy, fz). */
-  quad(a, b, c, d, fx, fy, fz) {
-    const P = this.p;
-    const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
-    const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    if (nx * fx + ny * fy + nz * fz >= 0) this.i.push(a, b, c, a, c, d);
-    else this.i.push(a, c, b, a, d, c);
-  }
-  tri(a, b, c, fx, fy, fz) {
-    const P = this.p;
-    const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
-    const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    if (nx * fx + ny * fy + nz * fz >= 0) this.i.push(a, b, c); else this.i.push(a, c, b);
-  }
-  /** Oriented box; yaw follows lots.js (local x = (cos, sin) in the XZ plane). */
-  box(x, z, y0, y1, hx, hz, yaw, col, uvScale = 0) {
-    const c = Math.cos(yaw), s = Math.sin(yaw);
-    const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => [x + c * u * hx - s * v * hz, z + s * u * hx + c * v * hz]);
-    for (let k = 0; k < 4; k++) {
-      const [ax, az] = corners[k], [bx, bz] = corners[(k + 1) % 4];
-      const len = Math.hypot(bx - ax, bz - az);
-      const ur = uvScale ? len / uvScale : 1, vr = uvScale ? (y1 - y0) / uvScale : 1;
-      const a = this.v(ax, y0, az, 0, 0, col), b = this.v(bx, y0, bz, ur, 0, col);
-      const cc = this.v(bx, y1, bz, ur, vr, col), d = this.v(ax, y1, az, 0, vr, col);
-      this.quad(a, b, cc, d, (ax + bx) / 2 - x, 0, (az + bz) / 2 - z);
-    }
-    const t = corners.map(([px, pz]) => this.v(px, y1, pz, (px - x) / 8, (pz - z) / 8, col));
-    this.quad(t[0], t[1], t[2], t[3], 0, 1, 0);
-    return corners;
-  }
-  empty() { return this.i.length === 0; }
-  geometry() {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    g.setIndex(this.i);
-    g.computeVertexNormals();
-    return g;
-  }
-}
+export { Bucket, ROAD_LIFT };
 
 const tint = (col, k) => [col[0] * k, col[1] * k, col[2] * k];
 const hash01 = (x, z) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return s - Math.floor(s); };
@@ -293,7 +243,10 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       const k = hash01(p.x, p.z);
       if (p.kind === 'streetlight') lamps.push(p);
       else if (p.kind === 'trafficlight') signals.push(p);
-      else if (p.kind === 'fence') B.wood.box(p.x, p.z, y - 0.3, y + 1, 4.5, 0.06, p.yaw, [1.6, 1.6, 1.5]);
+      else if (p.kind === 'fence') { // two runs with a gate gap for the path to the front door
+        const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
+        for (const sg of [-1, 1]) B.wood.box(p.x + c * sg * 2.6, p.z + s * sg * 2.6, y - 0.3, y + 1, 1.9, 0.06, p.yaw, [1.6, 1.6, 1.5]);
+      }
       else if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
       else if (p.kind === 'crane') {
         const col = [1.2, 1.0, 0.25];
@@ -395,10 +348,15 @@ export function buildChunk(region, cx, cz, lod, mats) {
   buildRoads(region, cx, cz, lod, mats, group);
   buildStructures(region, cx, cz, lod, mats, group);
   buildTrees(region, cx, cz, lod, mats, group);
+  buildStreetLevel(region, cx, cz, lod, mats, group);
   return group;
 }
 
 /** Frees geometry only; materials belong to the map. */
 export function disposeChunk(group) {
-  group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.isInstancedMesh && o.dispose) o.dispose(); });
+  group.traverse((o) => {
+    if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
+    if (o.isInstancedMesh && o.dispose) o.dispose();
+    if (o.userData.ownMaterial) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
+  });
 }
