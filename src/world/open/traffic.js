@@ -147,7 +147,7 @@ export function createTraffic(region, scene, opts) {
       const dx = o.x - c.x, dz = o.z - c.z;
       if (dx * dx + dz * dz > 40 * 40) continue;
       const along = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
-      if (along > 0 && lat < 2.4) gap = Math.min(gap, along - hz - o.r);
+      if (along > 0 && lat < (o.lat || 2.4)) gap = Math.min(gap, along - hz - o.r);
     }
     return gap;
   }
@@ -269,7 +269,8 @@ export function createTraffic(region, scene, opts) {
     return false;
   }
 
-  function update(px, pz, dt, playerSim, otherSims) {
+  /** walkers: people in the road ({x, z}); cars stop for them as for a stopped car */
+  function update(px, pz, dt, playerSim, otherSims, walkers) {
     const fx = playerSim ? -Math.sin(playerSim.yaw || 0) : 0, fz = playerSim ? -Math.cos(playerSim.yaw || 0) : 0;
     refreshCandidates(px, pz);
     // a fresh pool or a teleport: fill the streets around the player for a moment (the screen
@@ -286,6 +287,7 @@ export function createTraffic(region, scene, opts) {
     for (const s of [playerSim].concat(otherSims || [])) {
       if (s && s.pos) obstacles.push({ x: s.pos.x, z: s.pos.z, r: s.spec && s.spec.halfLength ? s.spec.halfLength : 2.3 });
     }
+    if (walkers) for (const w of walkers) obstacles.push({ x: w.x, z: w.z, r: 0.6, lat: 1.7 });
     // leaders first so followers see where they are now
     cars.sort((a, b) => (a.edgeId - b.edgeId) || (a.dir - b.dir) || (b.s - a.s));
     for (const c of cars) { advance(c, dt); place(c); }
@@ -304,7 +306,7 @@ export function createTraffic(region, scene, opts) {
 
   return {
     update,
-    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s })),
+    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz })),
     dispose() {
       cars.length = 0;
       if (meshes) for (const m of meshes) { if (scene) scene.remove(m); m.geometry.dispose(); }

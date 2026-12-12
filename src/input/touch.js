@@ -21,6 +21,7 @@ const ICONS = {
   hand: '<rect x="6" y="5" width="12" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2.4"/><text x="12" y="16" font-size="9" text-anchor="middle" font-family="monospace" font-weight="bold">P</text>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="13" r="3.5"/>',
   reset: '<path d="M12 5a7 7 0 1 1-6.6 4.7" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M3 4l3 6 5-3z"/>',
+  door: '<path d="M6 3h10v18H6z" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="13" cy="12" r="1.6"/><path d="M18 8l3 4-3 4"/>',
   xray: '<rect x="4" y="7" width="16" height="10" rx="3" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 2"/><circle cx="12" cy="12" r="2.5"/>',
 };
 const svg = (name) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -47,6 +48,7 @@ export function createTouchControls(actions, win = window) {
         <button class="t-btn t-small" data-act="cycleCamera" aria-label="Camera">${svg('camera')}</button>
         <button class="t-btn t-small" data-act="toggleXRay" aria-label="X-ray">${svg('xray')}</button>
         <button class="t-btn t-small" data-act="resetAll" aria-label="Reset">${svg('reset')}</button>
+        <button class="t-btn t-small" data-act="toggleOnFoot" aria-label="Get out or in">${svg('door')}</button>
       </div>`;
     document.body.appendChild(root);
     document.body.classList.add('psx-touch');

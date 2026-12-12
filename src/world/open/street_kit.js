@@ -156,7 +156,7 @@ const BUILDERS = {
     }
   },
   bags: (b) => {
-    const k = [0.08, 0.08, 0.09];
+    const k = [0.2, 0.22, 0.2]; // dark green plastic: pure black read as a hole in the picture
     b.blob(0, 0.28, 0, 0.32, 0.3, 0.3, k, 0.4, 1);
     b.blob(0.42, 0.22, 0.15, 0.26, 0.24, 0.26, mul(k, 1.3), 0.4, 2);
     b.blob(-0.25, 0.2, 0.32, 0.24, 0.22, 0.22, k, 0.4, 3);

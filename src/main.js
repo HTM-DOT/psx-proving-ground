@@ -9,6 +9,8 @@ import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
 import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
+import { createOnFoot } from './game/on_foot.js';
+import { createCharacterMesh, lookFor } from './game/character.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1162,6 +1164,21 @@ import './game/survival_and_photomode.js';
     let lastCamInputSec = -10.0;
     let camShake = 0;
 
+    // on foot: F gets out of a stopped car and back in beside it
+    const onFoot = createOnFoot();
+    let walkerBody = null;
+    let footCamYaw = 0, footCamPitch = 0.2;
+    const footCamDist = 3.6;
+    function walkerMakeMat(opts) {
+      const P = root.PSXPipeline;
+      return P && typeof P.makePSXMaterial === 'function' ? P.makePSXMaterial(opts) : new THREE.MeshLambertMaterial(opts);
+    }
+    function showWalker(on) {
+      if (on && !walkerBody) { walkerBody = createCharacterMesh(walkerMakeMat, lookFor(7)); pipe.scene.add(walkerBody.root); }
+      if (walkerBody) walkerBody.root.visible = !!on;
+    }
+    function leaveOnFoot() { onFoot.leave(); showWalker(false); }
+
     const tuning = {
       gravityScale: 1.0,
       powerScale: 1.0,
@@ -1413,6 +1430,7 @@ import './game/survival_and_photomode.js';
     }
 
     function switchMap(newMapId) {
+      leaveOnFoot();
       pendingMapId = newMapId;
       if (newMapId === currentMapId && track && !forceMapRebuild) { showLoading(false); return; }
       if (newMapId === 'cityCross' && !(worldRegion && worldRegion.seed === worldSeed)) {
@@ -1552,6 +1570,7 @@ import './game/survival_and_photomode.js';
       },
       resetAll: function () {
         unlockAudio();
+        leaveOnFoot();
         if (winchMgr) winchMgr.reset();
         if (worldExtrasMgr) worldExtrasMgr.reset();
         if (atmosphereMgr) atmosphereMgr.clearDecals();
@@ -1614,6 +1633,22 @@ import './game/survival_and_photomode.js';
           crashCamThermal.setThermalVision(thermalVisionEnabled, allS);
         }
         syncDrawer();
+      },
+      toggleOnFoot: function () {
+        unlockAudio();
+        if (!playerSim || !track) return;
+        if (onFoot.state.active) {
+          if (onFoot.canEnter(playerSim)) { leaveOnFoot(); flashFade(); }
+          return;
+        }
+        const upright = Math.abs(playerSim.roll || 0) < 0.9 && Math.abs(playerSim.pitch || 0) < 0.9;
+        if (!upright) { actions.flipUpright(); return; }
+        if (Math.hypot(playerSim.vel.x, playerSim.vel.z) > 3) return;
+        if (onFoot.exitCar(playerSim, track)) {
+          showWalker(true);
+          footCamYaw = onFoot.state.yaw;
+          footCamPitch = 0.2;
+        }
       },
       flipUpright: function () {
         unlockAudio();
@@ -1829,7 +1864,7 @@ import './game/survival_and_photomode.js';
       else if (code === 'KeyV') actions.recenterCamera();
       else if (code === 'KeyF') {
         if (survivalPhotoMgr && survivalPhotoMgr.photo.active) survivalPhotoMgr.cyclePhotoFilter(canvas);
-        else actions.flipUpright();
+        else actions.toggleOnFoot();
       }
       else if (code === 'KeyG') actions.toggleTransmission();
       else if (code === 'KeyP') actions.toggleReplay();
@@ -1883,6 +1918,12 @@ import './game/survival_and_photomode.js';
       }
       if (replaySys && replaySys.isActive()) {
         replaySys.rotateFreeCam(dx, dy);
+        return;
+      }
+      if (onFoot.state.active) {
+        footCamYaw = wrapAngle(footCamYaw - dx * 0.008);
+        footCamPitch = clamp(footCamPitch + dy * 0.006, -0.25, 1.1);
+        lastCamInputSec = simClockSec;
         return;
       }
       if (camIndex === 0) {
@@ -2044,7 +2085,7 @@ import './game/survival_and_photomode.js';
       if (bBack && !gpPrevButtons[8]) actions.toggleSlowMo();
       if (bStart && !gpPrevButtons[9]) actions.resetAll();
       const bL3 = (btns[10] && btns[10].pressed) ? 1 : 0;
-      if (bL3 && !gpPrevButtons[10]) actions.flipUpright();
+      if (bL3 && !gpPrevButtons[10]) actions.toggleOnFoot();
       if (bR3 && !gpPrevButtons[11]) actions.recenterCamera();
       if (bDUp && !gpPrevButtons[12]) actions.toggleCar();
       if (bDDown && !gpPrevButtons[13]) actions.cycleTargetMode();
@@ -2389,6 +2430,45 @@ import './game/survival_and_photomode.js';
       return clipped;
     }
 
+    function updateFootCamera(dt) {
+      const w = onFoot.state;
+      const yawRate = ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 1.9 - gpInput.camX * 2.4;
+      const pitchRate = gpInput.camY * 1.5;
+      if (Math.abs(yawRate) > 0.001 || Math.abs(pitchRate) > 0.001) {
+        lastCamInputSec = simClockSec;
+        footCamYaw = wrapAngle(footCamYaw + yawRate * dt);
+        footCamPitch = clamp(footCamPitch + pitchRate * dt, -0.25, 1.1);
+      } else if (w.speed > 0.8 && simClockSec - lastCamInputSec > 1.5 && Math.cos(wrapAngle(w.yaw - footCamYaw)) > 0.6) {
+        // drift back behind the walker while they move
+        footCamYaw = wrapAngle(footCamYaw + wrapAngle(w.yaw - footCamYaw) * Math.min(1, dt * 1.4));
+      }
+      const down = w.down > 0 ? 1 : 0;
+      const pivotY = w.pos.y + (down ? 0.5 : 1.55);
+      const cp = Math.cos(footCamPitch);
+      _camCurrent.set(
+        w.pos.x + Math.sin(footCamYaw) * cp * footCamDist,
+        pivotY + Math.sin(footCamPitch) * footCamDist,
+        w.pos.z + Math.cos(footCamYaw) * cp * footCamDist
+      );
+      clipCameraToWorld(w.pos.x, pivotY, w.pos.z, _camCurrent);
+      if (track && track.getGroundInfo) {
+        const gy = track.getGroundInfo(_camCurrent.x, _camCurrent.z).height + 0.35;
+        if (_camCurrent.y < gy) _camCurrent.y = gy;
+      }
+      if (camShake > 0.002) {
+        _camCurrent.x += (Math.random() - 0.5) * camShake; _camCurrent.y += (Math.random() - 0.5) * camShake;
+        camShake = Math.max(0, camShake - dt * 1.6);
+      }
+      pipe.camera.position.copy(_camCurrent);
+      if (pipe.camera.up && pipe.camera.up.set) pipe.camera.up.set(0, 1, 0);
+      if (pipe.camera.fov !== undefined && Math.abs(pipe.camera.fov - 60) > 0.05) {
+        pipe.camera.fov += (60 - pipe.camera.fov) * Math.min(1, dt * 6);
+        pipe.camera.updateProjectionMatrix();
+      }
+      _camLook.set(w.pos.x - Math.sin(footCamYaw) * 2.0, pivotY - 0.1, w.pos.z - Math.cos(footCamYaw) * 2.0);
+      pipe.camera.lookAt(_camLook);
+    }
+
     function updateCamera(dt) {
       const p = playerSim.pos;
       const yaw = playerSim.yaw;
@@ -2600,13 +2680,24 @@ import './game/survival_and_photomode.js';
         : (Math.abs(touchInput.steer) > 0.001 ? touchInput.steer : smoothKbSteer);
       controls.handbrake = Math.max(kbHandbrake, gpInput.handbrake, touchInput.handbrake);
       controls.nitro = (keys.ShiftLeft || keys.ShiftRight || keys.KeyN) ? 1 : 0;
+      let footMove = null;
+      if (onFoot.state.active) {
+        // the parked car holds on its handbrake; the sticks and keys walk
+        const mx = clamp(steerR - steerL + gpInput.steer + touchInput.steer, -1, 1);
+        const my = clamp(((keys.KeyW || keys.ArrowUp) ? 1 : 0) - kbBrake + gpInput.throttle - gpInput.brake + touchInput.throttle - touchInput.brake, -1, 1);
+        const fx = -Math.sin(footCamYaw), fz = -Math.cos(footCamYaw), rx = Math.cos(footCamYaw), rz = -Math.sin(footCamYaw);
+        footMove = { x: fx * my + rx * mx, z: fz * my + rz * mx, run: !!(keys.ShiftLeft || keys.ShiftRight || gpInput.handbrake > 0.5 || touchInput.handbrake > 0.5) };
+        controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = 1; controls.nitro = 0;
+      }
       if (titleScreen.open) {
         // gamepad A / right trigger starts from the title; nothing drives the car behind it
         if (gpInput.throttle > 0.5) titleScreen.close();
         controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = 0; controls.nitro = 0;
       }
 
-      if (track.update) track.update(playerSim.pos.x, playerSim.pos.z, playerSim.yaw, clampedDt);
+      const focus = onFoot.state.active ? onFoot.state.pos : playerSim.pos;
+      const focusYaw = onFoot.state.active ? onFoot.state.yaw : playerSim.yaw;
+      if (track.update) track.update(focus.x, focus.z, focusYaw, clampedDt);
       if (track.isOutOfBounds) {
         // in the sea or past the ridge for a second: back onto the nearest road
         outOfBoundsSec = track.isOutOfBounds(playerSim.pos.x, playerSim.pos.y, playerSim.pos.z) ? outOfBoundsSec + clampedDt : 0;
@@ -2635,8 +2726,45 @@ import './game/survival_and_photomode.js';
           if (far && Math.hypot(ps.vel.x, ps.vel.z) < 1) releasePromoted(promoted.splice(i, 1)[0]);
         }
       }
-      if (traffic) traffic.update(playerSim.pos.x, playerSim.pos.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }));
-      if (minimap) minimap.update(playerSim.pos.x, playerSim.pos.z, playerSim.yaw);
+      if (traffic) traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), onFoot.state.active ? [onFoot.state.pos] : null);
+      if (minimap) minimap.update(focus.x, focus.z, focusYaw);
+      if (onFoot.state.active && footMove) {
+        const bump = [];
+        const simsNear = [playerSim].concat(aiSims);
+        for (let i = 0; i < simsNear.length; i++) {
+          const sm = simsNear[i];
+          if (!sm || !sm.pos || Math.abs(sm.pos.x - focus.x) > 12 || Math.abs(sm.pos.z - focus.z) > 12) continue;
+          bump.push({ x: sm.pos.x, z: sm.pos.z, yaw: sm.yaw, hw: sm.spec.halfWidth, hl: sm.spec.halfLength, vx: sm.vel.x, vz: sm.vel.z });
+        }
+        if (traffic) {
+          const tc = traffic.cars();
+          for (let i = 0; i < tc.length; i++) {
+            const c = tc[i];
+            if (Math.abs(c.x - focus.x) > 12 || Math.abs(c.z - focus.z) > 12) continue;
+            bump.push({ x: c.x, z: c.z, yaw: c.yaw, hw: c.hx, hl: c.hz, vx: -Math.sin(c.yaw) * c.speed, vz: -Math.cos(c.yaw) * c.speed });
+          }
+        }
+        const fev = onFoot.step(simDt, footMove, track, bump);
+        if (fev && fev.type === 'hit') {
+          camShake = Math.max(camShake, 0.35);
+          if (audio && audio.playBrickSmash) audio.playBrickSmash(Math.min(1, fev.speed / 15));
+        }
+        if (walkerBody) {
+          const w = onFoot.state;
+          walkerBody.root.position.set(w.pos.x, w.pos.y, w.pos.z);
+          if (w.down > 0) {
+            walkerBody.root.rotation.set(0, 0, 0);
+            walkerBody.root.rotation.order = 'YXZ';
+            walkerBody.root.rotation.y = w.downYaw + Math.PI;
+            walkerBody.root.rotation.x = -Math.PI / 2 * Math.min(1, (2.2 - w.down) * 5);
+            walkerBody.root.position.y += 0.18;
+            walkerBody.pose(0, 0);
+          } else {
+            walkerBody.root.rotation.set(0, w.yaw, 0);
+            walkerBody.pose(w.phase, onFoot.gait());
+          }
+        }
+      }
       debrisManager.step(simDt, track);
 
       const allSims = aiFleet ? aiFleet.getAllSims(playerSim) : [playerSim];
@@ -2784,8 +2912,14 @@ import './game/survival_and_photomode.js';
         }
       }
       if (weather) weather.update(clampedDt, pTel.speedKmh);
-      if (!(crashCamThermal && crashCamThermal.isCrashActive())) {
+      if (onFoot.state.active) updateFootCamera(clampedDt);
+      else if (!(crashCamThermal && crashCamThermal.isCrashActive())) {
         updateCamera(clampedDt);
+      }
+      if (onFoot.state.active) {
+        statusBanner.style.display = 'block';
+        statusBanner.textContent = onFoot.state.down > 0 ? 'KNOCKED DOWN'
+          : (onFoot.canEnter(playerSim) ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK');
       }
 
       if (cockpit && camIndex === 2) {
@@ -2846,6 +2980,7 @@ import './game/survival_and_photomode.js';
       closeTitle: function () { titleScreen.close(); },
       getTrack: function () { return track; },
       getPlayer: function () { return playerSim; },
+      getOnFoot: function () { return onFoot; },
       getAIFleet: function () { return aiFleet; },
       getHazards: function () { return hazardsManager; },
       getCrashCamThermal: function () { return crashCamThermal; },
