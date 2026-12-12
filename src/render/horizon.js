@@ -1,0 +1,205 @@
+import * as THREE from 'three';
+
+// Distant scenery: a gradient sky dome plus a ring of silhouettes (hills, peaks, mesas, skyline)
+// that follows the camera. Colors are re-derived from scene.fog every frame, so time of day,
+// rain and thermal vision tint the horizon the same way they tint the world.
+
+const RING_RADIUS = 200;   // inside the camera far plane (240)
+const DOME_RADIUS = 228;
+const TEX_W = 512;
+const TEX_H = 64;
+
+// kind: 'hills' smooth, 'peaks' sharp ridges, 'mesa' flat tops, 'skyline' rectangles.
+// height: ring height in metres; shade: how dark the layer is before haze (0 = fog color).
+export const HORIZON_STYLES = {
+  proving:   { zenith: 0x6f93bd, layers: [{ kind: 'hills', seed: 11, height: 26, shade: 0.30 }, { kind: 'skyline', seed: 12, height: 14, shade: 0.50, density: 0.18 }] },
+  touge:     { zenith: 0x5a86bb, layers: [{ kind: 'peaks', seed: 21, height: 58, shade: 0.28 }, { kind: 'peaks', seed: 22, height: 34, shade: 0.55 }] },
+  derby:     { zenith: 0x7a95b5, layers: [{ kind: 'hills', seed: 31, height: 30, shade: 0.32 }, { kind: 'mesa', seed: 32, height: 18, shade: 0.55 }] },
+  megaRamp:  { zenith: 0x6a92c4, layers: [{ kind: 'mesa', seed: 41, height: 44, shade: 0.30 }, { kind: 'hills', seed: 42, height: 20, shade: 0.52 }] },
+  // open world: real terrain covers the near view; far ranges behind it
+  cityCross: { zenith: 0x6d8db4, layers: [{ kind: 'peaks', seed: 51, height: 70, shade: 0.24 }, { kind: 'hills', seed: 52, height: 30, shade: 0.42 }] },
+};
+
+function rand(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Silhouette heights (0..1) around the full circle; periodic so the ring has no seam. */
+export function ridgeProfile(layer, samples) {
+  const r = rand(layer.seed);
+  const out = new Float32Array(samples);
+  if (layer.kind === 'skyline') {
+    // blocks of random width; heights are steps, so the seam is just another block edge
+    let i = 0;
+    while (i < samples) {
+      const w = 4 + Math.floor(r() * 14);
+      const h = r() < (layer.density || 0.5) ? 0.25 + r() * 0.75 : 0.05 + r() * 0.12;
+      for (let k = 0; k < w && i < samples; k++, i++) out[i] = h;
+    }
+    out[samples - 1] = out[0]; // close the ring on the first block's height
+    return out;
+  }
+  // integer frequencies keep the sum periodic over the circle
+  const waves = [];
+  for (let k = 0; k < 6; k++) {
+    waves.push({ f: (k + 1) * 2 + Math.floor(r() * 3), a: 1 / (k + 1.3), p: r() * Math.PI * 2 });
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < samples; i++) {
+    const t = (i / samples) * Math.PI * 2;
+    let v = 0;
+    for (const w of waves) {
+      const s = Math.sin(t * w.f + w.p);
+      v += w.a * (layer.kind === 'peaks' ? 1 - Math.abs(s) : s);
+    }
+    out[i] = v;
+    lo = Math.min(lo, v); hi = Math.max(hi, v);
+  }
+  for (let i = 0; i < samples; i++) {
+    let h = (out[i] - lo) / (hi - lo || 1);
+    if (layer.kind === 'mesa') h = h * 0.35 + 0.6 * Math.min(1, Math.max(0, (h - 0.5) / 0.1)); // flat tops, steep cliffs
+    out[i] = Math.min(1, Math.max(0, 0.08 + h * 0.92));
+  }
+  return out;
+}
+
+function silhouetteTexture(layer) {
+  const c = document.createElement('canvas');
+  c.width = TEX_W; c.height = TEX_H;
+  const ctx = c.getContext('2d');
+  const prof = ridgeProfile(layer, TEX_W);
+  const r = rand(layer.seed * 7 + 3);
+  for (let x = 0; x < TEX_W; x++) {
+    const top = Math.round(TEX_H - prof[x] * TEX_H);
+    for (let y = top; y < TEX_H; y++) {
+      // white base (tinted by material color); a little vertical shading and grain
+      const depth = (y - top) / TEX_H;
+      const v = 200 + depth * 55 + (r() - 0.5) * 18;
+      ctx.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+    if (layer.kind === 'skyline' && prof[x] > 0.2 && (x % 3 === 1)) {
+      // lit windows: sparse warm pixels
+      for (let y = top + 2; y < TEX_H - 2; y += 3) {
+        if (r() < 0.22) { ctx.fillStyle = 'rgb(255,236,170)'; ctx.fillRect(x, y, 1, 1); }
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+function followCamera(mesh, yOffset) {
+  mesh.onBeforeRender = function (renderer, scene, camera) {
+    mesh.position.set(camera.position.x, camera.position.y + yOffset, camera.position.z);
+    mesh.updateMatrixWorld();
+  };
+}
+
+export function createHorizon(scene) {
+  const root = new THREE.Group();
+  root.name = 'horizon';
+  scene.add(root);
+
+  // Sky dome with per-vertex gradient: fog color at the horizon, map zenith overhead
+  const domeGeo = new THREE.SphereGeometry(DOME_RADIUS, 24, 12);
+  const domeColors = new Float32Array(domeGeo.attributes.position.count * 3);
+  domeGeo.setAttribute('color', new THREE.BufferAttribute(domeColors, 3));
+  const dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false,
+  }));
+  dome.renderOrder = -20;
+  dome.frustumCulled = false;
+  followCamera(dome, 0);
+  root.add(dome);
+
+  let rings = [];
+  let style = HORIZON_STYLES.proving;
+  const zenith = new THREE.Color();
+  const tmp = new THREE.Color();
+  const hsl = { h: 0, s: 0, l: 0 };
+  let lastKey = '';
+  const clearFar = scene.fog ? scene.fog.far : 195;
+
+  function haze() {
+    // 0 on a clear day, towards 1 when weather pulls the fog in to ~60% of its clear distance
+    const clear = clearFar * (scene.userData.fogScale || 1);
+    const far = scene.fog ? scene.fog.far : clear;
+    return Math.min(1, Math.max(0, (clear - far) / (clear * 0.4)));
+  }
+
+  function recolor() {
+    const fog = scene.fog ? scene.fog.color : tmp.setHex(0x9fb3c4);
+    const h = haze();
+    const key = fog.getHexString() + h.toFixed(2) + style.zenith;
+    if (key === lastKey) return;
+    lastKey = key;
+    const fogL = fog.getHSL(hsl).l;
+    zenith.setHex(style.zenith).lerp(fog, 0.25 + h * 0.75);
+    // night and thermal skies stay dark: the zenith never ends up much brighter than the fog
+    if (zenith.getHSL(hsl).l > fogL + 0.15) zenith.copy(fog).multiplyScalar(0.8);
+    const pos = domeGeo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const t = Math.pow(Math.max(0, pos.getY(i) / DOME_RADIUS), 0.55);
+      tmp.copy(fog).lerp(zenith, t);
+      domeColors[i * 3] = tmp.r; domeColors[i * 3 + 1] = tmp.g; domeColors[i * 3 + 2] = tmp.b;
+    }
+    domeGeo.attributes.color.needsUpdate = true;
+    for (const ring of rings) {
+      // dark silhouette washed toward the fog color: nearer layers are darker
+      ring.material.color.copy(fog).multiplyScalar(1 - ring.userData.shade * (1 - h * 0.8));
+    }
+  }
+
+  function clearRings() {
+    for (const ring of rings) {
+      root.remove(ring);
+      ring.geometry.dispose();
+      ring.material.map.dispose();
+      ring.material.dispose();
+    }
+    rings = [];
+  }
+
+  function setMap(mapId) {
+    style = HORIZON_STYLES[mapId] || HORIZON_STYLES.proving;
+    clearRings();
+    style.layers.forEach((layer, i) => {
+      const radius = RING_RADIUS - i * 14; // second layer sits in front of the first
+      const geo = new THREE.CylinderGeometry(radius, radius, layer.height, 96, 1, true);
+      const mat = new THREE.MeshBasicMaterial({
+        map: silhouetteTexture(layer), side: THREE.BackSide, fog: false,
+        alphaTest: 0.5, depthWrite: false,
+      });
+      const ring = new THREE.Mesh(geo, mat);
+      ring.renderOrder = -10 + i;
+      ring.frustumCulled = false;
+      ring.userData.shade = layer.shade;
+      // base sits a little below the eye so the silhouette rises out of the ground haze
+      followCamera(ring, layer.height / 2 - 9);
+      root.add(ring);
+      rings.push(ring);
+    });
+    lastKey = '';
+  }
+
+  // recolor once per frame, piggybacking on the dome's render callback
+  const follow = dome.onBeforeRender;
+  dome.onBeforeRender = function (renderer, s, camera, geometry, material, group) {
+    recolor();
+    follow.call(this, renderer, s, camera, geometry, material, group);
+  };
+
+  setMap('proving');
+  return { setMap, root };
+}
