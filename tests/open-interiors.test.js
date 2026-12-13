@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { generateRegion } from '../src/world/open/region.js';
 import { createOpenMaterials } from '../src/world/open/materials.js';
 import { streetscape } from '../src/world/open/streetscape.js';
-import { buildInterior, doorNear, POCKET_DEPTH } from '../src/world/open/interiors.js';
+import { buildInterior, doorNear, seatOccupants, POCKET_DEPTH } from '../src/world/open/interiors.js';
 import { createOnFoot } from '../src/game/on_foot.js';
 
 const region = generateRegion(1234, 'low');
@@ -89,6 +89,37 @@ describe('house interiors', () => {
         expect([d.id, ri, I.roomAt(F.state.pos.x, F.state.pos.z)]).toEqual([d.id, ri, ri]);
       }
       I.dispose();
+    }
+  });
+});
+
+describe('people at home', () => {
+  const fam = (n, why = 'home') => Array.from({ length: n }, (_, k) => ({ res: { id: 100 + k }, why, look: k }));
+  const house = (storeys) => buildInterior(doors.find((d) => kindOf(d) === 'home' && d.building.storeys === storeys), mats, 0);
+  it('has the family in the kitchen at breakfast, on the sofa in the evening and in bed at night', () => {
+    const I = house(1);
+    expect(seatOccupants(I, fam(2), 7 * 60).map((o) => o.spot.kind)).toEqual(['kitchen', 'kitchen']);
+    expect(seatOccupants(I, fam(2), 19 * 60).every((o) => ['sofa', 'seat', 'kitchen'].includes(o.spot.kind))).toBe(true);
+    const night = seatOccupants(I, fam(3), 2 * 60);
+    expect(night.map((o) => o.spot.kind)).toEqual(['bed', 'bed', 'sofa']);
+    expect(night.every((o) => o.asleep)).toBe(true);
+    // a two-storey family sleeps upstairs, out of sight; a visitor sits down
+    expect(seatOccupants(house(2), fam(2), 2 * 60)).toEqual([]);
+    expect(seatOccupants(I, fam(1, 'friend'), 15 * 60)[0].spot.kind).toBe('sofa');
+  });
+  it('seats diners at the tables and spreads shoppers among the shelves', () => {
+    const diner = buildInterior(doors.find((d) => kindOf(d) === 'diner'), mats, 0);
+    expect(seatOccupants(diner, fam(3, 'eat'), 12.5 * 60).every((o) => o.spot.kind === 'seat' && o.spot.sit)).toBe(true);
+    const shop = buildInterior(doors.find((d) => kindOf(d) === 'grocery'), mats, 0);
+    const placed = seatOccupants(shop, fam(4, 'errand'), 11 * 60);
+    expect(placed.length).toBe(4);
+    expect(new Set(placed.map((o) => o.spot)).size).toBe(4);
+    for (const o of placed) for (const c of shop.colliders) {
+      if (c.yaw === shop.yaw) {
+        const lx = Math.abs((o.spot.x - c.cx) * Math.cos(c.yaw) - (o.spot.z - c.cz) * Math.sin(c.yaw));
+        const lz = Math.abs((o.spot.x - c.cx) * Math.sin(c.yaw) + (o.spot.z - c.cz) * Math.cos(c.yaw));
+        expect(lx < c.hx + 0.3 && lz < c.hz + 0.3).toBe(false); // not standing inside a shelf
+      }
     }
   });
 });

@@ -50,9 +50,10 @@ export function buildInterior(door, mats, groundY) {
   const toWorld = (x, z) => ({ x: ox + x * cs + z * sn, z: oz - x * sn + z * cs });
 
   const floor = new Bucket(), tiles = new Bucket(), ceil = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), dr = new Bucket();
-  const colliders = [], rooms = [];
+  const colliders = [], rooms = [], spots = [], local = [];
   const solid = (x, z, hx, hz, h) => {
     const p = toWorld(x, z);
+    local.push({ x, z, hx, hz });
     colliders.push({ cx: p.x, cz: p.z, cy: floorY + h / 2, hy: h / 2, hx, hz, yaw, solid: true, label: 'furniture' }); // the group's turn: local x lies along (cos yaw, -sin yaw)
   };
   const box = (x, z, y0, y1, hx, hz, col, block = true) => { stuff.box(x, z, y0, y1, hx, hz, 0, col); if (block) solid(x, z, hx, hz, y1); };
@@ -108,6 +109,7 @@ export function buildInterior(door, mats, groundY) {
     stuff.box(x, z, 0, 0.45, 0.2, 0.2, 0, C.darkWood); stuff.box(x, z, 0.42, 0.48, 0.22, 0.22, 0, col);
     stuff.box(x + Math.sin(face) * 0.2, z + Math.cos(face) * 0.2, 0.48, 0.95, Math.abs(Math.cos(face)) * 0.22 + 0.03, Math.abs(Math.sin(face)) * 0.22 + 0.03, 0, col);
     solid(x, z, 0.22, 0.22, 0.9);
+    spots.push({ kind: 'seat', x, z, yaw: face, sit: 1 }); // facing away from the back
   };
   const table = (x, z, r, top) => { stuff.prism(x, z, 0, 0.72, 0.06, 6, C.darkMetal); stuff.prism(x, z, 0.72, 0.76, r, 8, top || C.white); solid(x, z, r * 0.8, r * 0.8, 0.76); };
 
@@ -206,7 +208,10 @@ export function buildInterior(door, mats, groundY) {
     stuff.box(W * 0.45, zc, 0.02, 0.03, Math.min(1.5, W * 0.4), 1.3, 0, rugCol);
     box(sx, zc, 0, 0.45, 0.45, 1.1, sofaCol); box(W - 0.15, zc, 0.45, 0.95, 0.12, 1.1, sofaCol);
     for (const sg of [-1, 1]) box(sx, zc + sg * 1.25, 0, 0.65, 0.5, 0.18, sofaCol);
-    for (const sg of [-1, 1]) stuff.box(sx + 0.05, zc + sg * 0.5, 0.45, 0.6, 0.3, 0.45, 0, sofaCol.map((c) => c * 1.12)); // cushions
+    for (const sg of [-1, 1]) {
+      stuff.box(sx + 0.05, zc + sg * 0.5, 0.45, 0.6, 0.3, 0.45, 0, sofaCol.map((c) => c * 1.12)); // cushions
+      spots.push({ kind: 'sofa', x: sx - 0.05, z: zc + sg * 0.5, yaw: Math.PI / 2, sit: 1 });
+    }
     box(W - 1.75, zc, 0, 0.42, 0.35, 0.6, C.darkWood); // coffee table
     stuff.box(W - 1.75, zc + 0.2, 0.42, 0.47, 0.12, 0.09, 0, C.red); // a mug and a magazine
     const tx = Math.max(0.85, W - 3.4);
@@ -249,6 +254,7 @@ export function buildInterior(door, mats, groundY) {
       stuff.box(sk, -D + 0.33, 0.93, 0.945, 0.28, 0.2, 0, C.metal);
       stuff.prism(sk, -D + 0.12, 0.93, 1.2, 0.025, 4, C.metal);
       stuff.box(kc, -D + 0.18, 1.5, 2.2, kh, 0.18, 0, C.cream); // wall cupboards
+      for (const x of [hx, sk]) spots.push({ kind: 'kitchen', x, z: -D + 0.95, yaw: 0, sit: 0 });
     }
     const kwz = (-D + 1.0 + zp - 0.3) / 2;
     if (zp - 0.3 - (-D + 1.0) > 0.9) glow.face([-W + 0.02, 1.0, kwz - 0.45], [-W + 0.02, 1.0, kwz + 0.45], [-W + 0.02, 2.0, kwz + 0.45], [-W + 0.02, 2.0, kwz - 0.45], [1, 0, 0], [0.5, 0.58, 0.66]);
@@ -268,8 +274,11 @@ export function buildInterior(door, mats, groundY) {
       const bx = xs + 1.4, blanket = [[0.4, 0.5, 0.7], [0.7, 0.35, 0.3], [0.85, 0.8, 0.6], [0.4, 0.55, 0.4]][Math.floor(rng() * 4)];
       box(bx, -D + 1.05, 0, 0.35, 0.75, 1.0, C.darkWood);
       stuff.box(bx, -D + 1.05, 0.35, 0.5, 0.72, 0.97, 0, C.white);
-      stuff.box(bx, -D + 1.35, 0.5, 0.56, 0.74, 0.7, 0, blanket);
-      for (const sg of [-1, 1]) stuff.box(bx + sg * 0.36, -D + 0.3, 0.5, 0.62, 0.3, 0.16, 0, C.cream);
+      stuff.box(bx, -D + 1.45, 0.5, 0.84, 0.76, 0.6, 0, blanket); // a deep duvet: sleepers lie under it
+      for (const sg of [-1, 1]) {
+        stuff.box(bx + sg * 0.36, -D + 0.3, 0.5, 0.62, 0.3, 0.16, 0, C.cream);
+        spots.push({ kind: 'bed', x: bx + sg * 0.34, z: -D + 2.0, y: 0.66, yaw: 0, sit: 0, lie: 1 });
+      }
       stuff.box(bx, -D + 0.06, 0, 1.05, 0.78, 0.05, 0, C.darkWood); // headboard
       box(xs + 0.35, -D + 0.3, 0, 0.5, 0.24, 0.24, C.darkWood); lamp(xs + 0.35, -D + 0.3, 0.5);
       box(W - 0.32, zp - 0.7, 0, 2.0, 0.3, 0.6, C.darkWood); // wardrobe
@@ -327,8 +336,26 @@ export function buildInterior(door, mats, groundY) {
       .map(([x, z]) => world(x, z));
     return { x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, cams };
   });
+  // somewhere to stand in a single-room shop or lobby: open floor, off the way to the door
+  if (kind !== 'home') {
+    for (let x = -W + 0.8; x <= W - 0.8; x += 1.1) for (let z = -D + 0.8; z <= D - 2.2; z += 1.1) {
+      let best = null, bd = 1.6;
+      let clear = true;
+      for (const b2 of local) {
+        const ex = Math.max(0, Math.abs(x - b2.x) - b2.hx), ez = Math.max(0, Math.abs(z - b2.z) - b2.hz), d = Math.hypot(ex, ez);
+        if (d < 0.45) { clear = false; break; }
+        if (d < bd && Math.abs(b2.x) < W && Math.abs(b2.z) < D) { bd = d; best = b2; }
+      }
+      if (!clear || (keeper && Math.hypot(x - keeper.x, z - keeper.z) < 1.2)) continue;
+      // face the nearest shelf or counter, else across the room
+      const fx = best ? best.x - x : -x, fz = best ? best.z - z : -z;
+      spots.push({ kind: 'stand', x, z, yaw: Math.atan2(-fx, -fz), sit: 0, by: !!best });
+    }
+  }
+  const worldSpots = spots.map((p) => ({ ...p, ...toWorld(p.x, p.z), y: floorY + (p.y || 0), yaw: p.yaw + yaw }));
   return {
     kind, group, colliders, floorY, spawn, exit, keeper: kw, label: door.label || '',
+    spots: worldSpots, storeys: b.storeys || 1,
     cameras: roomList.flatMap((r) => r.cams),
     rooms: roomList,
     /** Index of the room holding a world point, or -1 inside a partition or doorway. */
@@ -355,4 +382,36 @@ export function doorNear(doors, x, z, yaw, reach = 1.6) {
     best = d; bd = dist;
   }
   return best;
+}
+
+/**
+ * Put the people who are behind a door (pedestrians.insideAt) on the room's spots for the time of
+ * day: a family in the kitchen at breakfast, on the sofa and at the table later, in bed at night
+ * (upstairs, out of sight, in a two-storey); diners at the tables, shoppers among the shelves.
+ * @returns {{who: any, spot: any, asleep: boolean}[]}
+ */
+export function seatOccupants(I, occupants, minuteOfDay) {
+  const m = ((minuteOfDay % 1440) + 1440) % 1440, out = [], taken = new Set();
+  const take = (kinds, who, asleep = false) => {
+    for (const kind of kinds) {
+      const free = I.spots.filter((p) => p.kind === kind && !taken.has(p) && (kind !== 'stand' || p.by));
+      const s = free.length ? free[(Math.imul(who.res.id + 1, 2654435761) >>> 0) % free.length] : null;
+      if (s) { taken.add(s); out.push({ who, spot: s, asleep }); return true; }
+    }
+    return false;
+  };
+  const night = m < 6 * 60 || m >= 22.5 * 60, breakfast = m >= 6 * 60 && m < 9 * 60;
+  const order = [...occupants].sort((a, b) => a.res.id - b.res.id);
+  for (const o of order) {
+    if (I.kind === 'home') {
+      if (o.why === 'home' && night) { if (I.storeys < 2) take(['bed', 'sofa'], o, true); continue; }
+      if (o.why === 'home' && breakfast) take(['kitchen', 'seat', 'sofa'], o);
+      else if (o.why === 'home') take((o.res.id % 3 === 2 ? ['kitchen', 'seat', 'sofa'] : ['sofa', 'seat', 'kitchen']), o);
+      else take(['sofa', 'seat'], o); // a friend visiting
+    } else if (I.kind === 'lobby') {
+      if (o.why !== 'home') take(['stand'], o);
+    } else if (o.why === 'eat' || o.why === 'night') take(['seat', 'stand'], o);
+    else take(['stand'], o);
+  }
+  return out;
 }

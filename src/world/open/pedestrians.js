@@ -434,7 +434,28 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   let frame = 0;
+  /**
+   * Who is behind a door at this minute: residents whose day has them arrived there (at home, at
+   * work, eating, visiting a friend), each with why they are there. Nobody still on their way in.
+   */
+  function insideAt(door, minute) {
+    const day = Math.floor(minute / DAY), m = minute - day * DAY, out = [];
+    const isHere = (p) => p.door ? p.door.id === door.id : Math.hypot(p.x - door.x, p.z - door.z) < 0.5;
+    for (const res of residentsNear(region, door.x, door.z, HOME_RADIUS, homes)) {
+      if (live.has(res.id)) continue; // out on the street right now
+      const s = schedule(res, day), st = stateAt(s.acts, m), act = s.acts[st.k];
+      if (act.stay !== 'inside' || !isHere(act.place)) continue;
+      if (st.k > 0 && st.walked !== Infinity) {
+        const r = route(res, s, st.k);
+        if (r && st.walked * res.speed < r.len) continue;
+      }
+      out.push({ res, why: act.why || 'home', look: res.look });
+    }
+    return out;
+  }
+
   return {
+    insideAt,
     /**
      * @param {number} px @param {number} pz where the player is
      * @param {number} dt real seconds @param {number} minute the game clock

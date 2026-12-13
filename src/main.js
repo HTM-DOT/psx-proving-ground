@@ -12,7 +12,7 @@ import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
-import { buildInterior, doorNear } from './world/open/interiors.js';
+import { buildInterior, doorNear, seatOccupants } from './world/open/interiors.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1184,11 +1184,14 @@ import './game/survival_and_photomode.js';
     }
     // inside a shop, home or lobby: a room in a pocket under the map, with its own colliders
     let interior = null, keeperBody = null, nearDoor = null, interiorCam = null, interiorRoom = -1;
+    let interiorPeople = [], interiorSay = null; // whoever is in when the player walks in, and what they say
     function closeInterior() {
       if (!interior) return;
       pipe.scene.remove(interior.group);
       interior.dispose();
       if (keeperBody) { pipe.scene.remove(keeperBody.root); keeperBody.dispose(); keeperBody = null; }
+      for (const o of interiorPeople) { pipe.scene.remove(o.body.root); o.body.dispose(); }
+      interiorPeople = []; interiorSay = null;
       interior = null; interiorCam = null; interiorRoom = -1;
     }
     function enterDoor(d) {
@@ -1207,7 +1210,51 @@ import './game/survival_and_photomode.js';
         keeperBody.pose(0, 0);
         pipe.scene.add(keeperBody.root);
       }
+      fillInterior(d);
       flashFade();
+    }
+    const HOME_LINES = ['HEY! WHAT ARE YOU DOING IN MY HOUSE?', 'WHO LET YOU IN?', 'UH... CAN I HELP YOU?', 'THIS IS A PRIVATE HOME, BUDDY.', 'GET OUT BEFORE I CALL THE COPS!'];
+    const SHOP_LINES = ['HI THERE, LOOKING FOR ANYTHING?', 'BE WITH YOU IN A MINUTE.', 'WELCOME IN!'];
+    /** Whoever's day has them behind this door now: the family at home, diners, shoppers. */
+    function fillInterior(d) {
+      if (!people || !people.insideAt) return;
+      const placed = seatOccupants(interior, people.insideAt(d, gameMinute), gameMinute % (24 * 60));
+      for (const o of placed) {
+        const s = o.spot, body = createCharacterMesh(walkerMakeMat, lookFor(o.who.look));
+        body.root.position.set(s.x, s.y, s.z);
+        if (s.lie) { body.root.rotation.order = 'YXZ'; body.root.rotation.set(Math.PI / 2, s.yaw + Math.PI, 0); } // on their back, head on the pillow
+        else body.root.rotation.y = s.yaw;
+        pipe.scene.add(body.root);
+        interiorPeople.push({ body, spot: s, asleep: o.asleep, why: o.who.why, phase: (o.who.res.id * 1.3) % 6.28, head: 0 });
+        if (!s.lie && !s.sit) interior.colliders.push({ cx: s.x, cz: s.z, cy: s.y + 0.9, hy: 0.9, hx: 0.25, hz: 0.25, yaw: 0, solid: true, label: 'person' });
+      }
+      const awake = interiorPeople.filter((o) => !o.asleep);
+      const k = (d.id + Math.floor(gameMinute / 30)) >>> 0;
+      if (interior.kind === 'home') {
+        if (awake.length) interiorSay = { text: HOME_LINES[k % HOME_LINES.length], t: 0, k };
+        else if (interiorPeople.length) interiorSay = { text: '(EVERYONE IS ASLEEP)', t: 0, k };
+      } else if (interior.keeper) interiorSay = { text: SHOP_LINES[k % SHOP_LINES.length], t: 0, k };
+    }
+    /** Seated, standing and sleeping people in the room breathe, and the awake ones watch the player. */
+    function poseInteriorPeople(dt) {
+      const w = onFoot.state;
+      for (const o of interiorPeople) {
+        const s = o.spot;
+        let want = 0;
+        if (!o.asleep && !s.lie) {
+          const dx = w.pos.x - s.x, dz = w.pos.z - s.z;
+          if (dx * dx + dz * dz < 64) want = clamp(wrapAngle(Math.atan2(-dx, -dz) - s.yaw), -1.1, 1.1);
+        }
+        o.head += (want - o.head) * Math.min(1, dt * 4);
+        o.body.pose(s.lie ? 0 : o.phase + simClockSec * 0.8, s.lie ? 0 : 0.04, { sit: s.sit || 0, headYaw: o.head });
+      }
+      if (interiorSay) {
+        interiorSay.t += dt;
+        // a resident who keeps seeing you in their house gets firmer about it
+        if (interior.kind === 'home' && interiorSay.t > 9 && !interiorSay.again && interiorPeople.some((o) => !o.asleep)) {
+          interiorSay = { text: interiorSay.k % 2 ? "I'M SERIOUS. OUT. NOW." : 'OKAY, THAT IS IT. I AM CALLING THE POLICE!', t: 0, k: interiorSay.k, again: true };
+        }
+      }
     }
     function leaveDoor() {
       const d = interior.door, w = onFoot.state;
@@ -2860,6 +2907,7 @@ import './game/survival_and_photomode.js';
         const fev = onFoot.step(simDt, footMove, interior || track, interior ? [] : bump);
         nearDoor = !interior && track.doorsNear ? doorNear(track.doorsNear(focus.x, focus.z), focus.x, focus.z, onFoot.state.yaw) : null;
         if (keeperBody) keeperBody.pose(simClockSec * 0.8, 0.04);
+        if (interior) poseInteriorPeople(simDt);
         if (fev && fev.type === 'hit') {
           camShake = Math.max(camShake, 0.35);
           if (audio && audio.playBrickSmash) audio.playBrickSmash(Math.min(1, fev.speed / 15));
@@ -3035,7 +3083,7 @@ import './game/survival_and_photomode.js';
         statusBanner.style.display = 'block';
         const w = onFoot.state;
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
-          : interior ? ((interior.label || 'INSIDE') + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
+          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
             : nearDoor ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
               : (onFoot.canEnter(playerSim) ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK');
       }
@@ -3170,6 +3218,7 @@ import './game/survival_and_photomode.js';
       getPlayer: function () { return playerSim; },
       getOnFoot: function () { return onFoot; },
       getInterior: function () { return interior; },
+      getInteriorPeople: function () { return interiorPeople.map((o) => o.spot.kind + (o.asleep ? ':asleep' : '') + ':' + o.why).join(',') + (interiorSay ? ' say ' + interiorSay.text : ''); },
       getNearDoor: function () { return nearDoor; },
       getPeople: function () { return people; },
       getClock: function () { return gameMinute; },
