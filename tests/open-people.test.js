@@ -119,4 +119,24 @@ describe('people behind doors', () => {
     for (const r of residents.slice(0, 60)) for (const a of daySchedule(region, r, 0)) whys.add(a.why);
     for (const w of ['home', 'work', 'eat']) expect(whys.has(w)).toBe(true);
   });
+
+  it('people go in and out through their front doors, and the door stands open while they do', () => {
+    const P = createPedestrians(region, null);
+    let out = 0, inn = 0, opened = 0;
+    const entering = new Set();
+    for (let f = 0; f < 1800; f++) {
+      const minute = 7 * 60 + f / 30;
+      P.update(0, 30, 1 / 30, minute, [], null);
+      if (P.openDoors().length) opened++;
+      for (const a of P.people()) {
+        if (a.mode !== 'door') continue;
+        if (a.doorOut) out++;
+        else entering.add(a);
+      }
+    }
+    for (const a of entering) if (!P.people().includes(a)) inn++;
+    expect(opened).toBeGreaterThan(0);
+    expect(out).toBeGreaterThan(0);
+    expect(inn).toBeGreaterThan(0);
+  });
 });
