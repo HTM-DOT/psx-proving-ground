@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { generateRegion } from '../src/world/open/region.js';
 import { makeCurbQuery } from '../src/world/open/streetscape.js';
 import { walkRoute, residentsNear, daySchedule, stateAt, DAY } from '../src/world/open/people.js';
-import { createPedestrians } from '../src/world/open/pedestrians.js';
+import { createPedestrians, hasUmbrella } from '../src/world/open/pedestrians.js';
 
 const region = generateRegion(1234, 'low');
 const residents = residentsNear(region, 0, 30, 300, new Map());
@@ -152,6 +152,22 @@ describe('people talking on the street', () => {
     const right = { x: a.x - Math.sin(a.yaw) * 2.2 + Math.cos(a.yaw) * 1.8, z: a.z - Math.cos(a.yaw) * 2.2 - Math.sin(a.yaw) * 1.8 }; // ahead, off to their right
     for (let f = 0; f < 8; f++) P.update(0, 30, 1 / 30, 9 * 60, [], right);
     expect(Math.abs(a.headYaw)).toBeGreaterThan(0.4);
+  });
+});
+
+describe('people in the rain', () => {
+  it('most put up an umbrella and walk on, the rest hurry; the umbrellas come down when it stops', () => {
+    const P = createPedestrians(region, null);
+    for (let f = 0; f < 60; f++) P.update(0, 30, 1 / 30, 9 * 60, [], null, undefined, { rain: true });
+    const walking = P.people().filter((p) => p.mode === 'walk' && p.panic <= 0 && p.down <= 0 && !p.onRoad && p.chat <= 0 && p.wait <= 0);
+    const up = walking.filter((p) => p.umb > 0.9), none = walking.filter((p) => p.umb === 0);
+    expect(up.length).toBeGreaterThan(walking.length * 0.4);
+    expect(none.length).toBeGreaterThan(walking.length * 0.2);
+    expect(up.every(hasUmbrella)).toBe(true);
+    const avg = (l) => l.reduce((t, p) => t + p.speed / p.res.speed, 0) / l.length;
+    expect(avg(none)).toBeGreaterThan(avg(up) * 1.15); // without one they hurry
+    for (let f = 0; f < 60; f++) P.update(0, 30, 1 / 30, 9 * 60, [], null, undefined, { rain: false });
+    expect(P.people().every((p) => p.umb < 0.05)).toBe(true);
   });
 });
 

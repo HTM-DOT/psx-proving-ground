@@ -32,6 +32,9 @@ const CHAT_LINES = ['...AND THEN THE BUS NEVER CAME', 'DID YOU HEAR ABOUT THE BA
   'MY CAR IS IN THE SHOP AGAIN', 'THEY ARE DIGGING UP THE ROAD AGAIN', 'HOW IS YOUR MOTHER DOING?', 'YOU WILL NEVER GUESS WHO I SAW'];
 const CHAT_RAIN = ['CAN YOU BELIEVE THIS RAIN?', 'FORGOT MY UMBRELLA AGAIN'];
 const CHAT_POLICE = ['DID YOU SEE ALL THOSE POLICE CARS?', 'SOMEBODY TOOK A CAR, I HEARD'];
+// in the rain most people put up an umbrella (the same people every time); the rest hurry along
+const UMBRELLA_COLORS = [0x1c1c22, 0x7a1d1d, 0x1d3a72, 0x2c5a2e, 0xa8822a, 0x55285f, 0x2a2a2a, 0x8a3a1a];
+export const hasUmbrella = (a) => !a.stray && a.res.id % 10 < 6;
 const pairHash = (i, j, day) => (Math.imul(i, 73856093) ^ Math.imul(j, 19349663) ^ Math.imul(day + 7, 83492791)) >>> 0;
 const STRAY_ID = 2e9; // ids for people who aren't living a resident's day (a driver the player pulled out)
 
@@ -122,7 +125,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function spawn(res, s, k, walked) {
     const acts = s.acts, act = acts[k];
     const look = lookFor(res.look);
-    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false };
+    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, umb: 0 };
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
     const d = walked * res.speed;
@@ -424,7 +427,7 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     if (!segCross) a.wait = 0;
     a.onRoad = !!segCross;
-    const baseSpeed = a.panic > 0 ? RUN : a.res.speed * (rain ? 1.3 : 1);
+    const baseSpeed = a.panic > 0 ? RUN : a.res.speed * (rain && !(a.umb > 0.5) ? 1.3 : 1);
     const want = baseSpeed * (a.onRoad ? 1.35 : 1);
     a.speed += Math.max(-6 * dt, Math.min(3 * dt, want - a.speed));
     const target = routeAt(r, Math.min(r.len, a.dist + 1.6));
@@ -551,6 +554,19 @@ export function createPedestrians(region, scene, opts = {}) {
     });
   }
   const local = PARTS.map(() => new THREE.Matrix4());
+  let canopy = null, stick = null, umbMat = null, stickMat = null;
+  if (scene) {
+    const P = registry.PSXPipeline;
+    const makeM = (o) => (P && P.makePSXMaterial ? P.makePSXMaterial(o) : new THREE.MeshLambertMaterial(o));
+    umbMat = makeM({ side: THREE.DoubleSide, flatShading: true });
+    stickMat = makeM({ color: 0x2a2622 });
+    canopy = new THREE.InstancedMesh(new THREE.ConeGeometry(0.62, 0.3, 8, 1, true), umbMat, MAX_DRAWN);
+    canopy.setColorAt(0, _c.setRGB(1, 1, 1));
+    stick = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.018, 0.018, 0.95, 4), stickMat, MAX_DRAWN);
+    for (const m of [canopy, stick]) { m.count = 0; m.frustumCulled = false; scene.add(m); }
+    canopy.name = 'people-umbrella'; stick.name = 'people-umbrella-stick';
+  }
+  const _u = new THREE.Matrix4(), _uo = new THREE.Matrix4();
 
   // an open door is its doorway gone dark (by day) or lit from inside (at night), in front of the
   // painted door, for as long as someone is passing through
@@ -618,8 +634,8 @@ export function createPedestrians(region, scene, opts = {}) {
         const amp = Math.min(1, (a.speed / 5.2) * 1.6);
         poseMod.sit = a.sit;
         poseMod.headYaw = a.headYaw || 0;
-        poseMod.talk = a.talk || 0;
-        poseMod.talkT = simTime + a.res.id;
+        poseMod.talk = Math.max(a.talk || 0, (a.umb || 0) * 0.75);
+        poseMod.talkT = a.talk > 0.05 ? simTime + a.res.id : 0; // an umbrella is held still
         poseParts(a.speed > 0.05 ? a.phase : 0, amp, local, poseMod);
       }
       _q.setFromEuler(_e);
@@ -629,6 +645,25 @@ export function createPedestrians(region, scene, opts = {}) {
         meshes[i].setMatrixAt(n, _m);
         meshes[i].setColorAt(n, _c.setHex(a.look[PARTS[i].tint]));
       }
+    }
+    if (canopy) {
+      let u = 0;
+      for (let n = 0; n < count; n++) {
+        const a = drawn[n];
+        if (!(a.umb > 0.02) || a.down > 0) continue;
+        _e.set(0, a.yaw, 0, 'YXZ'); _q.setFromEuler(_e);
+        _p.set(a.x, a.gy + porchLift(a), a.z);
+        _root.compose(_p, _q, _s.setScalar(a.look.scale));
+        // held in the right hand, the canopy over the head; it opens out from closed
+        _uo.makeTranslation(0.16, 1.62 + 0.34 * a.umb, -0.2).multiply(_u.makeScale(0.15 + 0.85 * a.umb, 0.5 + 0.5 * a.umb, 0.15 + 0.85 * a.umb));
+        canopy.setMatrixAt(u, _m.multiplyMatrices(_root, _uo));
+        canopy.setColorAt(u, _c.setHex(UMBRELLA_COLORS[a.res.id % UMBRELLA_COLORS.length]));
+        stick.setMatrixAt(u, _m.multiplyMatrices(_root, _uo.makeTranslation(0.16, 1.15 + 0.34 * a.umb, -0.2)));
+        u++;
+      }
+      canopy.count = stick.count = u;
+      canopy.instanceMatrix.needsUpdate = stick.instanceMatrix.needsUpdate = true;
+      if (canopy.instanceColor) canopy.instanceColor.needsUpdate = true;
     }
     for (let i = 0; i < meshes.length; i++) {
       meshes[i].count = count;
@@ -681,6 +716,10 @@ export function createPedestrians(region, scene, opts = {}) {
         const a = activeList[i];
         stepAgent(a, dt, minute, cars, walker, env);
         if (a.gone) { live.delete(a.res.id); continue; }
+        // up when it rains, down indoors, when they are knocked over or running for their lives
+        const up = env && env.rain && hasUmbrella(a) && a.mode !== 'door' && a.down <= 0 && a.panic <= 0 && a.dodge <= 0 ? 1 : 0;
+        a.umb += (up - a.umb) * Math.min(1, dt * 3);
+        if (a.umb < 0.01) a.umb = 0;
       }
       separate(activeList);
       frame++;
@@ -703,7 +742,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const id = STRAY_ID + (strays++ % 1000), p = o.route.pts[0];
       const res = { id, speed: 1.35, look: o.look, off: 0 };
       const s = { day: 0, acts: [{ place: {} }, { place: {}, stay: 'out', until: Infinity }], routes: {} };
-      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
+      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, umb: 0, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
       if (o.faceX != null) a.yaw = Math.atan2(-(o.faceX - p.x), -(o.faceZ - p.z));
       a.gy = ground.getGroundInfo(a.x, a.z).height;
       live.set(id, a);
@@ -723,6 +762,8 @@ export function createPedestrians(region, scene, opts = {}) {
         if (bodyMat) bodyMat.dispose();
         if (shadowMat) shadowMat.dispose();
         for (const m of doorPool) scene.remove(m);
+        for (const m of [canopy, stick]) { scene.remove(m); m.geometry.dispose(); m.dispose(); }
+        umbMat.dispose(); stickMat.dispose();
         if (doorMat) doorMat.dispose();
         if (doorGeo) doorGeo.dispose();
       }
