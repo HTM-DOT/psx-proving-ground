@@ -67,3 +67,22 @@ export function createWanted() {
     clear() { level = 0; unseen = 0; bust = 0; told = 0; calls.length = 0; },
   };
 }
+
+/**
+ * Did the player just drive into a police car (rather than a police car into them)?
+ * @param {{isCarToCar?: boolean, speedMs: number, worldPoint?: {x:number,z:number}}} ev a car-to-car impact on the player's car
+ * @param {{pos:{x:number,z:number}, vel:{x:number,z:number}}} me the player's car
+ * @param {{pos:{x:number,z:number}, vel:{x:number,z:number}}[]} cops
+ * @returns {{pos:{x:number,z:number}}|null} the police car that was rammed
+ */
+export function rammedCop(ev, me, cops) {
+  if (!ev || !ev.isCarToCar || !ev.worldPoint || ev.speedMs < 4) return null;
+  for (const c of cops) {
+    if (Math.hypot(c.pos.x - ev.worldPoint.x, c.pos.z - ev.worldPoint.z) > 3.5) continue;
+    const dx = c.pos.x - me.pos.x, dz = c.pos.z - me.pos.z, d = Math.hypot(dx, dz) || 1;
+    const mine = (me.vel.x * dx + me.vel.z * dz) / d; // how fast the player came at the police car
+    const theirs = -(c.vel.x * dx + c.vel.z * dz) / d; // how fast it came at the player
+    if (mine > 3 && mine >= theirs) return c;
+  }
+  return null;
+}

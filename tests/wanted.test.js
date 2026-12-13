@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createWanted, CALL_DELAY, LOSE_BASE, LOSE_PER_STAR, BUST_SEC } from '../src/game/wanted.js';
+import { rammedCop, createWanted, CALL_DELAY, LOSE_BASE, LOSE_PER_STAR, BUST_SEC } from '../src/game/wanted.js';
 
 const DT = 1 / 30;
 const run = (w, secs, s) => { const evs = []; for (let t = 0; t < secs; t += DT) { const e = w.update(DT, s); if (e) evs.push(e); } return evs; };
@@ -38,5 +38,25 @@ describe('wanted level', () => {
     // driving past at speed is no arrest
     w.report('hit', 0, 0);
     expect(run(w, 5, { ...stopped, speed: 12 }).filter((e) => e.type === 'busted')).toEqual([]);
+  });
+});
+
+describe('ramming the police', () => {
+  const cop = { pos: { x: 5, z: 0 }, vel: { x: 0, z: 0 } };
+  const hit = { isCarToCar: true, speedMs: 9, worldPoint: { x: 3, z: 0 } };
+  it('driving into a police car counts, being rammed by one does not', () => {
+    expect(rammedCop(hit, { pos: { x: 0, z: 0 }, vel: { x: 12, z: 0 } }, [cop])).toBe(cop);
+    const chaser = { pos: { x: 5, z: 0 }, vel: { x: -14, z: 0 } };
+    expect(rammedCop(hit, { pos: { x: 0, z: 0 }, vel: { x: 1, z: 0 } }, [chaser])).toBe(null);
+    expect(rammedCop({ ...hit, isCarToCar: false }, { pos: { x: 0, z: 0 }, vel: { x: 12, z: 0 } }, [cop])).toBe(null);
+    expect(rammedCop({ ...hit, worldPoint: { x: 40, z: 0 } }, { pos: { x: 0, z: 0 }, vel: { x: 12, z: 0 } }, [cop])).toBe(null);
+  });
+
+  it('each ram raises the wanted level, up to the top', () => {
+    const w = createWanted();
+    w.report('copHit', 0, 0);
+    expect(w.level()).toBe(1);
+    w.report('copHit', 0, 0); w.report('copHit', 0, 0); w.report('copHit', 0, 0);
+    expect(w.level()).toBe(3);
   });
 });

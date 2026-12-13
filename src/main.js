@@ -9,7 +9,7 @@ import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
 import { bailRoute } from './world/open/bailout.js';
 import { createCarLights } from './render/car_lights.js';
-import { createWanted, MAX_STARS, LOSE_BASE, LOSE_PER_STAR } from './game/wanted.js';
+import { createWanted, rammedCop, MAX_STARS, LOSE_BASE, LOSE_PER_STAR } from './game/wanted.js';
 import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { skyAt } from './world/open/daylight.js';
 import { createMinimap } from './ui/minimap.js';
@@ -1551,6 +1551,7 @@ import './game/survival_and_photomode.js';
     }
 
     // ---- taking a car off the street: walk up to one that has stopped and press F ----
+    let copRamCool = 0; // seconds before another ram on a police car counts
     let streetSay = null; // what the driver shouts, shown for a moment
     let streetScare = null; // where people nearby were just frightened
     const BAIL_LINES = ["HEY! THAT'S MY CAR!", 'WHAT ARE YOU DOING?! GET OUT!', 'STOP! THIEF!', 'NO NO NO, NOT AGAIN!', 'SOMEBODY CALL THE POLICE! MY CAR!'];
@@ -1602,7 +1603,7 @@ import './game/survival_and_photomode.js';
         aiFleet.setHeadlights(headlightsOn);
         applyAllTuning();
         syncDrawer();
-        if (!streetSay || streetSay.plain) streetSay = { text: ev.level === 1 ? 'THE POLICE ARE COMING' : 'MORE POLICE ON THE WAY', t: 0, plain: true };
+        if (!streetSay || streetSay.plain) streetSay = { text: copRamCool > 2 ? 'YOU RAMMED A POLICE CAR! MORE POLICE ON THE WAY' : ev.level === 1 ? 'THE POLICE ARE COMING' : 'MORE POLICE ON THE WAY', t: 0, plain: true };
       } else {
         restoreFleet();
         streetSay = { text: ev.type === 'busted' ? 'BUSTED! THEY LET YOU OFF WITH A WARNING' : 'YOU LOST THEM', t: 0, plain: true };
@@ -3045,7 +3046,11 @@ import './game/survival_and_photomode.js';
       }
       let roadWalkers = onFoot.state.active && !interior ? [{ x: onFoot.state.pos.x, z: onFoot.state.pos.z, player: true }] : null;
       if (people) roadWalkers = (roadWalkers || []).concat(people.inRoad());
-      const tev = traffic ? traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), roadWalkers) : null;
+      // while the police are after the player, traffic sees their cars (to brake for, or be hit by)
+      // and hears their sirens (to pull over for)
+      const copSims = fleetBeforeWanted && aiFleet ? aiFleet.getAISims() : [];
+      const sirens = copSims.map(function (sm) { return { x: sm.pos.x, z: sm.pos.z, vx: sm.vel.x, vz: sm.vel.z }; });
+      const tev = traffic ? traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }).concat(copSims), roadWalkers, sirens) : null;
       if (tev) hearHonks(tev, focus);
       if (people && aiFleet && !(survivalPhotoMgr && survivalPhotoMgr.survival.active)) {
         // the police: stars, a chase that you can lose or that ends in an arrest
@@ -3233,6 +3238,17 @@ import './game/survival_and_photomode.js';
 
       const pTel = playerSim.getTelemetry();
       handleImpactEvents(pTel.lastEvents, true);
+      copRamCool = Math.max(0, copRamCool - clampedDt);
+      if (fleetBeforeWanted && !onFoot.state.active && copRamCool <= 0 && pTel.lastEvents) {
+        // driving into a police car while they are after you only makes it worse
+        for (let i = 0; i < pTel.lastEvents.length; i++) {
+          const rc = rammedCop(pTel.lastEvents[i], playerSim, aiFleet.getAISims());
+          if (!rc) continue;
+          wanted.report('copHit', rc.pos.x, rc.pos.z);
+          copRamCool = 3;
+          break;
+        }
+      }
       handleRealismAndVisualEvents(playerSim, pTel, true);
       for (let i = 0; i < aiSims.length; i++) {
         const aTel = aiSims[i].getTelemetry();
