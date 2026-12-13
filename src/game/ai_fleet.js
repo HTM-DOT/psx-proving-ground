@@ -44,6 +44,8 @@ import { clamp } from '../shared/math.js';
     if (!track || !track.routeToward) return { x: tx, z: tz };
     const goal = track.routeToward(entry, entry.sim.pos.x, entry.sim.pos.z, tx, tz);
     entry.routed = goal.x !== tx || goal.z !== tz;
+    entry.turnAhead = goal.turn || 0;
+    entry.turnDist = goal.turnDist != null ? goal.turnDist : Infinity;
     return goal;
   }
 
@@ -53,7 +55,9 @@ import { clamp } from '../shared/math.js';
     const sim = entry.sim;
     const spd = Math.hypot(sim.vel.x, sim.vel.z);
     const turn = Math.abs(inp.steer || 0);
-    const cap = turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24;
+    let cap = turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24;
+    // a corner coming up: slow down before it instead of sliding wide onto the sidewalk
+    if (entry.turnAhead > 0.6 && entry.turnDist < 45) cap = Math.min(cap, 7 + entry.turnDist * 0.3 + (Math.PI - entry.turnAhead) * 2);
     if (spd > cap) return { throttle: 0, brake: Math.min(1, 0.3 + (spd - cap) * 0.08), steer: inp.steer, handbrake: 0 };
     return inp;
   }
@@ -255,7 +259,7 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    function computeInputForAI(entry, dt, playerSim, allSims, track) {
+    function computeInputForAI(entry, dt, playerSim, allSims, track, chase) {
       const sim = entry.sim;
       if (mode === 'IDLE') {
         return { throttle: 0, brake: 0.45, steer: 0, handbrake: 1 };
@@ -295,6 +299,17 @@ import { clamp } from '../shared/math.js';
           handbrake: 0
         };
       }
+
+      if (chase && chase.onFoot && (mode === 'CHASE' || mode === 'POLICE')) {
+        // someone on foot: drive up to them and stop short instead of running them over
+        const distF = Math.hypot(chase.pos.x - sim.pos.x, chase.pos.z - sim.pos.z);
+        if (distF < 9) return { throttle: 0, brake: 1, steer: 0, handbrake: spd < 2 ? 1 : 0 };
+        const goalF = routeTarget(entry, track, chase.pos.x, chase.pos.z);
+        const navF = computeSteerToward(sim, goalF.x, goalF.z);
+        const want = Math.min(22, 3 + (distF - 9) * 0.6);
+        return { throttle: spd < want ? 0.8 : 0, brake: spd > want + 2 ? 0.6 : 0, steer: navF.steer, handbrake: 0 };
+      }
+      if (chase && !chase.onFoot) playerSim = chase;
 
       if (mode === 'CHASE') {
         const distP = Math.hypot(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
@@ -369,7 +384,8 @@ import { clamp } from '../shared/math.js';
       };
     }
 
-    function stepAll(dt, playerSim, track) {
+    /** chase: who CHASE and POLICE cars go after, when that isn't playerSim (the player on foot: {pos, vel, yaw, onFoot: true}) */
+    function stepAll(dt, playerSim, track, chase) {
       const allSims = [playerSim];
       for (let i = 0; i < vehicles.length; i++) {
         allSims.push(vehicles[i].sim);
@@ -378,7 +394,7 @@ import { clamp } from '../shared/math.js';
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
         entry.routed = false; // set again by routeTarget when this frame follows roads
-        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSims, track));
+        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSims, track, chase));
         // Pass all other vehicles so VehicleSim resolves N-vs-N car-to-car collisions cleanly
         const others = [];
         for (let j = 0; j < allSims.length; j++) {
@@ -403,6 +419,8 @@ import { clamp } from '../shared/math.js';
     return {
       AI_MODES: AI_MODES,
       rebuildFleet: rebuildFleet,
+      /** one more car (up to four), without moving the ones already out */
+      addOne: function (track) { if (vehicles.length < 4) { currentTrack = track || currentTrack; spawnOne(vehicles.length, currentTrack); desiredCount = vehicles.length; } },
       resetPositions: resetPositions,
       setMode: setMode,
       cycleMode: cycleMode,
