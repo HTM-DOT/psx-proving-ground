@@ -52,3 +52,43 @@ describe('interiors', () => {
     expect(doorNear([d], d.x - d.nx, d.z - d.nz, Math.atan2(-d.nx, -d.nz))).toBeNull(); // inside the wall
   });
 });
+
+describe('house interiors', () => {
+  const houses = doors.filter((d) => kindOf(d) === 'home').slice(0, 40);
+  it('splits a house into a living room, a kitchen and a third room, each with its own cameras', () => {
+    expect(houses.some((d) => d.building.storeys === 2) && houses.some((d) => d.building.storeys === 1)).toBe(true);
+    for (const d of houses) {
+      const I = buildInterior(d, mats, 0);
+      expect(I.rooms.length).toBe(3);
+      expect(I.roomAt(I.spawn.x, I.spawn.z)).toBe(0);
+      for (const r of I.rooms) {
+        expect(r.cams.length).toBeGreaterThanOrEqual(3);
+        for (const c of r.cams) expect(I.roomAt(c.x, c.z)).toBe(I.rooms.indexOf(r));
+      }
+      I.dispose();
+    }
+  });
+  it('lets the walker through both doorways from the front door', () => {
+    for (const d of houses) {
+      const I = buildInterior(d, mats, 0);
+      const cs = Math.cos(I.yaw), sn = Math.sin(I.yaw);
+      const tw = (x, z) => ({ x: I.centre.x + x * cs + z * sn, z: I.centre.z - x * sn + z * cs });
+      for (const ri of [1, 2]) {
+        const r = I.rooms[ri], gx = (r.x0 + r.x1) / 2;
+        const F = createOnFoot();
+        F.state.active = true;
+        Object.assign(F.state.pos, { x: I.spawn.x, y: I.floorY, z: I.spawn.z });
+        // walk to the doorway's front, then straight through it
+        for (const [tx, tz] of [[gx, r.z1 + 0.6], [gx, r.z1 - 0.8]]) {
+          const t = tw(tx, tz);
+          for (let k = 0; k < 400 && Math.hypot(t.x - F.state.pos.x, t.z - F.state.pos.z) > 0.15; k++) {
+            const dx = t.x - F.state.pos.x, dz = t.z - F.state.pos.z, l = Math.hypot(dx, dz);
+            F.step(1 / 60, { x: dx / l, z: dz / l, run: false }, I, []);
+          }
+        }
+        expect([d.id, ri, I.roomAt(F.state.pos.x, F.state.pos.z)]).toEqual([d.id, ri, ri]);
+      }
+      I.dispose();
+    }
+  });
+});
