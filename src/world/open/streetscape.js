@@ -251,6 +251,10 @@ export const PROP_SIZE = {
   bbq: { r: 0.3 }, clothesline: { hx: 2.0, hz: 0.45 },
   // village green
   fountain: { r: 2.25, solid: true, h: 1.6 }, flagpole: { r: 0.4, solid: true, h: 8 },
+  // backs of city blocks (flat ones are painted on the ground: nothing to bump into)
+  bays: { hx: 6.8, hz: 2.75, flat: true }, lawn: { hx: 3.4, hz: 3.0, flat: true }, court: { hx: 6.5, hz: 5.5, flat: true }, stain: { r: 0.6, flat: true },
+  hoop: { r: 0.3, solid: true, h: 3.9 }, dumpster: { hx: 1.0, hz: 0.75, solid: true, h: 1.4 }, pallets: { hx: 0.65, hz: 0.55, solid: true, h: 0.5 },
+  drums: { r: 0.65, solid: true, h: 0.9 }, chainlink: { hx: 1.0, hz: 0.06, solid: true, h: 1.9 }, picnic: { hx: 0.95, hz: 0.85, h: 0.8 },
 };
 
 const streetCache = new WeakMap();
@@ -610,7 +614,7 @@ export function streetscape(region) {
       return bd < 30 ? best : null;
     };
     const benchAt = (x, z, yaw) => {
-      put('bench', x, z, yaw);
+      put('bench', x, z, yaw, { base: 'ground' });
       const best = anchor(x, z);
       if (best) {
         const sx = x - Math.sin(yaw) * 0.65, sz = z + Math.cos(yaw) * 0.65;
@@ -641,7 +645,7 @@ export function streetscape(region) {
       } else if (i > 0 && ok(gx, gz, 1.0)) {
         benchAt(gx, gz, Math.atan2(ux, -uz)); // facing the crossroads
         const px = gx + uz * 2.2, pz = gz - ux * 2.2;
-        if (ok(px, pz, 0.5)) put('planter', px, pz, 0, { v: 1 });
+        if (ok(px, pz, 0.5)) put('planter', px, pz, 0, { v: 1, base: 'ground' });
       }
       for (const [d2, s2] of [[dist + 6, 1], [dist + 3, -1]]) {
         const a = sec.mid + s2 * Math.min(0.35, sec.span / 5), tx = c.x + Math.cos(a) * d2, tz = c.z + Math.sin(a) * d2;
@@ -650,11 +654,182 @@ export function streetscape(region) {
     });
   }
 
+  // the backs of city blocks: where the town is paved, the concrete behind the buildings gets a
+  // use, as it would in a real town. Each 36 m patch of it becomes a small car park, a service
+  // yard against a shop's back wall, a scrap of grass with a table, a half court, or stays bare
+  // with only oil stains on it.
+  const H = region.ground && region.ground.sampleHeight;
+  const doorNear = (x, z, r) => allDoors.some((d) => Math.abs(d.x - x) < r && Math.abs(d.z - z) < r && Math.hypot(d.x - x, d.z - z) < r);
+  const W = (x, z, yaw, lx, lz) => ({ x: x + lx * Math.cos(yaw) - lz * Math.sin(yaw), z: z + lx * Math.sin(yaw) + lz * Math.cos(yaw) });
+  // a footprint (half sizes hx, hz) that is level, off the roads and sidewalks, clear of every
+  // building and of what is already placed
+  const fits = (x, z, yaw, hx, hz, flat) => {
+    const hs = [];
+    for (const [i, j] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
+      const q = W(x, z, yaw, i * hx, j * hz);
+      if (hitsBuilding(q.x, q.z, 0.8) || !free(q.x, q.z, 0.6)) return false;
+      if (H) hs.push(H(q.x, q.z));
+    }
+    if (flat && H && Math.max(...hs) - Math.min(...hs) > 0.06) return false;
+    return clearOfRoads(ridx, { x, z, hx, hz, yaw }, 6.5);
+  };
+  const deco = (kind, x, z, yaw, extra) => bucket(x, z).props.push({ kind, x, z, yaw, ...extra }); // flat: takes no room
+  const nearestBuilding = (x, z, r) => {
+    let best = null, bd = r;
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      const list = bgrid.get((Math.floor(x / 32) + i) + ',' + (Math.floor(z / 32) + j));
+      if (list) for (const b of list) {
+        const c = Math.cos(b.yaw), s2 = Math.sin(b.yaw), dx = x - b.x, dz = z - b.z;
+        const lx = c * dx + s2 * dz, lz = -s2 * dx + c * dz;
+        const ex = Math.max(Math.abs(lx) - b.hx, 0), ez = Math.max(Math.abs(lz) - b.hz, 0), d = Math.hypot(ex, ez);
+        if (d < bd) { bd = d; best = { b, lx, lz, d }; }
+      }
+    }
+    return best;
+  };
+  const backlots = { parking: 0, service: 0, green: 0, court: 0, bare: 0 };
+  for (const v of roads.settlements) {
+    if (v.kind !== 'metro' && v.kind !== 'port' && v.kind !== 'industry') continue;
+    const R = v.radius - 12;
+    const plots = new Map();
+    for (let x = Math.ceil((v.x - R) / 12) * 12; x <= v.x + R; x += 12) for (let z = Math.ceil((v.z - R) / 12) * 12; z <= v.z + R; z += 12) {
+      if (Math.hypot(x - v.x, z - v.z) > R) continue;
+      if (hitsBuilding(x, z, 3) || !hitsBuilding(x, z, 16)) continue; // behind buildings, not open ground
+      const k = Math.floor(x / 36) + ',' + Math.floor(z / 36);
+      if (!plots.has(k)) plots.set(k, []);
+      plots.get(k).push({ x, z });
+    }
+    for (const [k, pts] of [...plots].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      const [pi, pj] = k.split(',').map(Number);
+      const rng = makeRng((seed ^ (pi * 73856093) ^ (pj * 19349663) ^ 0xbac7) >>> 0);
+      // the spot nearest the middle of the patch, lined up with the building next to it
+      const mx = (pi + 0.5) * 36, mz = (pj + 0.5) * 36;
+      pts.sort((a, b) => Math.hypot(a.x - mx, a.z - mz) - Math.hypot(b.x - mx, b.z - mz));
+      const near = [];
+      for (const p of pts) { if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 2, hz: 2, yaw: 0 }, 7)) near.push(p); if (near.length === 4) break; }
+      const roll = rng();
+      const theme = v.kind === 'metro'
+        ? (roll < 0.36 ? 'parking' : roll < 0.6 ? 'service' : roll < 0.82 ? 'green' : roll < 0.9 ? 'court' : 'bare')
+        : (roll < 0.4 ? 'parking' : roll < 0.85 ? 'service' : 'bare');
+      let done = false;
+      for (const p of near) {
+        const nb = nearestBuilding(p.x, p.z, 30);
+        const base = nb ? nb.b.yaw : 0;
+        if (theme === 'parking') {
+          // rows of five bays: back to back in pairs, with an aisle between the pairs, side by
+          // side along the row; every row that fits on level concrete goes in
+          for (const yaw of [base, base + Math.PI / 2]) {
+            const rows = [];
+            const big = v.kind === 'metro' && rng() < 0.6; // the city's lots run on, row after row
+            const RZ = big ? [[0, 0], [-5.0, Math.PI], [11.4, Math.PI], [16.4, 0], [27.8, Math.PI], [32.8, 0]] : [[0, 0], [-5.0, Math.PI], [11.4, Math.PI]];
+            const RX = big ? [0, -13.6, 13.6, -27.2, 27.2] : [0, -13.6, 13.6];
+            for (const [rz, flip] of RZ) for (const rx of RX) {
+              if (rows.length === 0 && (rz !== 0 || rx !== 0)) break; // the first row has to fit
+              const q = W(p.x, p.z, yaw, rx, rz);
+              if (fits(q.x, q.z, yaw, 7.0, 2.9, true)) rows.push({ q, ry: yaw + flip });
+            }
+            if (!rows.length) continue;
+            // the rows are laid out not to overlap, so they take their room only once all are chosen
+            for (const { q } of rows) for (const lx of [-4.6, 0, 4.6]) { const c = W(q.x, q.z, yaw, lx, 0); take(c.x, c.z, 2.9); }
+            for (const { q, ry } of rows) {
+              deco('bays', q.x, q.z, ry, { v: Math.floor(rng() * 3) });
+              for (let b = 0; b < 5; b++) {
+                const c = W(q.x, q.z, ry, (b - 2) * 2.6, -0.15);
+                if (rng() < (big ? 0.32 : 0.45)) {
+                  const back = rng() < 0.3 ? Math.PI : 0; // some reversed in
+                  bucket(c.x, c.z).parked.push({ x: c.x, z: c.z, yaw: -ry + back + (rng() - 0.5) * 0.08, shape: rng() < 0.6 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });
+                } else if (rng() < 0.5) deco('stain', c.x + (rng() - 0.5), c.z + (rng() - 0.5), rng() * 6, { v: Math.floor(rng() * 3) });
+              }
+            }
+            // lamps at the ends of the aisle
+            const reach = Math.max(...rows.map((r) => Math.abs(((r.q.x - p.x) * Math.cos(yaw) + (r.q.z - p.z) * Math.sin(yaw))))) + 7.8;
+            for (const [sx, lz] of [[-1, 5.6], [1, 5.6], [-1, 22.1], [1, 22.1]]) {
+              if (lz > 6 && !rows.some((r) => (r.q.x - p.x) * -Math.sin(yaw) + (r.q.z - p.z) * Math.cos(yaw) > 15)) continue;
+              const l = W(p.x, p.z, yaw, sx * reach, lz);
+              if (!hitsBuilding(l.x, l.z, 0.5) && free(l.x, l.z, 0.5) && clearOfRoads(ridx, { x: l.x, z: l.z, hx: 0.3, hz: 0.3, yaw: 0 }, 6)) put('streetlight', l.x, l.z, yaw - sx * Math.PI / 2, { base: 'ground' });
+            }
+            done = true; break;
+          }
+        } else if (theme === 'service' && nb && nb.d < 9) {
+          // the nearest point on the back wall, and the way out from it
+          const b = nb.b, c = Math.cos(b.yaw), s2 = Math.sin(b.yaw);
+          const cl = Math.max(-b.hx, Math.min(b.hx, nb.lx)), cz2 = Math.max(-b.hz, Math.min(b.hz, nb.lz));
+          let nx = 0, nz = 0, wx = cl, wz = cz2;
+          if (b.hx - Math.abs(nb.lx) < b.hz - Math.abs(nb.lz) || Math.abs(nb.lx) > b.hx) { nx = Math.sign(nb.lx); wx = nx * b.hx; } else { nz = Math.sign(nb.lz); wz = nz * b.hz; }
+          const ox = c * nx - s2 * nz, oz = s2 * nx + c * nz; // outward, in the world
+          const wallX = b.x + c * wx - s2 * wz, wallZ = b.z + s2 * wx + c * wz;
+          const yaw = Math.atan2(-ox, oz); // a prop's +Z points away from the wall
+          const at = (along, out) => ({ x: wallX + ox * out + oz * -along, z: wallZ + oz * out - ox * -along });
+          const d0 = at(0, 0.95);
+          if (doorNear(d0.x, d0.z, 4) || hitsBuilding(d0.x, d0.z, 0.6) || !free(d0.x, d0.z, 1.2) || !clearOfRoads(ridx, { x: d0.x, z: d0.z, hx: 1, hz: 1, yaw: 0 }, 6)) continue;
+          put('dumpster', d0.x, d0.z, yaw + (rng() - 0.5) * 0.1, { v: Math.floor(rng() * 3) });
+          if (rng() < 0.6) { const q = at(-2.3, 0.85); if (!hitsBuilding(q.x, q.z, 0.4) && free(q.x, q.z, 0.6)) put('dumpster', q.x, q.z, yaw + (rng() - 0.5) * 0.12, { v: Math.floor(rng() * 3) }); }
+          const q1 = at(2.4 + rng() * 0.6, 0.8);
+          if (!hitsBuilding(q1.x, q1.z, 0.4) && free(q1.x, q1.z, 0.6) && !doorNear(q1.x, q1.z, 2.5)) put(rng() < 0.5 ? 'pallets' : 'drums', q1.x, q1.z, yaw + (rng() - 0.5) * 0.5, { v: Math.floor(rng() * 4) });
+          const q2 = at(4.2 + rng(), 0.9);
+          if (rng() < 0.6 && !hitsBuilding(q2.x, q2.z, 0.4) && free(q2.x, q2.z, 0.6) && !doorNear(q2.x, q2.z, 2.5)) put(rng() < 0.5 ? 'pallets' : 'crates', q2.x, q2.z, yaw + (rng() - 0.5) * 0.6, { v: Math.floor(rng() * 4), base: 'ground' });
+          for (let m = 0; m < 3; m++) { const q = at((rng() - 0.5) * 8, 2 + rng() * 4); if (!hitsBuilding(q.x, q.z, 0.6)) deco('stain', q.x, q.z, rng() * 6, { v: Math.floor(rng() * 4) }); }
+          // a run of chain-link out from the wall, closing the yard off on one side
+          if (rng() < 0.55) {
+            const side = rng() < 0.5 ? -1 : 1, n = 3 + Math.floor(rng() * 3);
+            const runs = [];
+            for (let f = 0; f < n; f++) {
+              const q = at(side * 6.2, 1.0 + f * 2.0);
+              if (hitsBuilding(q.x, q.z, 0.3) || !free(q.x, q.z, 0.5) || !clearOfRoads(ridx, { x: q.x, z: q.z, hx: 1, hz: 0.1, yaw: 0 }, 5)) break;
+              runs.push(q);
+            }
+            for (const q of runs) put('chainlink', q.x, q.z, Math.atan2(oz, ox)); // its X runs out from the wall
+          }
+          done = true;
+        } else if (theme === 'green') {
+          // a pocket park: four squares of grass with a paved cross between them, a tree on
+          // the outer corner of each, benches on the paths and a picnic table on the grass
+          for (const yaw of [base, base + Math.PI / 2]) {
+            if (!fits(p.x, p.z, yaw, 8.2, 7.4, true)) continue;
+            take(p.x, p.z, 7.5);
+            const g = Math.floor(rng() * 3);
+            for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+              const q = W(p.x, p.z, yaw, sx * 4.2, sz * 3.8);
+              deco('lawn', q.x, q.z, yaw, { v: g + (sx > 0 ? 3 : 0) });
+              if (rng() < 0.8) { const t = W(p.x, p.z, yaw, sx * (5.6 + rng() * 0.8), sz * (5.0 + rng() * 0.8)); put('lawnTree', t.x, t.z, rng() * 6, { s: 0.75 + rng() * 0.4, g: Math.floor(rng() * 3) }); }
+            }
+            for (const [lx, lz, by] of [[0, 4.6, Math.PI / 2], [0, -4.6, Math.PI / 2], [5.4, 0, 0], [-5.4, 0, 0]]) {
+              const q = W(p.x, p.z, yaw, lx, lz);
+              if (rng() < 0.55) put('bench', q.x, q.z, yaw + by + (lx < 0 || lz < 0 ? Math.PI : 0), { base: 'ground' });
+            }
+            const t2 = W(p.x, p.z, yaw, (rng() < 0.5 ? -1 : 1) * 3.8, (rng() < 0.5 ? -1 : 1) * 3.2);
+            if (rng() < 0.7) put('picnic', t2.x, t2.z, yaw + (rng() - 0.5) * 0.4); else put('shrub', t2.x, t2.z, rng() * 6, { v: Math.floor(rng() * 3) });
+            const bn = W(p.x, p.z, yaw, 1.2, 1.2);
+            if (rng() < 0.6) put('bin', bn.x, bn.z, yaw, { base: 'ground' });
+            done = true; break;
+          }
+        } else if (theme === 'court') {
+          for (const yaw of [base, base + Math.PI / 2, base + Math.PI, base - Math.PI / 2]) {
+            if (!fits(p.x, p.z, yaw, 7, 6, true)) continue;
+            deco('court', p.x, p.z, yaw);
+            take(p.x, p.z, 6);
+            const h = W(p.x, p.z, yaw, 0, -4.3);
+            put('hoop', h.x, h.z, yaw);
+            for (const sx of [-1, 1]) { const f = W(p.x, p.z, yaw, sx * 7.2, 0); if (!hitsBuilding(f.x, f.z, 0.5)) put('chainlink', f.x, f.z, yaw + Math.PI / 2); }
+            done = true; break;
+          }
+        } else if (theme === 'bare') {
+          for (let m = 0; m < 4; m++) { const q = { x: p.x + (rng() - 0.5) * 14, z: p.z + (rng() - 0.5) * 14 }; if (!hitsBuilding(q.x, q.z, 0.8) && clearOfRoads(ridx, { x: q.x, z: q.z, hx: 0.6, hz: 0.6, yaw: 0 }, 6)) deco('stain', q.x, q.z, rng() * 6, { v: Math.floor(rng() * 4) }); }
+          if (rng() < 0.4 && free(p.x, p.z, 0.8)) put('drums', p.x, p.z, rng() * 6, { v: 1 });
+          done = true;
+        }
+        if (done) break;
+      }
+      if (done) backlots[theme]++;
+    }
+  }
+
   const out = {
     chunk(cx, cz) { return chunks.get(cx + ',' + cz) || { props: [], parked: [], doors: [], spots: [] }; },
     doors: allDoors,
     layout: L,
     signalNodes,
+    backlots,
   };
   streetCache.set(region, out);
   return out;

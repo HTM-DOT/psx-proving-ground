@@ -3607,6 +3607,7 @@ import './game/survival_and_photomode.js';
       }
       if (streetSay) { streetSay.t += clampedDt; if (streetSay.t > 4) streetSay = null; }
       updateJobs(clampedDt);
+      if (track && track.setMinute) track.setMinute(gameMinute);
       if (onFoot.state.active) {
         statusBanner.style.display = 'block';
         const w = onFoot.state;

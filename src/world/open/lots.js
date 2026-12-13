@@ -35,6 +35,11 @@ export function clearOfRoads(idx, b, margin) {
     const list = idx.get(cx + ',' + cz);
     if (!list) continue;
     for (const g of list) {
+      // cheap reject: the segment passes further from the box's centre than its corners reach
+      const sx = g.bx - g.ax, sz = g.bz - g.az, L2 = sx * sx + sz * sz || 1;
+      let t = ((b.x - g.ax) * sx + (b.z - g.az) * sz) / L2;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      if (Math.hypot(g.ax + sx * t - b.x, g.az + sz * t - b.z) >= r + g.hw) continue;
       // sample the segment in the box frame: point-to-box distance must exceed the half width
       const len = Math.hypot(g.bx - g.ax, g.bz - g.az);
       const n = Math.max(1, Math.ceil(len / 2));

@@ -28,6 +28,20 @@ function tree(b, lawn) {
   b.blob(0.1, 5.2, 0.1, 0.8, 0.7, 0.8, mul(leaf, 1.15), 0.4, 4);
 }
 
+// flat paint on the ground (only its top: nobody sees under it), a ragged round of it, and a
+// thin strip seen from both sides (wire)
+const paint = (b, x, z, y, hx, hz, col) => b.face([x - hx, y, z - hz], [x + hx, y, z - hz], [x + hx, y, z + hz], [x - hx, y, z + hz], [0, 1, 0], col);
+const disc = (b, x, z, y, r, n, col, rot = 0) => {
+  const c = b.v(x, y, z, 0.5, 0.5, col), ring = [];
+  for (let k = 0; k <= n; k++) { const a = (k / n) * Math.PI * 2 + rot, j = 0.85 + 0.15 * Math.sin((k % n) * 2.7 + rot); ring.push(b.v(x + Math.cos(a) * r * j, y, z + Math.sin(a) * r * j, 0, 0, col)); }
+  for (let k = 0; k < n; k++) b.tri(ring[k], ring[k + 1], c, 0, 1, 0);
+};
+const strip = (b, p0, p1, w, col) => { // a wire between two [x, y, z] points in the x-y plane
+  const [x0, y0, z0] = p0, [x1, y1, z1] = p1, flat = Math.abs(y1 - y0) < Math.abs(x1 - x0);
+  const ox = flat ? 0 : w / 2, oy = flat ? w / 2 : 0;
+  for (const sg of [1, -1]) b.face([x0 - ox, y0 - oy, z0], [x1 - ox, y1 - oy, z1], [x1 + ox, y1 + oy, z1], [x0 + ox, y0 + oy, z0], [0, 0, sg], col);
+};
+
 const BUILDERS = {
   // ---- yards: 2 m fence runs along the lot front, garden things ----
   picket: (b) => { // white picket fence: posts, two rails, pointed boards
@@ -92,6 +106,85 @@ const BUILDERS = {
     for (const z of [-0.4, 0, 0.4]) b.box(0, z, 1.74, 1.755, 2.0, 0.005, 0, C.white);
     const cl = [[0.92, 0.92, 0.9], [0.4, 0.55, 0.85], [0.9, 0.45, 0.4], [0.95, 0.85, 0.4], [0.5, 0.75, 0.5]];
     for (let k = 0; k < 5; k++) { const x = -1.6 + k * 0.75 + (v % 2) * 0.2, z = [-0.4, 0, 0.4][(k + v) % 3]; b.box(x, z, 1.05 + (k % 2) * 0.2, 1.74, 0.22 + (k % 3) * 0.06, 0.01, 0, cl[(k + v) % 5]); }
+  },
+  // ---- the backs of city blocks: car parks, service yards, patches of grass ----
+  // flat things lie a few centimetres over the ground (props on 'ground' sit 5 cm into it)
+  bays: (b, v) => { // a row of five parking bays: worn asphalt over the concrete, painted lines
+    const asph = [[0.27, 0.27, 0.28], [0.31, 0.3, 0.3], [0.24, 0.25, 0.26]][v % 3];
+    b.box(0, 0, 0, 0.075, 6.8, 2.75, 0, asph, UV);
+    const paint0 = [[0.86, 0.85, 0.8], [0.82, 0.78, 0.5], [0.78, 0.78, 0.74]][v % 3];
+    for (let k = 0; k <= 5; k++) paint(b, (k - 2.5) * 2.6, -0.2, 0.08, 0.06, 2.3, paint0);
+    paint(b, 0, -2.5, 0.08, 6.6, 0.06, paint0); // the line along the backs of the bays
+  },
+  lawn: (b, v) => { // a scrap of grass with a kerb round it
+    const g = [[0.3, 0.44, 0.2], [0.34, 0.46, 0.22], [0.28, 0.4, 0.22]][v % 3];
+    const kx = 3.4 + (v % 2) * 0.8, kz = 3.0 + ((v + 1) % 2) * 0.9;
+    b.box(0, 0, 0, 0.12, kx, kz, 0, [0.5, 0.5, 0.48], UV);
+    b.box(0, 0, 0.12, 0.13, kx - 0.2, kz - 0.2, 0, g, UV);
+    for (let k = 0; k < 4; k++) b.box(Math.cos(k * 2.3 + v) * kx * 0.5, Math.sin(k * 1.7 + v) * kz * 0.5, 0.13, 0.135, 0.5 + k * 0.2, 0.4 + k * 0.15, k, mul(g, k % 2 ? 0.86 : 1.12)); // patchy
+  },
+  court: (b) => { // half a basketball court painted on asphalt; the hoop stands at -z
+    const a = [0.3, 0.33, 0.36], line = [0.88, 0.86, 0.8], key = [0.55, 0.3, 0.22];
+    b.box(0, 0, 0, 0.075, 6.5, 5.5, 0, a, UV);
+    paint(b, 0, -3.0, 0.08, 2.4, 2.4, key);
+    disc(b, 0, -0.6, 0.08, 1.8, 10, key);
+    for (const sx of [-1, 1]) paint(b, sx * 2.4, -3.0, 0.085, 0.05, 2.4, line);
+    paint(b, 0, -0.6, 0.085, 2.45, 0.05, line);
+    paint(b, 0, -5.4, 0.085, 6.4, 0.05, line);
+    paint(b, 0, 5.4, 0.085, 6.4, 0.05, line);
+  },
+  hoop: (b) => { // a basketball post, backboard and rim
+    b.box(0, -0.6, 0, 3.4, 0.07, 0.07, 0, [0.2, 0.3, 0.5]);
+    b.box(0, -0.3, 3.3, 3.36, 0.05, 0.32, 0, [0.2, 0.3, 0.5]);
+    b.box(0, 0, 2.9, 3.95, 0.9, 0.03, 0, C.white);
+    b.box(0, 0.02, 3.05, 3.5, 0.3, 0.005, 0, [0.75, 0.25, 0.15]);
+    b.prism(0, 0.25, 3.05, 3.08, 0.23, 8, [0.9, 0.42, 0.12], { cap: false });
+  },
+  dumpster: (b, v) => { // a steel bin for a shop's rubbish, lid propped half open on some
+    const c = [[0.2, 0.36, 0.24], [0.18, 0.3, 0.52], [0.5, 0.36, 0.18]][v % 3];
+    b.box(0, 0, 0.15, 1.3, 0.95, 0.68, 0, c, UV);
+    b.box(0, 0, 1.3, 1.36, 1.0, 0.74, 0, mul(c, 0.8)); // top rim
+    if (v % 2) b.face([-0.95, 1.36, -0.7], [0.95, 1.36, -0.7], [0.95, 1.9, -0.25], [-0.95, 1.9, -0.25], [0, 0.6, 1], mul(c, 0.7)); // lid up
+    else b.box(0, 0.05, 1.36, 1.42, 0.96, 0.66, 0, [0.12, 0.12, 0.13]);
+    for (const sx of [-1, 1]) { b.box(sx * 1.0, 0, 0.6, 0.75, 0.06, 0.4, 0, C.dark); for (const sz of [-1, 1]) b.box(sx * 0.8, sz * 0.5, 0, 0.15, 0.07, 0.07, 0, C.dark); }
+    b.box(-0.3, 0.69, 0.5, 0.75, 0.25, 0.005, 0, C.white); // the hauler's sticker
+  },
+  pallets: (b, v) => { // wooden pallets, stacked or leant, with a couple of loose boards
+    const w = [0.62, 0.5, 0.34];
+    const n = 2 + (v % 3);
+    for (let k = 0; k < n; k++) {
+      const y = k * 0.14, r = (k % 2) * 0.08 - 0.04;
+      for (const z of [-0.45, 0, 0.45]) b.box(0, z, y, y + 0.09, 0.6, 0.05, r, mul(w, 0.85));
+      for (let q = 0; q < 5; q++) b.box(-0.5 + q * 0.25, 0, y + 0.09, y + 0.12, 0.05, 0.5, r, w);
+    }
+    if (v % 2) b.box(0.9, 0.2, 0, 0.03, 0.6, 0.06, 0.4, w);
+  },
+  drums: (b, v) => { // oil drums, a rusty one, a blue one
+    const cols = [[0.22, 0.3, 0.55], [0.5, 0.28, 0.16], [0.24, 0.36, 0.22], [0.6, 0.58, 0.55]];
+    const pos = [[-0.33, 0], [0.33, 0.05], [0, 0.55]];
+    for (let k = 0; k < 2 + (v % 2); k++) {
+      const [x, z] = pos[k], c = cols[(k + v) % 4];
+      b.prism(x, z, 0, 0.88, 0.29, 8, c, { top: mul(c, 0.8) });
+      for (const y of [0.29, 0.58]) b.prism(x, z, y, y + 0.03, 0.3, 8, mul(c, 0.7), { cap: false });
+    }
+  },
+  chainlink: (b) => { // a two-metre run of chain-link fence on steel posts
+    const p = [0.5, 0.52, 0.55], wire = [0.42, 0.44, 0.46];
+    for (const sx of [-1, 1]) b.box(sx * 1.0, 0, 0, 1.9, 0.03, 0.03, 0, p);
+    b.box(0, 0, 1.84, 1.88, 1.0, 0.02, 0, p);
+    for (let k = 0; k < 9; k++) strip(b, [-0.8 + k * 0.2, 0.05, 0], [-0.8 + k * 0.2, 1.84, 0], 0.012, wire);
+    for (let k = 0; k < 7; k++) strip(b, [-1, 0.1 + k * 0.25, 0], [1, 0.1 + k * 0.25, 0], 0.012, wire);
+  },
+  picnic: (b) => { // a picnic table with its benches
+    const w = [0.56, 0.4, 0.24];
+    b.box(0, 0, 0.72, 0.78, 0.9, 0.38, 0, w, UV);
+    for (const sz of [-1, 1]) b.box(0, sz * 0.68, 0.42, 0.47, 0.9, 0.14, 0, mul(w, 0.92), UV);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(sx * 0.7, sz * 0.35, 0, 0.72, 0.04, 0.04, sz * 0.4, mul(w, 0.8));
+  },
+  stain: (b, v) => { // an oil stain on the concrete, darker in the middle
+    const r = 0.45 + (v % 3) * 0.3, c = [0.2, 0.2, 0.21];
+    disc(b, 0, 0, 0.06, r, 7, mul(c, 1.15), v);
+    disc(b, 0.1, -0.05, 0.065, r * 0.55, 6, c, v * 2);
   },
   streetlight: (b) => {
     // base flange + tapered iron pole + cantilever L-arm extending in +Z over the roadway
@@ -350,13 +443,15 @@ export function parkedCarGeometry(shape) {
     }
   }
   // lights, bumpers, plates
+  // (lamps and plates are flat cards on the body: one quad each, not a box)
+  const card = (x, z, y0, y1, hx, f, col) => trim.face([x - hx, y0, z], [x + hx, y0, z], [x + hx, y1, z], [x - hx, y1, z], [0, 0, f], col);
   for (const sx of [-1, 1]) {
-    trim.box(sx * W * 0.65, -Lh - 0.005, 0.62, 0.74, 0.18, 0.01, 0, [0.95, 0.92, 0.75]);
-    trim.box(sx * W * 0.7, Lh + 0.005, 0.62, 0.74, 0.16, 0.01, 0, [0.75, 0.12, 0.1]);
+    card(sx * W * 0.65, -Lh - 0.012, 0.62, 0.74, 0.18, -1, [0.95, 0.92, 0.75]);
+    card(sx * W * 0.7, Lh + 0.012, 0.62, 0.74, 0.16, 1, [0.75, 0.12, 0.1]);
   }
   trim.box(0, -Lh - 0.04, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
   trim.box(0, Lh + 0.04, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
-  trim.box(0, Lh + 0.09, 0.5, 0.6, 0.22, 0.005, 0, [0.9, 0.9, 0.85]);
+  card(0, Lh + 0.095, 0.5, 0.6, 0.22, 1, [0.9, 0.9, 0.85]);
   // wheels: octagonal tyres with a hub
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     const x = sx * (W - 0.08), z = sz * (Lh - 0.72);
@@ -366,11 +461,12 @@ export function parkedCarGeometry(shape) {
       ring.push(trim.v(x - 0.11, 0.33 + Math.sin(a) * 0.33, z + Math.cos(a) * 0.33, k / 8, 0, tyre));
       ring2.push(trim.v(x + 0.11, 0.33 + Math.sin(a) * 0.33, z + Math.cos(a) * 0.33, k / 8, 1, tyre));
     }
-    for (let k = 0; k < 8; k++) { const a = ((k + 0.5) / 8) * Math.PI * 2; trim.quad(ring[k], ring[k + 1], ring2[k + 1], ring2[k], 0, Math.sin(a), Math.cos(a)); }
+    // the top of the tread sits up inside the wheel arch, where nobody sees it
+    for (let k = 0; k < 8; k++) { if (k === 1 || k === 2) continue; const a = ((k + 0.5) / 8) * Math.PI * 2; trim.quad(ring[k], ring[k + 1], ring2[k + 1], ring2[k], 0, Math.sin(a), Math.cos(a)); }
     const cx = x + sx * 0.115, cc = trim.v(cx, 0.33, z, 0.5, 0.5, hub);
     const hubRing = [];
-    for (let k = 0; k <= 8; k++) { const a = (k / 8) * Math.PI * 2; hubRing.push(trim.v(cx, 0.33 + Math.sin(a) * 0.2, z + Math.cos(a) * 0.2, 0, 0, hub)); }
-    for (let k = 0; k < 8; k++) trim.tri(cc, hubRing[k], hubRing[k + 1], sx, 0, 0);
+    for (let k = 0; k <= 6; k++) { const a = (k / 6) * Math.PI * 2; hubRing.push(trim.v(cx, 0.33 + Math.sin(a) * 0.2, z + Math.cos(a) * 0.2, 0, 0, hub)); }
+    for (let k = 0; k < 6; k++) trim.tri(cc, hubRing[k], hubRing[k + 1], sx, 0, 0);
   }
   const out = [paint.geometry(), trim.geometry()];
   out.forEach((g) => { g.userData.shared = true; });
@@ -382,4 +478,5 @@ export function parkedCarGeometry(shape) {
 export const PROP_BASE = {
   lawnTree: 'ground', manhole: 'road', ac: 'wall', wheelieBin: 'sidewalk',
   picket: 'ground', hedge: 'ground', lowWall: 'ground', shrub: 'ground', flowerbed: 'ground', shed: 'ground', swing: 'ground', bbq: 'ground', clothesline: 'ground', fountain: 'ground', flagpole: 'ground', paving: 'ground',
+  bays: 'ground', lawn: 'ground', court: 'ground', hoop: 'ground', dumpster: 'ground', pallets: 'ground', drums: 'ground', chainlink: 'ground', picnic: 'ground', stain: 'ground',
 };

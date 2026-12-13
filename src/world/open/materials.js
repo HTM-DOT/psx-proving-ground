@@ -718,6 +718,22 @@ export function createOpenMaterials(tf) {
   const shopTex = texFromImg(paintStorefrontAtlas(), true);
   if (shopTex) { shopTex.wrapT = THREE.ClampToEdgeWrapping; shopTex.generateMipmaps = false; shopTex.minFilter = THREE.NearestFilter; }
   mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010 });
+  // a shop's windows glow at night only while it is open: each storefront carries its hours
+  // (from midnight, past 24 runs on after midnight) and the material knows the time of day
+  const sf = mats.storefront, sfCompile = sf.onBeforeCompile, sfKey = sf.customProgramCacheKey;
+  const hourU = { value: 12 };
+  sf.userData.hour = hourU;
+  sf.onBeforeCompile = function (shader, renderer) {
+    if (sfCompile) sfCompile.call(this, shader, renderer);
+    shader.uniforms.uShopHour = hourU;
+    shader.vertexShader = 'attribute vec2 hours;\nuniform float uShopHour;\nvarying float vShopOpen;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nvShopOpen = ((uShopHour >= hours.x && uShopHour < hours.y) || uShopHour + 24.0 < hours.y) ? 1.0 : 0.0;');
+    // a shut shop's window goes dark as night falls (the emissive colour rises with the night)
+    shader.fragmentShader = 'varying float vShopOpen;\n' + shader.fragmentShader.replace('#include <map_fragment>',
+      '#include <map_fragment>\ndiffuseColor.rgb *= 1.0 - (1.0 - vShopOpen) * clamp(emissive.r * 3.0, 0.0, 1.0) * 0.7;').replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= mix(0.08, 1.6, vShopOpen);');
+  };
+  sf.customProgramCacheKey = function () { return (sfKey ? sfKey.call(this) : '') + '_hours'; };
   mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a });
   mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
   mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 64, 64), false), ...vc });
