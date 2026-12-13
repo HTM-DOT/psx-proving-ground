@@ -116,6 +116,42 @@ describe('ambient traffic', () => {
     expect(at).toBeLessThan(npc); // the player standing there gets honked at sooner
     expect(kind).toBe('player');
   });
+  it('slows and pulls over toward the curb for a police car coming up behind with its siren on', () => {
+    const t = createTraffic(region, null, { count: 40, seed: 5, onPromote: () => false });
+    for (let f = 0; f < 5; f++) t.update(0, 0, DT, null);
+    const c0 = t.cars().find((c) => c.speed > 5 && region.roads.edges[c.edgeId].kind !== 'highway' && c.len - c.s > 60);
+    expect(c0).toBeTruthy();
+    const fx = -Math.sin(c0.yaw), fz = -Math.cos(c0.yaw), rx = Math.cos(c0.yaw), rz = -Math.sin(c0.yaw);
+    const x0 = c0.x, z0 = c0.z;
+    let c = c0;
+    for (let f = 0; f < 60 * 2; f++) {
+      // the siren follows 20 m behind it, closing in
+      const siren = { x: c.x - fx * 20, z: c.z - fz * 20, vx: fx * 15, vz: fz * 15 };
+      t.update(0, 0, DT, null, [], [], [siren]);
+      c = t.cars().find((o) => o.id === c0.id);
+    }
+    expect(c.yielding).toBe(true);
+    expect(c.speed).toBeLessThan(3);
+    expect(c.pull).toBeGreaterThan(0.9);
+    // shifted to its right of where its lane would put it
+    expect((c.x - x0) * rx + (c.z - z0) * rz).toBeGreaterThan(0.5);
+    // once the siren has gone it carries on
+    for (let f = 0; f < 60 * 6; f++) t.update(0, 0, DT, null);
+    c = t.cars().find((o) => o.id === c0.id);
+    expect(c.yielding).toBe(false);
+    expect(c.pull).toBeLessThan(0.05);
+    expect(c.speed).toBeGreaterThan(4);
+  });
+
+  it('ignores a police car driving away from it', () => {
+    const t = createTraffic(region, null, { count: 40, seed: 5, onPromote: () => false });
+    for (let f = 0; f < 5; f++) t.update(0, 0, DT, null);
+    const c0 = t.cars().find((c) => c.speed > 5 && region.roads.edges[c.edgeId].kind !== 'highway');
+    const fx = -Math.sin(c0.yaw), fz = -Math.cos(c0.yaw);
+    for (let f = 0; f < 30; f++) t.update(0, 0, DT, null, [], [], [{ x: c0.x + fx * 15, z: c0.z + fz * 15, vx: fx * 15, vz: fz * 15 }]);
+    expect(t.cars().find((o) => o.id === c0.id).yielding).toBe(false);
+  });
+
   it('promotes a car the player touches, or leaves it alone when the pool is full', () => {
     for (const accept of [true, false]) {
       const calls = [];

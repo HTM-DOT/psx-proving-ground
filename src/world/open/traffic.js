@@ -24,6 +24,10 @@ const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
 // and after PASS_AFTER s pulls into the oncoming lane to go round if it is clear
 export const HONK_AFTER = 1.2, HONK_EVERY = 2.6, HONK_MAX = 4, PASS_AFTER = 4.5;
 const PASS_RATE = 1 / 1.4; // lane change takes 1.4 s
+// making way for the police: cars a siren is heading for within YIELD_R m slow to YIELD_SPEED and
+// edge PULL_OVER m toward the curb, and stay that way YIELD_HOLD s after it stops coming at them
+export const YIELD_R = 45, YIELD_SPEED = 2.5, YIELD_HOLD = 2.5;
+const PULL_OVER = 0.9;
 
 /** Lateral offset from road centre line to the right-hand travel lane. */
 export function laneOffset(edge) {
@@ -127,6 +131,11 @@ export function createTraffic(region, scene, opts) {
       const l = Math.hypot(fx, fz) || 1, sh = 2 * laneOffset(e) * smooth(c.lat);
       c.x += (fz / l) * sh; c.z -= (fx / l) * sh;
     }
+    if (c.pull > 0) {
+      // making way for a siren: over to the right, toward the curb
+      const l = Math.hypot(fx, fz) || 1, sh = PULL_OVER * smooth(c.pull);
+      c.x -= (fz / l) * sh; c.z += (fx / l) * sh;
+    }
     c.yaw = Math.atan2(-fx, -fz) + c.steer; // cars face (-sin yaw, -cos yaw)
   }
   const smooth = (t) => t * t * (3 - 2 * t);
@@ -158,7 +167,7 @@ export function createTraffic(region, scene, opts) {
     for (let attempt = 0; attempt < 12; attempt++) {
       const id = cand[Math.floor(rng() * cand.length)];
       const e = edges[id];
-      const c = { id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, s: 0, speed: 0, stop: 0, waited: false, x: 0, z: 0, yaw: 0, shape: 0, color: 0, held: 0, honks: 0, lat: 0, passUntil: -1, steer: 0 };
+      const c = { id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, s: 0, speed: 0, stop: 0, waited: false, x: 0, z: 0, yaw: 0, shape: 0, color: 0, held: 0, honks: 0, lat: 0, passUntil: -1, steer: 0, yieldT: 0, pull: 0 };
       c.s = rng() * laneLen(c);
       place(c);
       const dd = Math.hypot(c.x - px, c.z - pz);
@@ -258,6 +267,12 @@ export function createTraffic(region, scene, opts) {
     if (c.lat > 0 && c.lat < 1 && wantLat === 1) target = Math.max(target, Math.min(free, 3)); // creep out round it
     const dl = (c.lat - lat0) * 2 * laneOffset(e) * 1.5; // d(shift)/dt-ish, smooth() peaks at 1.5
     c.steer = c.speed > 0.3 && dt > 0 ? Math.max(-0.35, Math.min(0.35, Math.atan2(dl / dt, Math.max(c.speed, 2)))) : 0;
+    // a police car coming with its siren on: slow right down and pull over until it has gone by
+    c.yieldT = Math.max(0, c.yieldT - dt);
+    if (c.yieldT > 0 && c.lat <= 0) target = Math.min(target, YIELD_SPEED);
+    const pull0 = c.pull;
+    c.pull += Math.max(-dt / 1.2, Math.min(dt / 1.2, (c.yieldT > 0 && c.lat <= 0 ? 1 : 0) - c.pull));
+    if (c.pull !== pull0 && c.speed > 0.3) c.steer -= Math.max(-0.25, Math.min(0.25, Math.atan2((c.pull - pull0) * PULL_OVER * 1.5 / dt, Math.max(c.speed, 2))));
     if (c.stop > 0) { c.stop -= dt; target = 0; c.speed = 0; }
     c.speed += Math.max(-8 * dt, Math.min(3 * dt, target - c.speed));
     c.speed = Math.max(0, c.speed);
@@ -276,7 +291,7 @@ export function createTraffic(region, scene, opts) {
       let blocked = false;
       for (let i = 0; i < cars.length; i++) { const o = cars[i]; if (o.edgeId === next.id && o.dir === dir && o.s < ENTRY_CLEAR) { blocked = true; break; } }
       if (blocked) { c.speed = 0; return; } // wait for space
-      c.edgeId = next.id; c.dir = dir; c.s = 0; c.waited = false; c.lat = 0; c.passUntil = -1; c.steer = 0;
+      c.edgeId = next.id; c.dir = dir; c.s = 0; c.waited = false; c.lat = 0; c.passUntil = -1; c.steer = 0; c.pull = 0;
     }
   }
 
@@ -397,9 +412,21 @@ export function createTraffic(region, scene, opts) {
    * walkers: people in the road ({x, z, player?}); cars stop for them as for a stopped car.
    * Returns this frame's events: `{type:'honk', id, x, z, long, at:'walker'|'player'|'playercar'|'car', ox, oz}`.
    */
-  function update(px, pz, dt, playerSim, otherSims, walkers) {
+  /** Cars a siren is coming up to (from behind or head on) make way for it for a few seconds. */
+  function hearSirens(sirens) {
+    for (const c of cars) {
+      for (const sr of sirens) {
+        const dx = c.x - sr.x, dz = c.z - sr.z, d = Math.hypot(dx, dz), v = Math.hypot(sr.vx, sr.vz);
+        if (d > YIELD_R || v < 4) continue;
+        if ((dx * sr.vx + dz * sr.vz) / (d * v || 1) > 0.5) { c.yieldT = YIELD_HOLD; break; } // it is heading our way
+      }
+    }
+  }
+
+  function update(px, pz, dt, playerSim, otherSims, walkers, sirens) {
     simTime += dt;
     events.length = 0;
+    if (sirens && sirens.length) hearSirens(sirens);
     const fx = playerSim ? -Math.sin(playerSim.yaw || 0) : 0, fz = playerSim ? -Math.cos(playerSim.yaw || 0) : 0;
     refreshCandidates(px, pz);
     // a fresh pool or a teleport: fill the streets around the player for a moment (the screen
@@ -458,7 +485,7 @@ export function createTraffic(region, scene, opts) {
   return {
     update,
     take,
-    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz, held: c.held, passing: c.lat, len: laneLen(c) })),
+    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz, held: c.held, passing: c.lat, len: laneLen(c), yielding: c.yieldT > 0, pull: c.pull })),
     /** How dark it is (0 day .. 1 night): the lamps on the far cars light up, the near models switch their headlights on. */
     setNight(n) {
       if (lensMat) lensMat.color.setScalar(0.3 + 0.75 * n);
