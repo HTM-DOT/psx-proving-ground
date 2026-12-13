@@ -3089,6 +3089,76 @@ import './game/survival_and_photomode.js';
       pipe.renderer.render(pipe.scene, pipe.camera);
     }
 
+    let proofShotActive = false;
+    window.__FORGE_PROOF__ = {
+      getShots: function () {
+        return [
+          { id: 'avenue',   label: '01 AVENUE SCALE & TRAFFIC' },
+          { id: 'junction', label: '02 SIGNALIZED JUNCTION & POLES' },
+          { id: 'npcs',     label: '03 ARTICULATED NPCs & ATLAS' },
+          { id: 'skyline',  label: '04 SKYLINE & 128m GLASS TOWERS' },
+          { id: 'horizon',  label: '05 NORTH RIDGE / SOUTH OCEAN' },
+          { id: 'night',    label: '06 DUSK & URBAN EMISSIVES' },
+        ];
+      },
+      setShot: function (id) {
+        if (!id) { proofShotActive = false; return; }
+        proofShotActive = true;
+        if (titleScreen && titleScreen.close) titleScreen.close();
+        if (currentMapId !== 'cityCross') switchMap('cityCross');
+        if (!track || !track.region) return;
+        const r = track.region;
+        const aveEdge = r.roads.edges.find((e) => e.kind === 'avenue') || r.roads.edges[0];
+        const cx = 0, cz = 0;
+        let cam = [0, 10, 24], look = [0, 2, 0];
+        if (id === 'avenue' && aveEdge) {
+          const p0 = aveEdge.pts[Math.floor(aveEdge.pts.length * 0.4)];
+          const p1 = aveEdge.pts[Math.min(aveEdge.pts.length - 1, Math.floor(aveEdge.pts.length * 0.4) + 1)];
+          const dx = p1.x - p0.x, dz = p1.z - p0.z, dl = Math.hypot(dx, dz) || 1;
+          const ux = dx / dl, uz = dz / dl, rx = -uz, rz = ux;
+          const gy = track.sampleHeight(p0.x, p0.z);
+          cam = [p0.x - ux * 13 + rx * 4.5, gy + 4.4, p0.z - uz * 13 + rz * 4.5];
+          look = [p0.x + ux * 18 + rx * 2.5, gy + 2.4, p0.z + uz * 18 + rz * 2.5];
+        } else if (id === 'junction') {
+          const n = r.roads.nodes.find((nd) => Math.hypot(nd.x, nd.z) < 260) || r.roads.nodes[0];
+          const gy = track.sampleHeight(n.x, n.z);
+          cam = [n.x - 21, gy + 7.2, n.z + 21];
+          look = [n.x + 2, gy + 4.0, n.z - 2];
+        } else if (id === 'npcs') {
+          const list = people ? people.people() : [];
+          const a = list[0] || { x: cx, z: cz };
+          const gy = track.sampleHeight(a.x, a.z);
+          cam = [a.x - 3.6, gy + 1.5, a.z - 3.6];
+          look = [a.x, gy + 1.0, a.z];
+        } else if (id === 'skyline') {
+          const gy = track.sampleHeight(cx, cz);
+          cam = [cx - 120, gy + 56, cz + 140];
+          look = [cx + 10, gy + 28, cz - 10];
+        } else if (id === 'horizon') {
+          const gy = track.sampleHeight(0, 1400);
+          cam = [0, gy + 26, 1400];
+          look = [0, gy + 10, 600];
+        } else if (id === 'night') {
+          if (typeof applyWeather === 'function') applyWeather('night');
+          if (track.setAtmosphere) track.setAtmosphere(1);
+          const gy = track.sampleHeight(cx, cz);
+          cam = [cx - 48, gy + 14, cz + 56];
+          look = [cx + 6, gy + 12, cz - 12];
+        }
+        if (id !== 'night' && typeof applyWeather === 'function') applyWeather('day');
+        if (id !== 'night' && track.setAtmosphere) track.setAtmosphere(0);
+        for (let i = 0; i < 40; i++) {
+          track.update(cam[0], cam[2], 0);
+          if (traffic) traffic.update(cam[0], cam[2], 1 / 30, null);
+          if (people) people.update(cam[0], cam[2], 1 / 30, 9.5 * 60 + i / 60, [], null);
+        }
+        pipe.camera.position.set(cam[0], cam[1], cam[2]);
+        pipe.camera.lookAt(look[0], look[1], look[2]);
+        pipe.camera.updateMatrixWorld(true);
+        pipe.renderer.render(pipe.scene, pipe.camera);
+      }
+    };
+
     if (import.meta.env.DEV) window.__PSX__ = { // debug hook, dev builds only
       pipe: pipe,
       closeTitle: function () { titleScreen.close(); },

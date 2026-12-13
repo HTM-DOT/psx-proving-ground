@@ -1,7 +1,7 @@
 // Road-graph pursuit for AI cars on the open map: A* between the road nodes nearest to the
 // car and to its target, then follow the edge polylines; straight at the target once close.
 
-const NEAR = 70, REACH = 12, REPLAN_SEC = 1.0, OFF_ROUTE = 45;
+const NEAR = 70, REACH = 12, REPLAN_SEC = 1.0, OFF_ROUTE = 160;
 
 export function createRouter(roads) {
   const byId = new Map(roads.nodes.map((n) => [n.id, n]));

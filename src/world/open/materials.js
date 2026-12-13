@@ -50,6 +50,31 @@ function setPx(img, x, y, c, a = 1) {
 function rect(img, x, y, w, h, c, a = 1) { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) setPx(img, i, j, c, a); }
 const shade = (c, k) => c.map((v) => Math.max(0, Math.min(255, v * k)));
 
+/**
+ * Seamless heightfield + directional top-left gradient relief (matches psx_pipeline.js craft).
+ * Modulates existing pixel luminance in place so tiling stays seamless while surfaces feel tactile.
+ */
+export function applyDirectionalRelief(img, strength, base, octaves, seed) {
+  const { w, h, data } = img;
+  const hf = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) hf[y * w + x] = tileFbm(x, y, w, base, octaves, seed);
+  for (let y = 0; y < h; y++) {
+    const yn = (y + 1) % h;
+    for (let x = 0; x < w; x++) {
+      const xn = (x + 1) % w;
+      const h0 = hf[y * w + x];
+      const gx = hf[y * w + xn] - h0;
+      const gy = hf[yn * w + x] - h0;
+      // light from top-left (-1, -1): rising slope toward +x/+y catches shadow, falling catches light
+      const k = 1 - (gx + gy) * strength;
+      const i = (y * w + x) * 4;
+      data[i] = Math.max(0, Math.min(255, data[i] * k));
+      data[i + 1] = Math.max(0, Math.min(255, data[i + 1] * k));
+      data[i + 2] = Math.max(0, Math.min(255, data[i + 2] * k));
+    }
+  }
+}
+
 /** Fill with a colour broken up by seamless low-frequency blotches and per-pixel grain. */
 function weathered(img, c, blotch, grain, seed) {
   for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
@@ -63,6 +88,7 @@ function weathered(img, c, blotch, grain, seed) {
 export function paintGround(size = 256) {
   const img = newImg(size, size);
   weathered(img, [206, 206, 206], 0.24, 0.16, 11);
+  applyDirectionalRelief(img, 0.85, 6, 4, 15);
   // grass tufts: short upright strokes, a dark stem under a lit tip, so meadows read as grass
   // and not as a dyed sheet; subtle enough to pass as grit where the tint is pavement grey
   for (let k = 0; k < size * size / 40; k++) {
@@ -84,7 +110,8 @@ export function paintGround(size = 256) {
 /** Asphalt without markings, for junction pads; same grain as the road asphalt. */
 export function paintPlainAsphalt(size = 256) {
   const img = newImg(size, size);
-  weathered(img, [74, 76, 80], 0.3, 0.22, 21);
+  weathered(img, [74, 76, 80], 0.28, 0.2, 21);
+  applyDirectionalRelief(img, 0.75, 8, 4, 29);
   for (let k = 0; k < size * size / 14; k++) { // mineral aggregate
     const x = Math.floor(hashi(k, 1, 22) * size), y = Math.floor(hashi(k, 2, 22) * size);
     setPx(img, x, y, hashi(k, 3, 22) > 0.35 ? [128, 128, 126] : [40, 41, 44], 0.55);
@@ -92,6 +119,106 @@ export function paintPlainAsphalt(size = 256) {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // oil and tyre polish, seamless
     const n = tileFbm(x, y, size, 2, 3, 23);
     if (n > 0.62) setPx(img, x, y, [30, 31, 34], Math.min(0.35, (n - 0.62) * 2.2));
+  }
+  return img;
+}
+
+/**
+ * Multi-lane asphalt for wide avenues (16 m) and highways/rings (18-22 m) with proportional
+ * ~12-15 cm lane markings (2 px at 256 px) so stripes never look 50 cm wide when mapped across u=0..1.
+ */
+export function paintMultiLaneAsphalt(kind = 'avenue', size = 256) {
+  const img = newImg(size, size);
+  const seed = kind === 'highway' ? 25 : 24;
+  weathered(img, [68, 70, 75], 0.24, 0.2, seed);
+  applyDirectionalRelief(img, 0.7, 8, 4, seed + 17);
+  // mineral aggregate
+  for (let k = 0; k < size * size / 14; k++) {
+    const x = Math.floor(hashi(k, 1, seed + 1) * size), y = Math.floor(hashi(k, 2, seed + 1) * size);
+    setPx(img, x, y, hashi(k, 3, seed + 1) > 0.35 ? [122, 122, 120] : [36, 38, 41], 0.52);
+  }
+  // subtle tyre-wear tracks in the travel lanes (seamless along Y)
+  const tracks = kind === 'highway' ? [0.18, 0.35, 0.65, 0.82] : [0.28, 0.36, 0.64, 0.72];
+  for (let y = 0; y < size; y++) {
+    for (const tr of tracks) {
+      const cx = Math.round(tr * size);
+      for (let dx = -5; dx <= 5; dx++) {
+        const fall = 1 - Math.abs(dx) / 6;
+        setPx(img, cx + dx, y, [42, 44, 48], 0.14 * fall);
+      }
+    }
+  }
+  const S = (v) => Math.max(1, Math.round((v * size) / 256));
+  const lineW = S(2);
+  const white = [226, 224, 214];
+  const yellow = [222, 182, 58];
+  const paintLine = (x0, y0, w, h, col) => {
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
+      const wear = 0.72 + 0.22 * hashi(x, y, seed + 9);
+      setPx(img, x, y, col, wear);
+    }
+  };
+  // outer edge lines (shoulder / parking boundary)
+  const edgeOff = kind === 'highway' ? S(14) : S(26);
+  paintLine(edgeOff, 0, lineW, size, white);
+  paintLine(size - edgeOff - lineW, 0, lineW, size, white);
+  // double yellow centre divider
+  const mid = Math.floor(size / 2);
+  paintLine(mid - lineW - 1, 0, lineW, size, yellow);
+  paintLine(mid + 2, 0, lineW, size, yellow);
+  // dashed white lane dividers on highways / rings
+  if (kind === 'highway') {
+    const laneXs = [Math.round(size * 0.28), Math.round(size * 0.72)];
+    const dashPeriod = Math.floor(size / 4);
+    const dashLen = Math.floor(dashPeriod * 0.42);
+    for (const lx of laneXs) {
+      for (let y = 0; y < size; y += dashPeriod) paintLine(lx, y, lineW, dashLen, white);
+    }
+  }
+  return img;
+}
+
+/** Leaf-cluster foliage texture for rural trees and hedges (tinted by vertex/instance color). */
+export function paintFoliage(size = 64) {
+  const img = newImg(size, size);
+  weathered(img, [168, 184, 152], 0.28, 0.14, 131);
+  applyDirectionalRelief(img, 1.1, 4, 3, 132);
+  for (let k = 0; k < size * size / 24; k++) {
+    const cx = Math.floor(hashi(k, 1, 133) * size), cy = Math.floor(hashi(k, 2, 133) * size);
+    const r = 1 + Math.floor(hashi(k, 3, 133) * 2.5);
+    const lit = hashi(k, 4, 133) > 0.45;
+    const col = lit ? [220, 232, 198] : [96, 114, 86];
+    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
+      if (dx * dx + dy * dy <= r * r) setPx(img, cx + dx, cy + dy, col, 0.45);
+    }
+  }
+  return img;
+}
+
+/** Seamless coastal water ripples with PSX specular glints. */
+export function paintWater(size = 128) {
+  const img = newImg(size, size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const n1 = tileFbm(x, y, size, 4, 3, 141);
+    const wave = Math.sin((y / size) * Math.PI * 2 * 6 + n1 * 5.2) * 0.5 + 0.5;
+    const k = 0.76 + 0.34 * wave + (n1 - 0.5) * 0.2;
+    setPx(img, x, y, shade([54, 108, 136], k));
+    if (wave > 0.88 && n1 > 0.54) setPx(img, x, y, [176, 212, 224], 0.45);
+  }
+  applyDirectionalRelief(img, 0.65, 6, 3, 142);
+  return img;
+}
+
+/** Brushed painted metal / weathered surface for generic props and lamps (tinted by vertex color). */
+export function paintProps(size = 64) {
+  const img = newImg(size, size);
+  weathered(img, [224, 224, 222], 0.16, 0.12, 151);
+  applyDirectionalRelief(img, 0.6, 4, 3, 152);
+  for (let k = 0; k < size * 2; k++) {
+    const x = Math.floor(hashi(k, 1, 153) * size), y = Math.floor(hashi(k, 2, 153) * size);
+    const len = 3 + Math.floor(hashi(k, 3, 153) * 6);
+    const c = hashi(k, 4, 153) > 0.5 ? [246, 246, 244] : [168, 168, 166];
+    for (let i = 0; i < len; i++) setPx(img, x + i, y, c, 0.25);
   }
   return img;
 }
@@ -127,22 +254,49 @@ function windowAt(img, x, y, w, h, c, lit, panes) {
 export function paintFacade(kind, size = 64) {
   const c = FACADE[kind] || FACADE.office;
   const img = newImg(size, size), s = size / 64, wall = rgb(c.wall);
-  weathered(img, wall, kind === 'glass' ? 0.12 : 0.18, 0.1, kind.length * 31);
+  weathered(img, wall, kind === 'glass' ? 0.1 : 0.18, 0.1, kind.length * 31);
+  if (kind !== 'glass') applyDirectionalRelief(img, 0.55, 4, 3, kind.length * 47 + 3);
   const S = (v) => Math.round(v * s);
-  if (kind === 'glass') { // curtain wall: tall panes, mullions, a dark spandrel at the floor line
-    for (let j = 0; j < S(50); j++) rect(img, 0, S(2) + j, size, 1, shade(rgb(c.glass), 1.2 - 0.4 * (j / S(50))));
-    rect(img, 0, S(52), size, S(12), shade(wall, 0.9));
-    rect(img, 0, S(52), size, 1, shade(wall, 1.3));
-    for (const mx of [S(15), S(47)]) { rect(img, mx, 0, S(2), size, rgb(c.frame)); rect(img, mx + S(2), 0, 1, size, shade(rgb(c.frame), 1.6)); }
-    for (let j = 0; j < S(50); j++) { const rx = S(8) + Math.floor(j * 0.7); setPx(img, rx, S(2) + j, [230, 238, 245], 0.3); setPx(img, rx + S(32), S(2) + j, [230, 238, 245], 0.3); }
-    if (hashi(1, 1, 5) > 0) rect(img, S(36), S(30), S(10), S(6), rgb(c.lit), 0.85); // one lit office
+  if (kind === 'glass') { // curtain wall: tall tinted panes, bevelled mullions, architectural spandrel
+    for (let j = 0; j < S(50); j++) {
+      const sky = 1.22 - 0.44 * (j / S(50));
+      rect(img, 0, S(2) + j, size, 1, shade(rgb(c.glass), sky));
+    }
+    // subtle interior ceiling/blind depth bands without a repetitive lit rectangle
+    for (let j = S(6); j < S(46); j += S(8)) rect(img, 0, j, size, 1, shade(rgb(c.glass), 0.82), 0.45);
+    rect(img, 0, S(52), size, S(12), shade(wall, 0.88));
+    rect(img, 0, S(52), size, 1, shade(wall, 1.35));
+    rect(img, 0, S(57), size, 1, shade(wall, 0.65));
+    for (const mx of [S(15), S(47)]) {
+      rect(img, mx, 0, S(2), size, rgb(c.frame));
+      rect(img, mx + S(2), 0, 1, size, shade(rgb(c.frame), 1.65));
+    }
+    for (let j = 0; j < S(50); j++) {
+      const rx = S(6) + Math.floor(j * 0.65);
+      setPx(img, rx, S(2) + j, [230, 238, 245], 0.28);
+      setPx(img, rx + 1, S(2) + j, [230, 238, 245], 0.14);
+      setPx(img, rx + S(32), S(2) + j, [230, 238, 245], 0.28);
+    }
   } else if (kind === 'office' || kind === 'office-lit') {
-    rect(img, 0, S(58), size, S(6), shade(wall, 0.85)); // floor band
-    rect(img, 0, S(58), size, 1, shade(wall, 1.15));
-    windowAt(img, S(12), S(14), S(40), S(30), c, kind === 'office-lit', false);
-    rect(img, S(31), S(14), S(2), S(30), rgb(c.frame));
+    // 2x2 architectural bay grid with varied lit/dark windows and spandrel ledges
+    const half = size >> 1;
+    for (let row = 0; row < 2; row++) {
+      const y0 = row * half;
+      rect(img, 0, y0 + half - S(4), size, S(4), shade(wall, 0.82)); // floor spandrel
+      rect(img, 0, y0 + half - S(4), size, 1, shade(wall, 1.2));
+      rect(img, 0, y0 + half - 1, size, 1, shade(wall, 0.65));
+      for (let col = 0; col < 2; col++) {
+        const x0 = col * half;
+        const isLit = kind === 'office-lit' && ((row + col) % 2 === 0 || hashi(col + 3, row + 7, 19) > 0.62);
+        windowAt(img, x0 + S(5), y0 + S(6), half - S(10), half - S(15), c, isLit, false);
+        rect(img, x0 + (half >> 1), y0 + S(6), 1, half - S(15), rgb(c.frame));
+      }
+    }
   } else if (kind === 'house') {
-    for (let j = 0; j < size; j += S(6)) rect(img, 0, j, size, 1, shade(wall, 0.9)); // siding boards
+    for (let j = 0; j < size; j += S(6)) {
+      rect(img, 0, j, size, 1, shade(wall, 0.84)); // siding board shadow
+      rect(img, 0, j + 1, size, 1, shade(wall, 1.08), 0.5); // lit lip
+    }
     windowAt(img, S(20), S(16), S(24), S(26), c, false, true);
     rect(img, S(14), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); rect(img, S(46), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); // shutters
   } else if (kind === 'metal') { // corrugated sheet: 16 ridges, lit on one side
@@ -167,6 +321,7 @@ export function paintFacade(kind, size = 64) {
 export function paintRoof(size = 128) {
   const img = newImg(size, size);
   weathered(img, [92, 88, 84], 0.3, 0.28, 31);
+  applyDirectionalRelief(img, 0.75, 6, 3, 35);
   for (let k = 0; k < size * size / 10; k++) {
     const x = Math.floor(hashi(k, 1, 32) * size), y = Math.floor(hashi(k, 2, 32) * size);
     setPx(img, x, y, hashi(k, 3, 32) > 0.5 ? [140, 134, 126] : [56, 54, 52], 0.5);
@@ -179,6 +334,7 @@ export function paintRoof(size = 128) {
 export function paintSidewalk(size = 64) {
   const img = newImg(size, size);
   weathered(img, [176, 174, 168], 0.22, 0.16, 41);
+  applyDirectionalRelief(img, 0.65, 4, 3, 45);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // darker slab edges, a lit top-left lip
     if (x === 0 || y === 0) setPx(img, x, y, [92, 90, 86], 0.85);
     else if (x === 1 || y === 1) setPx(img, x, y, [206, 204, 198], 0.5);
@@ -275,10 +431,11 @@ export function paintFloor(kind, size = 64) {
     const t = size / 4;
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
       const dark = (Math.floor(x / t) + Math.floor(y / t)) % 2 === 1;
-      setPx(img, x, y, dark ? [70, 74, 78] : [214, 210, 198]);
-      if (x % t === 0 || y % t === 0) setPx(img, x, y, [120, 118, 112], 0.7);
+      const g = (hashi(x, y, 101) - 0.5) * 0.08;
+      setPx(img, x, y, shade(dark ? [66, 70, 74] : [214, 210, 198], 1 + g));
+      if (x % t === 0 || y % t === 0) setPx(img, x, y, [112, 110, 104], 0.75);
+      else if (x % t === 1 || y % t === 1) setPx(img, x, y, [232, 228, 218], 0.25);
     }
-    weathered(img, [150, 146, 136], 0.0, 0.05, 101);
   } else if (kind === 'wood') {
     weathered(img, [150, 104, 64], 0.12, 0.1, 103);
     const pw = size / 8;
@@ -314,8 +471,10 @@ function texFromImg(img, repeat) {
   c.getContext('2d').putImageData(new ImageData(img.data, img.w, img.h), 0, 0);
   const t = new THREE.CanvasTexture(c);
   t.magFilter = THREE.NearestFilter;
-  t.minFilter = THREE.NearestMipmapNearestFilter;
+  t.minFilter = repeat ? THREE.NearestMipmapNearestFilter : THREE.NearestFilter;
+  t.generateMipmaps = !!repeat;
   if (repeat) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
+  else { t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping; }
   own.add(t);
   return t;
 }
@@ -324,10 +483,15 @@ function texFromImg(img, repeat) {
 export function createOpenMaterials(tf) {
   const vc = { vertexColors: true };
   const facade = (kind) => texFromImg(paintFacade(kind, 64), true);
+  const propsTex = texFromImg(paintProps(64), true);
+  const waterTex = texFromImg(paintWater(128), true);
+  if (waterTex) waterTex.repeat.set(48, 48);
   const mats = {
     terrain: makeMat({ map: texFromImg(paintGround(256), true), ...vc }),
     // the same asphalt (lanes, edge lines, wear) as the other maps' roads
     road: makeMat({ map: tf && tf.asphalt ? tf.asphalt : null, color: tf && tf.asphalt ? 0xffffff : 0x46484c, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    avenueRoad: makeMat({ map: texFromImg(paintMultiLaneAsphalt('avenue', 256), true), color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    highwayRoad: makeMat({ map: texFromImg(paintMultiLaneAsphalt('highway', 256), true), color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     // tinted to the road asphalt's average tone (~59 grey); 0x909094 left every crossing a dark patch
     junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
@@ -338,9 +502,10 @@ export function createOpenMaterials(tf) {
     wood: makeMat({ map: facade('wood'), ...vc }),
     concrete: makeMat({ map: tf && tf.gridConcrete ? tf.gridConcrete : null, ...vc }),
     roof: makeMat({ map: texFromImg(paintRoof(128), true), ...vc }),
-    props: makeMat({ ...vc }),
-    foliage: makeMat({ ...vc, side: THREE.DoubleSide }),
-    lamp: makeMat({ ...vc, emissive: 0x221a08 }),
+    props: makeMat({ map: propsTex, ...vc }),
+    foliage: makeMat({ map: texFromImg(paintFoliage(64), true), ...vc, side: THREE.DoubleSide }),
+    lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08 }),
+    water: makeMat({ map: waterTex, color: 0xffffff, transparent: true, opacity: 0.86, depthWrite: false }),
   };
   mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });

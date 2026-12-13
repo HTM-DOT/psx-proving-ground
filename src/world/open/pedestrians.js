@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
-import { PARTS, partGeometry, poseParts, lookFor } from '../../game/character.js';
+import { PARTS, partGeometry, poseParts, lookFor, getCharacterTexture } from '../../game/character.js';
 import { walkRoute, routeAt, residentsNear, daySchedule, stateAt, obstacleGrid, CLOCK_RATE, DAY } from './people.js';
+import { streetscape, signalPhase } from './streetscape.js';
 
 // The people on the streets near the player. Every resident has a day (people.js); the few whose
 // day puts them outdoors near the player are brought to life here as walkers that follow their
-// route on the sidewalks, wait for cars at crossings, sit on benches and café chairs, stand at bus
-// stops, jump away from cars, get knocked down by fast ones and go in through their door.
-// Everyone is drawn with one InstancedMesh per body part.
+// route on the sidewalks, obey traffic signals and oncoming cars at crossings, steer smoothly
+// around furniture with lookahead, react to horns/crashes/rain, sit naturally on benches and café
+// chairs, jump away from fast cars, get knocked down on impact and enter/exit doors.
+// Drawn with one InstancedMesh per articulated body part using the PSX 128x128 character atlas.
 
 const HOME_RADIUS = 440; // residents whose home is this close may be about
 const LIVE = 150; // people are simulated this close to the player
@@ -15,6 +17,7 @@ const POP_IN = 70; // and only appear from nowhere farther than this (doors are 
 const DRAW = 110, MAX_DRAWN = 120, MAX_LIVE = 300;
 const R = 0.3; // body radius
 const RUN = 4.6;
+const SEP_CELL = 4; // 4x4 m spatial grid for O(N) pedestrian separation & social glances
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color();
@@ -26,11 +29,22 @@ const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color()
  */
 export function createPedestrians(region, scene, opts = {}) {
   const ground = opts.ground || region.ground;
+  const S = streetscape(region);
+  const signalNodes = S.signalNodes || new Set();
+  const roadNodes = region.roads && region.roads.nodes ? region.roads.nodes : [];
   const homes = new Map(); // chunk -> residents
   const schedules = new Map(); // resident id -> {day, acts}
   const live = new Map(); // resident id -> agent
   const obstacles = obstacleGrid(region);
   let candidates = [], candAt = null, evalTimer = 0, filled = false;
+  let simTime = 0;
+
+  // reusable scratch containers for zero-allocation hot loop
+  const activeList = [];
+  const drawPairs = [];
+  const drawn = [];
+  const sepGrid = new Map();
+  const poseMod = { sit: 0, headYaw: 0 };
 
   function schedule(res, day) {
     let s = schedules.get(res.id);
@@ -42,19 +56,28 @@ export function createPedestrians(region, scene, opts = {}) {
     return s.routes[k];
   }
 
+  /** Nearest signalized intersection node within 24 m of a crosswalk, or -1. */
+  function nearSignalNode(x, z) {
+    let best = -1, bd = 24;
+    for (const id of signalNodes) {
+      const n = roadNodes[id];
+      if (!n) continue;
+      const d = Math.hypot(n.x - x, n.z - z);
+      if (d < bd) { bd = d; best = id; }
+    }
+    return best;
+  }
+
   /** Where a resting person sits or stands at a spot, and which way they face. */
   function seat(res, place) {
     if (place.spot === 'bench') {
       const u = (res.id % 2 ? 0.42 : -0.42), y = place.face;
-      // the spot is in front of the bench; the seat is half a metre back from it
       return { x: place.x + Math.cos(y) * u + Math.sin(y) * 0.58, z: place.z + Math.sin(y) * u - Math.cos(y) * 0.58, yaw: Math.PI - y, sit: 1 };
     }
     if (place.spot === 'cafeTable') {
-      // the chair is 0.62 m from the table centre along the table's local x, facing it
       const y = place.face, c = Math.cos(y), s = Math.sin(y);
       return { x: place.x - c * 0.53, z: place.z - s * 0.53, yaw: Math.atan2(c, s), sit: 1 };
     }
-    // bus stop: a loose line along the curb, facing the road
     const u = ((res.id * 0.37) % 1 - 0.5) * 3, y = place.face;
     return { x: place.x + Math.cos(y) * u, z: place.z + Math.sin(y) * u, yaw: Math.PI - y + (((res.id * 0.71) % 1) - 0.5) * 0.8, sit: 0 };
   }
@@ -62,7 +85,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function spawn(res, s, k, walked) {
     const acts = s.acts, act = acts[k];
     const look = lookFor(res.look);
-    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null };
+    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null };
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
     const d = walked * res.speed;
@@ -84,7 +107,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function evaluate(px, pz, minute, camFx, camFz) {
     if (!candAt || Math.hypot(px - candAt.x, pz - candAt.z) > 60) { candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => Math.hypot(p.home.x - px, p.home.z - pz) - Math.hypot(q.home.x - px, q.home.z - pz)); candAt = { x: px, z: pz }; }
     const day = Math.floor(minute / DAY), m = minute - day * DAY;
-    let budget = filled ? 120 : 3000; // schedules and routes worked out per call
+    let budget = filled ? 120 : 3000;
     for (const res of candidates) {
       if (live.has(res.id)) continue;
       if (live.size >= MAX_LIVE) break;
@@ -95,14 +118,12 @@ export function createPedestrians(region, scene, opts = {}) {
       const st = stateAt(s.acts, m);
       if (st.k === 0 || st.walked === Infinity) continue;
       const from = s.acts[st.k - 1].place, to = s.acts[st.k].place;
-      // a quick test on the straight line between the two places before working out the route
       if (distToSeg(px, pz, from.x, from.z, to.x, to.z) > LIVE + 60) continue;
       if (s.routes[st.k] === undefined) budget -= 2;
       const a = spawn(res, s, st.k, st.walked);
       if (!a) continue;
       const d = Math.hypot(a.x - px, a.z - pz);
       if (d > LIVE) continue;
-      // nobody appears out of thin air in view; walking out of a door is how people arrive
       const justOut = a.mode === 'walk' && a.dist < 1.2;
       const inFront = ((a.x - px) * camFx + (a.z - pz) * camFz) > -10;
       if (filled && !justOut && d < POP_IN && inFront) continue;
@@ -114,57 +135,113 @@ export function createPedestrians(region, scene, opts = {}) {
 
   /** Is a car about to cross this stretch of road? */
   function roadBusy(x, z, cars) {
-    for (const c of cars) {
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
       const dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz);
       const v = Math.hypot(c.vx, c.vz);
-      if (d < 4.5 && v > 0.5) return true;
-      if (d > 22 || v < 2) continue;
-      if ((dx * c.vx + dz * c.vz) / (d * v) > 0.55) return true; // heading this way
+      if (d < 5.0 && v > 0.5) return true;
+      if (d > 24 || v < 2) continue;
+      if ((dx * c.vx + dz * c.vz) / (d * v) > 0.52) return true;
     }
     return false;
   }
 
+  /** True if a signalized intersection currently forbids pedestrians from stepping onto this crosswalk. */
+  function signalForbidsCrossing(prevPt, nextPt) {
+    const mx = (prevPt.x + nextPt.x) * 0.5, mz = (prevPt.z + nextPt.z) * 0.5;
+    const nodeId = nearSignalNode(mx, mz);
+    if (nodeId < 0) return false;
+    // crosswalk runs along (dx, dz); vehicles crossing it travel perpendicular (-dz, dx)
+    const cdx = nextPt.x - prevPt.x, cdz = nextPt.z - prevPt.z;
+    const carPhase = signalPhase(nodeId, simTime, -cdz, cdx);
+    return carPhase !== 'red';
+  }
+
   const events = [];
 
-  /** Cars: dodge the ones heading for you, get knocked down by the ones that hit you. */
-  function react(a, cars) {
-    for (const c of cars) {
+  /** Cars: dodge the ones heading for you, get knocked down by the ones that hit you, glance at nearby traffic. */
+  function react(a, cars, env) {
+    let wantHead = 0;
+    if (env && env.horn) {
+      const hdx = env.horn.x - a.x, hdz = env.horn.z - a.z, hd = Math.hypot(hdx, hdz);
+      if (hd < 18) {
+        const ang = Math.atan2(-hdx, -hdz) - a.yaw;
+        wantHead = Math.max(-0.85, Math.min(0.85, Math.atan2(Math.sin(ang), Math.cos(ang))));
+        if (a.onRoad || hd < 9) a.panic = Math.max(a.panic, 3.0);
+      }
+    }
+    if (env && env.crash) {
+      const cdx = env.crash.x - a.x, cdz = env.crash.z - a.z, cd = Math.hypot(cdx, cdz);
+      if (cd < 22) {
+        a.panic = Math.max(a.panic, 4.0);
+        if (a.mode === 'rest') a.restLeft = true;
+      }
+    }
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
       const dx = a.x - c.x, dz = a.z - c.z;
-      if (Math.abs(dx) > 14 || Math.abs(dz) > 14) continue;
+      if (Math.abs(dx) > 15 || Math.abs(dz) > 15) continue;
       const v = Math.hypot(c.vx, c.vz);
-      // in the car's own frame: local x across, local z along its length
       const co = Math.cos(c.yaw), si = Math.sin(c.yaw);
       const lx = dx * co - dz * si, lz = dx * si + dz * co;
       if (Math.abs(lx) < c.hw + R && Math.abs(lz) < c.hl + R) {
         if (v > 3.5 && a.down <= 0) {
           a.down = 3.4; a.downYaw = Math.atan2(c.vx, c.vz);
-          a.vx = c.vx * 0.75 + (dx / (Math.hypot(dx, dz) || 1)) * 1.5; a.vz = c.vz * 0.75 + (dz / (Math.hypot(dx, dz) || 1)) * 1.5;
+          const dl = Math.hypot(dx, dz) || 1;
+          a.vx = c.vx * 0.75 + (dx / dl) * 1.5; a.vz = c.vz * 0.75 + (dz / dl) * 1.5;
           a.panic = 0;
           if (a.mode === 'rest') a.restLeft = true;
           events.push({ type: 'hit', speed: v, x: a.x, z: a.z, player: !!c.player });
         } else {
-          // a slow car just nudges: step out of its way
           const ex = c.hw + R - Math.abs(lx), ez = c.hl + R - Math.abs(lz);
           if (ex < ez) { const s = Math.sign(lx) || 1; a.x += co * s * ex; a.z -= si * s * ex; } else { const s = Math.sign(lz) || 1; a.x += si * s * ez; a.z += co * s * ez; }
         }
         continue;
       }
+      if (v > 3 && Math.abs(dx) < 10 && Math.abs(dz) < 10 && wantHead === 0) {
+        const ang = Math.atan2(dx, dz) - a.yaw;
+        wantHead = Math.max(-0.7, Math.min(0.7, Math.atan2(Math.sin(ang), Math.cos(ang))));
+      }
       if (v < 4 || a.dodge > 0 || a.down > 0) continue;
-      // closest approach along the car's path in the next second and a bit
       const t = (dx * c.vx + dz * c.vz) / (v * v);
       if (t < 0 || t > 1.4) continue;
       const cx = dx - c.vx * t, cz = dz - c.vz * t, miss = Math.hypot(cx, cz);
       if (miss > c.hw + 1.4) continue;
-      // jump to the side of the car's path the person is already on
       const sx = -c.vz / v, sz = c.vx / v, side = cx * sx + cz * sz >= 0 ? 1 : -1;
       a.vx = sx * side * 5; a.vz = sz * side * 5; a.dodge = 0.45; a.panic = 5;
       if (a.mode === 'rest') a.restLeft = true;
     }
+    a.headYaw += (wantHead - a.headYaw) * 0.2;
   }
 
-  function stepAgent(a, dt, minute, cars, walker) {
+  /** Predictive lookahead steering around sidewalk furniture so agents curve smoothly instead of snagging. */
+  function lookaheadSteer(a, tx, tz) {
+    const list = obstacles.near(a.x + tx * 1.1, a.z + tz * 1.1);
+    if (!list) return [tx, tz];
+    let sx = 0, sz = 0;
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
+      const dx = o.x - a.x, dz = o.z - a.z;
+      const along = dx * tx + dz * tz;
+      if (along < -0.1 || along > 2.2) continue;
+      const lat = dx * -tz + dz * tx; // + on left of travel
+      const clearance = o.r + R + 0.35;
+      if (Math.abs(lat) < clearance) {
+        const push = (clearance - Math.abs(lat)) / clearance;
+        const side = lat >= 0 ? -1 : 1; // steer opposite to obstacle side
+        sx += -tz * side * push * 0.85;
+        sz += tx * side * push * 0.85;
+      }
+    }
+    if (sx === 0 && sz === 0) return [tx, tz];
+    const rx = tx + sx, rz = tz + sz, rl = Math.hypot(rx, rz) || 1;
+    return [rx / rl, rz / rl];
+  }
+
+  function stepAgent(a, dt, minute, cars, walker, env) {
     a.dodge = Math.max(0, a.dodge - dt);
     a.panic = Math.max(0, a.panic - dt);
+    const rain = !!(env && env.rain);
     if (a.down > 0) {
       a.down -= dt;
       a.x += a.vx * dt; a.z += a.vz * dt;
@@ -172,48 +249,57 @@ export function createPedestrians(region, scene, opts = {}) {
       if (a.down <= 0) { a.panic = 4; a.vx = a.vz = 0; }
       return;
     }
-    if (a.dodge > 0) { a.x += a.vx * dt; a.z += a.vz * dt; a.speed = 5; a.phase += dt * 11; react(a, cars); return; }
+    if (a.dodge > 0) { a.x += a.vx * dt; a.z += a.vz * dt; a.speed = 5; a.phase += dt * 11; react(a, cars, env); return; }
     const acts = a.s.acts, act = acts[a.k], m = minute - a.s.day * DAY;
     if (a.mode === 'rest') {
       a.sit += ((a.seat ? a.seat.sit : 0) - a.sit) * Math.min(1, dt * 4);
       a.speed = 0;
-      if (m >= act.until || a.restLeft) {
-        // on to the next stay
+      if (m >= act.until || a.restLeft || (rain && act.stay === 'sit')) {
         if (a.k + 1 >= acts.length) { a.gone = true; return; }
         a.k++;
         a.route = route(a.res, a.s, a.k);
         a.dist = 0; a.mode = 'walk'; a.restLeft = false;
         if (!a.route) { a.gone = true; return; }
       }
-      react(a, cars);
+      react(a, cars, env);
       return;
     }
     a.sit = Math.max(0, a.sit - dt * 3);
     const r = a.route;
     if (!r) { a.gone = true; return; }
-    // follow the route: aim a little ahead of the current along-distance
     const here = routeAt(r, a.dist);
     const segCross = r.pts[here.i] && r.pts[here.i].cross;
-    // at the curb before a crossing: wait while a car is coming (but not forever)
+    // at the curb before a crossing: obey traffic signals and wait for oncoming cars (never step into traffic)
     if (!a.onRoad && a.panic <= 0) {
       const ahead = routeAt(r, Math.min(r.len, a.dist + 1.2));
       const nextCross = r.pts[ahead.i] && r.pts[ahead.i].cross;
       if (nextCross && !segCross) {
         const mid = r.pts[ahead.i], prev = r.pts[ahead.i - 1];
-        const busy = roadBusy((mid.x + prev.x) / 2, (mid.z + prev.z) / 2, cars);
-        if (busy && a.wait < 9) { a.wait += dt; a.speed = Math.max(0, a.speed - dt * 4); a.mode = 'walk'; settle(a); react(a, cars); return; }
+        const redSignal = signalForbidsCrossing(prev, mid);
+        const busy = roadBusy((mid.x + prev.x) * 0.5, (mid.z + prev.z) * 0.5, cars);
+        if (redSignal || busy) {
+          a.wait += dt;
+          a.speed = Math.max(0, a.speed - dt * 5);
+          a.mode = 'walk';
+          // subtle look left/right while waiting at curb
+          a.headYaw = Math.sin(a.wait * 1.4 + a.res.id) * 0.45;
+          settle(a);
+          react(a, cars, env);
+          return;
+        }
       }
     }
     if (!segCross) a.wait = 0;
     a.onRoad = !!segCross;
-    const want = (a.panic > 0 ? RUN : a.res.speed) * (a.onRoad ? 1.25 : 1);
+    const baseSpeed = a.panic > 0 ? RUN : a.res.speed * (rain ? 1.3 : 1);
+    const want = baseSpeed * (a.onRoad ? 1.35 : 1);
     a.speed += Math.max(-6 * dt, Math.min(3 * dt, want - a.speed));
-    const target = routeAt(r, Math.min(r.len, a.dist + 1.5));
+    const target = routeAt(r, Math.min(r.len, a.dist + 1.6));
     let tx = target.x - a.x, tz = target.z - a.z;
     const tl = Math.hypot(tx, tz);
     if (tl > 0.01) { tx /= tl; tz /= tl; }
+    if (!a.onRoad) { const st = lookaheadSteer(a, tx, tz); tx = st[0]; tz = st[1]; }
     a.x += tx * a.speed * dt; a.z += tz * a.speed * dt;
-    // progress is measured on the route, so pushes off the line don't lose the way
     a.dist = Math.min(r.len, a.dist + a.speed * dt * (tl > 3 ? 0.6 : 1));
     if (tl > 0.01) {
       const yaw = Math.atan2(-tx, -tz);
@@ -226,13 +312,12 @@ export function createPedestrians(region, scene, opts = {}) {
       const dx = a.x - walker.x, dz = a.z - walker.z, d = Math.hypot(dx, dz);
       if (d < R + 0.32 && d > 1e-4) { const pen = R + 0.32 - d; a.x += (dx / d) * pen; a.z += (dz / d) * pen; }
     }
-    react(a, cars);
+    react(a, cars, env);
     if (r.len - a.dist < 0.35) {
-      if (act.stay === 'inside') { a.gone = true; return; } // in through the door
+      if (act.stay === 'inside') { a.gone = true; return; }
       a.mode = 'rest'; a.seat = seat(a.res, act.place);
     }
     if (a.mode === 'rest' && a.seat) {
-      // the last step onto the seat
       a.x += (a.seat.x - a.x) * Math.min(1, dt * 5); a.z += (a.seat.z - a.z) * Math.min(1, dt * 5);
       a.yaw = a.seat.yaw;
     }
@@ -242,7 +327,8 @@ export function createPedestrians(region, scene, opts = {}) {
   function settle(a) {
     const list = obstacles.near(a.x, a.z);
     if (!list) return;
-    for (const o of list) {
+    for (let i = 0; i < list.length; i++) {
+      const o = list[i];
       const dx = a.x - o.x, dz = a.z - o.z, rr = o.r + R, d2 = dx * dx + dz * dz;
       if (d2 >= rr * rr || d2 < 1e-6) continue;
       const d = Math.sqrt(d2), pen = rr - d;
@@ -250,27 +336,53 @@ export function createPedestrians(region, scene, opts = {}) {
     }
   }
 
+  /** O(N) spatial-grid (4x4 m) separation & subtle social glances between nearby pedestrians. */
   function separate(list) {
+    for (const cell of sepGrid.values()) cell.length = 0;
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a.down > 0) continue;
+      const gx = Math.floor(a.x / SEP_CELL), gz = Math.floor(a.z / SEP_CELL);
+      const k = (gx + 4096) * 8192 + (gz + 4096);
+      let cell = sepGrid.get(k);
+      if (!cell) sepGrid.set(k, (cell = []));
+      cell.push(a);
+    }
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
       if (a.mode === 'rest' || a.down > 0) continue;
-      for (let j = 0; j < list.length; j++) {
-        if (i === j) continue;
-        const b = list[j], dx = a.x - b.x, dz = a.z - b.z, d2 = dx * dx + dz * dz;
-        if (d2 > 0.5 || d2 < 1e-6) continue;
-        const d = Math.sqrt(d2), pen = (0.7 - d) * 0.5;
-        if (pen > 0) { a.x += (dx / d) * pen; a.z += (dz / d) * pen; }
+      const gx = Math.floor(a.x / SEP_CELL), gz = Math.floor(a.z / SEP_CELL);
+      for (let ox = -1; ox <= 1; ox++) for (let oz = -1; oz <= 1; oz++) {
+        const cell = sepGrid.get((gx + ox + 4096) * 8192 + (gz + oz + 4096));
+        if (!cell) continue;
+        for (let j = 0; j < cell.length; j++) {
+          const b = cell[j];
+          if (b === a) continue;
+          const dx = a.x - b.x, dz = a.z - b.z, d2 = dx * dx + dz * dz;
+          if (d2 < 0.5 && d2 > 1e-6) {
+            const d = Math.sqrt(d2), pen = (0.7 - d) * 0.5;
+            if (pen > 0) { a.x += (dx / d) * pen; a.z += (dz / d) * pen; }
+          } else if (d2 < 6.25 && a.panic <= 0 && Math.abs(a.headYaw) < 0.05) {
+            // brief social glance toward a nearby pedestrian
+            const ang = Math.atan2(-dx, -dz) - a.yaw;
+            const rel = Math.atan2(Math.sin(ang), Math.cos(ang));
+            if (Math.abs(rel) < 0.9) a.headYaw = rel * 0.4;
+          }
+        }
       }
     }
   }
 
   // ---- drawing ------------------------------------------------------------------------------
-  let meshes = null;
+  let meshes = null, bodyMat = null, shadowMat = null;
   if (scene) {
     const P = registry.PSXPipeline;
-    const mat = P && P.makePSXMaterial ? P.makePSXMaterial({ vertexColors: true }) : new THREE.MeshLambertMaterial({ vertexColors: true });
+    const atlas = getCharacterTexture();
+    const makeM = (o) => (P && P.makePSXMaterial ? P.makePSXMaterial(o) : new THREE.MeshLambertMaterial(o));
+    bodyMat = makeM(atlas ? { vertexColors: true, map: atlas } : { vertexColors: true });
+    shadowMat = makeM({ vertexColors: true, transparent: true, opacity: 0.56, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     meshes = PARTS.map((part) => {
-      const m = new THREE.InstancedMesh(partGeometry(part.geo), mat, MAX_DRAWN);
+      const m = new THREE.InstancedMesh(partGeometry(part.geo), part.tint === 'shadow' ? shadowMat : bodyMat, MAX_DRAWN);
       m.setColorAt(0, _c.setRGB(1, 1, 1));
       m.count = 0;
       m.frustumCulled = false;
@@ -280,16 +392,20 @@ export function createPedestrians(region, scene, opts = {}) {
     });
   }
   const local = PARTS.map(() => new THREE.Matrix4());
-  let drawn = [];
 
   function render(px, pz) {
     if (!meshes) return;
-    const list = [];
-    for (const a of live.values()) { const d = Math.hypot(a.x - px, a.z - pz); if (d < DRAW) list.push([d, a]); }
-    list.sort((p, q) => p[0] - q[0]);
-    drawn = list.slice(0, MAX_DRAWN).map((p) => p[1]);
-    for (let n = 0; n < drawn.length; n++) {
-      const a = drawn[n];
+    drawPairs.length = 0;
+    for (const a of live.values()) {
+      const d = Math.hypot(a.x - px, a.z - pz);
+      if (d < DRAW) drawPairs.push([d, a]);
+    }
+    drawPairs.sort((p, q) => p[0] - q[0]);
+    const count = Math.min(MAX_DRAWN, drawPairs.length);
+    drawn.length = count;
+    for (let n = 0; n < count; n++) {
+      const a = drawPairs[n][1];
+      drawn[n] = a;
       if (a.down > 0) {
         _e.set(-Math.PI / 2 * Math.min(1, (3.4 - a.down) * 5), a.downYaw + Math.PI, 0, 'YXZ');
         _p.set(a.x, a.gy + 0.18, a.z);
@@ -298,7 +414,9 @@ export function createPedestrians(region, scene, opts = {}) {
         _e.set(0, a.yaw, 0, 'YXZ');
         _p.set(a.x, a.gy + (a.sit > 0.5 ? 0.04 : 0), a.z);
         const amp = Math.min(1, (a.speed / 5.2) * 1.6);
-        poseParts(a.speed > 0.05 ? a.phase : 0, amp, local, a.sit > 0 ? { sit: a.sit } : undefined);
+        poseMod.sit = a.sit;
+        poseMod.headYaw = a.headYaw || 0;
+        poseParts(a.speed > 0.05 ? a.phase : 0, amp, local, poseMod);
       }
       _q.setFromEuler(_e);
       _root.compose(_p, _q, _s.setScalar(a.look.scale));
@@ -308,10 +426,10 @@ export function createPedestrians(region, scene, opts = {}) {
         meshes[i].setColorAt(n, _c.setHex(a.look[PARTS[i].tint]));
       }
     }
-    for (const m of meshes) {
-      m.count = drawn.length;
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    for (let i = 0; i < meshes.length; i++) {
+      meshes[i].count = count;
+      meshes[i].instanceMatrix.needsUpdate = true;
+      if (meshes[i].instanceColor) meshes[i].instanceColor.needsUpdate = true;
     }
   }
 
@@ -323,21 +441,25 @@ export function createPedestrians(region, scene, opts = {}) {
      * @param {{x:number,z:number,yaw:number,hw:number,hl:number,vx:number,vz:number,player?:boolean}[]} cars
      * @param {{x:number,z:number}|null} walker the player on foot
      * @param {{x:number,z:number}} [view] camera forward, to keep people from appearing in view
+     * @param {{horn?: {x:number,z:number}, crash?: {x:number,z:number}, rain?: boolean}} [env]
      */
-    update(px, pz, dt, minute, cars, walker, view) {
+    update(px, pz, dt, minute, cars, walker, view, env) {
+      simTime += dt;
       events.length = 0;
       evalTimer -= dt;
       if (evalTimer <= 0 || !filled) { evaluate(px, pz, minute, view ? view.x : 0, view ? view.z : 0); evalTimer = 0.5; }
-      const list = [...live.values()];
-      for (const a of list) {
-        stepAgent(a, dt, minute, cars, walker);
+      activeList.length = 0;
+      for (const a of live.values()) activeList.push(a);
+      for (let i = 0; i < activeList.length; i++) {
+        const a = activeList[i];
+        stepAgent(a, dt, minute, cars, walker, env);
         if (a.gone) { live.delete(a.res.id); continue; }
       }
-      separate(list);
-      // ground height for the ones that move, a few each frame
+      separate(activeList);
       frame++;
-      for (const a of list) {
-        if (a.mode === 'rest' && a.down <= 0 && a.gyT > 0) continue;
+      for (let i = 0; i < activeList.length; i++) {
+        const a = activeList[i];
+        if (a.gone || (a.mode === 'rest' && a.down <= 0 && a.gyT > 0)) continue;
         if ((a.res.id + frame) % 3 === 0 || a.down > 0) { a.gy = ground.getGroundInfo(a.x, a.z).height; a.gyT = 1; }
       }
       render(px, pz);
@@ -347,14 +469,15 @@ export function createPedestrians(region, scene, opts = {}) {
     inRoad() { const out = []; for (const a of live.values()) if (a.onRoad || a.down > 0) out.push({ x: a.x, z: a.z }); return out; },
     people: () => [...live.values()],
     drawnCount: () => drawn.length,
-    reset() { live.clear(); filled = false; candAt = null; },
+    reset() { live.clear(); filled = false; candAt = null; simTime = 0; },
     dispose() {
       live.clear();
       if (meshes) {
         for (const m of meshes) { if (scene) scene.remove(m); m.dispose(); }
-        meshes[0].material.dispose();
+        if (bodyMat) bodyMat.dispose();
+        if (shadowMat) shadowMat.dispose();
       }
-      meshes = null;
+      meshes = null; bodyMat = null; shadowMat = null;
     },
   };
 }

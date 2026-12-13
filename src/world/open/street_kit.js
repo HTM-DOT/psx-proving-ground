@@ -29,6 +29,28 @@ function tree(b, lawn) {
 }
 
 const BUILDERS = {
+  streetlight: (b) => {
+    // base flange + tapered iron pole + cantilever L-arm extending in +Z over the roadway
+    b.prism(0, 0, 0, 0.45, 0.16, 6, C.iron, { r1: 0.11, uv: UV });
+    b.prism(0, 0, 0.45, 7.1, 0.095, 6, C.steel, { r1: 0.065, cap: false, uv: UV });
+    b.box(0, 0.65, 6.98, 7.1, 0.055, 0.72, 0, C.steel);
+    b.box(0, 1.35, 6.96, 7.14, 0.22, 0.36, 0, C.iron);
+    b.box(0, 1.35, 6.9, 6.97, 0.17, 0.28, 0, [1.45, 1.35, 1.05]); // sodium/warm lamp lens
+  },
+  trafficlight: (b) => {
+    // corner pole + overhead mast arm extending in -X over the incoming lane; signal faces +Z (oncoming traffic)
+    b.prism(0, 0, 0, 0.45, 0.18, 6, C.iron, { r1: 0.13, uv: UV });
+    b.prism(0, 0, 0.45, 5.65, 0.11, 6, C.iron, { r1: 0.085, cap: false, uv: UV });
+    // horizontal mast arm over the lane (-X)
+    b.box(-1.35, 0, 5.35, 5.5, 1.4, 0.07, 0, C.iron);
+    // primary overhead signal head + secondary post-mounted head
+    for (const [hx, y0] of [[-2.3, 4.35], [0, 3.1]]) {
+      b.box(hx, 0.05, y0, y0 + 1.08, 0.22, 0.18, 0, C.dark);
+      b.box(hx, 0.24, y0 + 0.74, y0 + 0.98, 0.11, 0.02, 0, [1.4, 0.2, 0.15]); // red
+      b.box(hx, 0.24, y0 + 0.42, y0 + 0.66, 0.11, 0.02, 0, [1.4, 1.1, 0.2]);  // yellow
+      b.box(hx, 0.24, y0 + 0.1, y0 + 0.34, 0.11, 0.02, 0, [0.2, 1.35, 0.42]); // green
+    }
+  },
   tree: (b) => tree(b, false),
   lawnTree: (b) => tree(b, true),
   hydrant: (b) => {

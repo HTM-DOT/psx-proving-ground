@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { makeRng } from './rng.js';
 import { Bucket, ROAD_LIFT } from './chunk_mesh.js';
+import { isSignalizedNode, signalPhase } from './streetscape.js';
 
 // Ambient traffic for the open world: cheap kinematic cars that follow the road graph near
 // the player and hand themselves to the physics engine (onPromote) when something touches them.
 
-const SPEED = { highway: 30, ring: 16, avenue: 16, street: 11, rural: 20, dirt: 9 };
+const SPEED = { highway: 30, ring: 18, avenue: 16, street: 11, rural: 20, dirt: 9 };
 const SHAPES = [
   { name: 'sedan', hx: 0.9, hz: 2.2, specKey: 'sedan90' },
   { name: 'van', hx: 1.0, hz: 2.6, specKey: 'pickup4x4' },
@@ -20,13 +21,21 @@ export const SPAWN_MIN = 120, SPAWN_BEHIND = 40, SPAWN_FILL = 25, SPAWN_MAX = 30
 const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40, LANE_SPACING = 70;
 const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
 
+/** Lateral offset from road centre line to the right-hand travel lane. */
+export function laneOffset(edge) {
+  if (edge.kind === 'avenue') return 3.2; // leaves 1.28 m+ clearance from curb-parked cars on 16 m avenues
+  if (edge.kind === 'highway') return 4.6;
+  if (edge.kind === 'ring') return 4.0;
+  return edge.width / 4;
+}
+
 /** Point on segment i (pts[i-1] -> pts[i]) at fraction t, shifted to the right-hand lane. */
 export function laneOffsetPoint(edge, i, t, dir) {
   const a = edge.pts[i - 1], b = edge.pts[i];
   const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1;
   // travel direction; with +Y up and forward f, the right side is (-fz, fx)
   const fx = (dx / L) * dir, fz = (dz / L) * dir;
-  const off = edge.width / 4;
+  const off = laneOffset(edge);
   return { x: a.x + dx * t - fz * off, z: a.z + dz * t + fx * off };
 }
 
@@ -79,8 +88,11 @@ export function createTraffic(region, scene, opts) {
   const adj = new Map();
   for (const e of edges) for (const id of [e.a, e.b]) { if (!adj.has(id)) adj.set(id, []); adj.get(id).push(e); }
   const degree = (id) => (adj.get(id) || []).length;
-    const cars = [];
+  const signalized = new Set();
+  for (const id of adj.keys()) if (isSignalizedNode(id, region.roads)) signalized.add(id);
+  const cars = [];
   let nextId = 1;
+  let simTime = 0;
 
   function place(c) {
     const e = edges[c.edgeId], cum = lengths[c.edgeId], L = cum[cum.length - 1];
@@ -98,6 +110,11 @@ export function createTraffic(region, scene, opts) {
   const laneLen = (c) => { const cum = lengths[c.edgeId]; return cum[cum.length - 1]; };
   const lane = (edgeId, dir) => cars.filter((o) => o.edgeId === edgeId && o.dir === dir);
   const endNode = (c) => (c.dir > 0 ? edges[c.edgeId].b : edges[c.edgeId].a);
+  function approachDir(c) {
+    const p = edges[c.edgeId].pts;
+    const [a, b] = c.dir > 0 ? [p[p.length - 2], p[p.length - 1]] : [p[1], p[0]];
+    return [b.x - a.x, b.z - a.z];
+  }
 
   // edges with a point near the player, refreshed as they move; spawning picks from these
   let cand = [], candLen = 0, candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
@@ -157,10 +174,22 @@ export function createTraffic(region, scene, opts) {
     const cruise = SPEED[e.kind];
     let target = cruise;
     const toEnd = L - c.s;
-    const junction = degree(endNode(c)) >= 3;
-    // brake for the stop line but keep creeping: a pure sqrt(2ad) profile only reaches the line
-    // in the limit, and every car used to freeze 1 m short of its first junction
-    if (junction && !c.waited) target = Math.min(target, Math.max(1.5, Math.sqrt(2 * 4 * Math.max(0, toEnd - 1))));
+    const node = endNode(c);
+    const isSig = signalized.has(node);
+    const junction = !isSig && degree(node) >= 3;
+    if (isSig) {
+      const [adx, adz] = approachDir(c);
+      const phase = signalPhase(node, simTime, adx, adz);
+      // stop before the crosswalk (~10 m before node centre) on red/yellow; clear if already inside
+      if (phase !== 'green' && toEnd > 6 && toEnd < 42) {
+        const stopDist = toEnd - 10;
+        target = stopDist <= 0.5 ? 0 : Math.min(target, Math.sqrt(2 * 4.5 * stopDist));
+      }
+    } else if (junction && !c.waited) {
+      // brake for the stop line but keep creeping: a pure sqrt(2ad) profile only reaches the line
+      // in the limit, and every car used to freeze 1 m short of its first junction
+      target = Math.min(target, Math.max(1.5, Math.sqrt(2 * 4 * Math.max(0, toEnd - 1))));
+    }
     // follow the car ahead in this lane
     let leader = null;
     for (const o of cars) if (o !== c && o.edgeId === c.edgeId && o.dir === c.dir && o.s > c.s && (!leader || o.s < leader.s)) leader = o;
@@ -177,13 +206,15 @@ export function createTraffic(region, scene, opts) {
       c.s = L - 0.5;
       if (junction && !c.waited && c.stop <= 0) { c.stop = STOP_SEC; c.waited = true; return; }
       if (c.stop > 0) return;
-      // pick the next road at this node; U-turn only at dead ends
-      const node = endNode(c);
-      const out = (adj.get(node) || []).filter((x) => x !== e && x.kind !== 'dirt');
-      const list = out.length ? out : [e];
-      const next = list[Math.floor(rng() * list.length)];
+      // pick the next road at this node; U-turn only at dead ends (zero-alloc)
+      outScratch.length = 0;
+      const adjList = adj.get(node);
+      if (adjList) for (let i = 0; i < adjList.length; i++) { const x = adjList[i]; if (x !== e && x.kind !== 'dirt') outScratch.push(x); }
+      const next = outScratch.length ? outScratch[Math.floor(rng() * outScratch.length)] : e;
       const dir = next.a === node ? 1 : -1;
-      if (lane(next.id, dir).some((o) => o.s < ENTRY_CLEAR)) { c.speed = 0; return; } // wait for space
+      let blocked = false;
+      for (let i = 0; i < cars.length; i++) { const o = cars[i]; if (o.edgeId === next.id && o.dir === dir && o.s < ENTRY_CLEAR) { blocked = true; break; } }
+      if (blocked) { c.speed = 0; return; } // wait for space
       c.edgeId = next.id; c.dir = dir; c.s = 0; c.waited = false;
     }
   }
@@ -207,13 +238,30 @@ export function createTraffic(region, scene, opts) {
   const near = scene && opts.near ? opts.near : null;
   const pool = SHAPES.map(() => []); // {vis, car}
   const nearSet = new Set();
+  const outScratch = [];
+  const candPool = [];
+  const shapeCounts = [0, 0, 0];
   function pickNear(px, pz) {
     nearSet.clear();
     if (!near) return;
-    const cand = [];
-    for (const c of cars) { const d = Math.hypot(c.x - px, c.z - pz); if (d <= near.radius) cand.push([d, c]); }
-    cand.sort((a, b) => a[0] - b[0]);
-    for (let i = 0; i < Math.min(near.count, cand.length); i++) nearSet.add(cand[i][1]);
+    let candCount = 0;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i], d = Math.hypot(c.x - px, c.z - pz);
+      if (d <= near.radius) {
+        let slot = candPool[candCount];
+        if (!slot) { slot = { d: 0, c: null }; candPool[candCount] = slot; }
+        slot.d = d; slot.c = c;
+        candCount++;
+      }
+    }
+    // partial insertion sort for the nearest near.count entries (zero allocation)
+    const take = Math.min(near.count, candCount);
+    for (let i = 0; i < take; i++) {
+      let best = i;
+      for (let j = i + 1; j < candCount; j++) if (candPool[j].d < candPool[best].d) best = j;
+      if (best !== i) { const t = candPool[i]; candPool[i] = candPool[best]; candPool[best] = t; }
+      nearSet.add(candPool[i].c);
+    }
     for (const list of pool) for (const p of list) if (p.car && !nearSet.has(p.car)) p.car = null;
     for (const c of nearSet) {
       const list = pool[c.shape];
@@ -241,7 +289,8 @@ export function createTraffic(region, scene, opts) {
   const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(1, 1, 1), _up = new THREE.Vector3(0, 1, 0), _c = new THREE.Color();
   function render() {
     if (!meshes) return;
-    const n = [0, 0, 0];
+    const n = shapeCounts;
+    n[0] = 0; n[1] = 0; n[2] = 0;
     for (const c of cars) {
       if (nearSet.has(c)) continue;
       const m = meshes[c.shape];
@@ -271,6 +320,7 @@ export function createTraffic(region, scene, opts) {
 
   /** walkers: people in the road ({x, z}); cars stop for them as for a stopped car */
   function update(px, pz, dt, playerSim, otherSims, walkers) {
+    simTime += dt;
     const fx = playerSim ? -Math.sin(playerSim.yaw || 0) : 0, fz = playerSim ? -Math.cos(playerSim.yaw || 0) : 0;
     refreshCandidates(px, pz);
     // a fresh pool or a teleport: fill the streets around the player for a moment (the screen

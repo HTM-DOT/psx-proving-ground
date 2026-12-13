@@ -3,7 +3,9 @@ import { makeRng } from './rng.js';
 // Settlements and the road network of the open world. Pure data: nodes, edges with a
 // centreline polyline {x, y, z} (y = road elevation, grade-limited), settlements with names.
 
-const WIDTH = { highway: 16, ring: 14, avenue: 12, street: 8, rural: 7, dirt: 5 };
+// Proportioned against real vehicle widths (sedan 1.80 m, truck/bus 2.36 m × 8.70 m):
+// avenues carry two driving lanes + two curb parking lanes; highways carry four lanes + shoulders.
+const WIDTH = { highway: 22, ring: 18, avenue: 16, street: 9.5, rural: 8.5, dirt: 6.5 };
 const MAX_GRADE = { highway: 0.08, ring: 0.08, avenue: 0.1, street: 0.12, rural: 0.12, dirt: 0.16 };
 const RING_R = 1400;
 const PREFIX = ['Ash', 'Bram', 'Cedar', 'Elm', 'Fair', 'Glen', 'Hart', 'Iron', 'Kings', 'Lark', 'Mill', 'North',
@@ -103,20 +105,21 @@ export function generateRoads(terrain, seed) {
   settlements.push(...villages, port);
 
   // ---- city grid inside the ring --------------------------------------------------------
+  // Larger urban blocks (110..160 m) so avenues, setbacks and buildings read at real vehicle scale
   const lines = () => {
     const out = [0];
     for (const sgn of [1, -1]) {
       let p = 0;
       while (true) {
-        p += sgn * (80 + 40 * Math.min(1, Math.abs(p) / RING_R));
-        if (Math.abs(p) > RING_R - 70) break;
+        p += sgn * (110 + 50 * Math.min(1, Math.abs(p) / RING_R));
+        if (Math.abs(p) > RING_R - 80) break;
         out.push(p + (rng() - 0.5) * 10);
       }
     }
     return out.sort((a, b) => a - b);
   };
   const gx = lines(), gz = lines();
-  const inside = (x, z) => Math.hypot(x, z) <= RING_R - 40;
+  const inside = (x, z) => Math.hypot(x, z) <= RING_R - 45;
   const grid = gx.map((x) => gz.map((z) => (inside(x, z) ? addNode(x, z) : null)));
   const avenueX = new Set(gx.map((_, i) => i).filter((i) => i % 4 === 0));
   const avenueZ = new Set(gz.map((_, j) => j).filter((j) => j % 4 === 0));

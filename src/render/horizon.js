@@ -20,8 +20,8 @@ export const HORIZON_STYLES = {
   touge:     { zenith: 0x5a86bb, layers: [{ kind: 'peaks', seed: 21, height: 58, shade: 0.28 }, { kind: 'peaks', seed: 22, height: 34, shade: 0.55 }] },
   derby:     { zenith: 0x7a95b5, layers: [{ kind: 'hills', seed: 31, height: 30, shade: 0.32 }, { kind: 'mesa', seed: 32, height: 18, shade: 0.55 }] },
   megaRamp:  { zenith: 0x6a92c4, layers: [{ kind: 'mesa', seed: 41, height: 44, shade: 0.30 }, { kind: 'hills', seed: 42, height: 20, shade: 0.52 }] },
-  // open world: real terrain covers the near view; far ranges behind it
-  cityCross: { zenith: 0x6d8db4, layers: [{ kind: 'peaks', seed: 51, height: 70, shade: 0.24 }, { kind: 'hills', seed: 52, height: 30, shade: 0.42 }] },
+  // open world: alpine ranges to the north/west, clean open ocean horizon to the south/southeast
+  cityCross: { zenith: 0x6d8db4, layers: [{ kind: 'peaks', seed: 51, height: 76, shade: 0.24, coastalMask: true }, { kind: 'hills', seed: 52, height: 34, shade: 0.42, coastalMask: true }] },
 };
 
 function rand(seed) {
@@ -68,7 +68,18 @@ export function ridgeProfile(layer, samples) {
   for (let i = 0; i < samples; i++) {
     let h = (out[i] - lo) / (hi - lo || 1);
     if (layer.kind === 'mesa') h = h * 0.35 + 0.6 * Math.min(1, Math.max(0, (h - 0.5) / 0.1)); // flat tops, steep cliffs
-    out[i] = Math.min(1, Math.max(0, 0.08 + h * 0.92));
+    let v = Math.min(1, Math.max(0, 0.08 + h * 0.92));
+    if (layer.coastalMask) {
+      // Three.js CylinderGeometry: u = i/samples maps theta = u * 2*PI with x = sin(theta), z = cos(theta).
+      // North (-Z) is theta = PI; West (-X) is theta = 1.5*PI; South (+Z ocean) is theta = 0 / 2*PI.
+      const theta = (i / samples) * Math.PI * 2;
+      const nx = Math.sin(theta), nz = Math.cos(theta);
+      // Mountain weight highest in North-Northwest (-Z, -X), tapering smoothly to 0 over South/Southeast ocean (+Z, +X)
+      const land = Math.max(0, Math.min(1, (-nz * 0.78 - nx * 0.36 + 0.18) / 0.85));
+      const smooth = land * land * (3 - 2 * land);
+      v *= smooth;
+    }
+    out[i] = v;
   }
   return out;
 }
@@ -145,7 +156,7 @@ export function createHorizon(scene) {
   const zenith = new THREE.Color();
   const tmp = new THREE.Color();
   const hsl = { h: 0, s: 0, l: 0 };
-  let lastKey = '';
+  let lastFogHex = -1, lastHazeQ = -1, lastZenith = -1;
   const clearFar = scene.fog ? scene.fog.far : 195;
 
   function haze() {
@@ -158,9 +169,10 @@ export function createHorizon(scene) {
   function recolor() {
     const fog = scene.fog ? scene.fog.color : tmp.setHex(0x9fb3c4);
     const h = haze();
-    const key = fog.getHexString() + h.toFixed(2) + style.zenith;
-    if (key === lastKey) return;
-    lastKey = key;
+    const fogHex = fog.getHex();
+    const hazeQ = Math.round(h * 100);
+    if (fogHex === lastFogHex && hazeQ === lastHazeQ && style.zenith === lastZenith) return;
+    lastFogHex = fogHex; lastHazeQ = hazeQ; lastZenith = style.zenith;
     const fogL = fog.getHSL(hsl).l;
     zenith.setHex(style.zenith).lerp(fog, 0.25 + h * 0.75);
     // night and thermal skies stay dark: the zenith never ends up much brighter than the fog
@@ -207,7 +219,8 @@ export function createHorizon(scene) {
       root.add(ring);
       rings.push(ring);
     });
-    lastKey = '';
+    lastFogHex = -1; lastHazeQ = -1; lastZenith = -1;
+    recolor();
   }
 
   // recolor once per frame, piggybacking on the dome's render callback

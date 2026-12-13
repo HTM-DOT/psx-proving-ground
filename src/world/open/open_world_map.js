@@ -32,10 +32,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   group.name = 'Map_OpenWorld';
   const mats = createOpenMaterials(texFactory);
   const streamer = createStreamer(region, group, mats, detail === 'low'
-    ? { lod0Radius: 220, lod1Radius: 600, buildsPerUpdate: 1 }
-    : { lod0Radius: 320, lod1Radius: 900, buildsPerUpdate: 2 });
+    ? { lod0Radius: 260, lod1Radius: 650, buildsPerUpdate: 1 }
+    : { lod0Radius: 420, lod1Radius: 960, buildsPerUpdate: 2 });
 
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(2600, 2600), seaMaterial());
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(2600, 2600), mats.water || seaMaterial());
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = 0;
   sea.name = 'sea';
@@ -144,10 +144,39 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   refreshSpawns(player.x, player.z);
   const target = aiSpawns[0];
 
+  let lastNightQ = -1;
+  function syncAtmosphere(nightOverride) {
+    let night = nightOverride;
+    if (night == null) {
+      if (scene && scene.fog && scene.fog.color) {
+        const fc = scene.fog.color;
+        const luma = 0.299 * fc.r + 0.587 * fc.g + 0.114 * fc.b;
+        night = Math.max(0, Math.min(1, (0.55 - luma) / 0.42));
+      } else {
+        night = 0;
+      }
+    }
+    const q = Math.round(night * 20);
+    if (q === lastNightQ) return;
+    lastNightQ = q;
+    const n = q / 20;
+    if (mats.glow && mats.glow.color) {
+      const boost = 0.72 + n * 0.48;
+      mats.glow.color.setRGB(Math.min(1, boost), Math.min(1, 0.94 * boost), Math.min(1, 0.78 * boost));
+    }
+    if (mats.office && mats.office.emissive) mats.office.emissive.setRGB(0.48 * n, 0.39 * n, 0.22 * n);
+    if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.72 * n, 0.56 * n, 0.28 * n);
+    if (mats.house && mats.house.emissive) mats.house.emissive.setRGB(0.28 * n, 0.23 * n, 0.13 * n);
+    if (mats.glass && mats.glass.emissive) mats.glass.emissive.setRGB(0.14 * n, 0.22 * n, 0.32 * n);
+    if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(0.55 * n, 0.44 * n, 0.18 * n);
+  }
+
   function update(px, pz, yaw) {
     streamer.update(px, pz, yaw);
     sea.position.x = Math.round(px / 64) * 64;
     sea.position.z = Math.round(pz / 64) * 64;
+    if (mats.water && mats.water.map) { mats.water.map.offset.x = (mats.water.map.offset.x + 0.0004) % 1; mats.water.map.offset.y = (mats.water.map.offset.y + 0.00025) % 1; }
+    syncAtmosphere(null);
     if (!lastRefresh || Math.hypot(px - lastRefresh.x, pz - lastRefresh.z) > SPAWN_REFRESH) refreshSpawns(px, pz);
   }
 
@@ -169,6 +198,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     group,
     region,
     update,
+    setAtmosphere: syncAtmosphere,
     respawnPoint,
     refreshSpawns,
     routeToward: router.routeToward,
@@ -184,7 +214,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       streamer.dispose();
       group.remove(sea);
       sea.geometry.dispose();
-      sea.material.dispose();
+      if (sea.material !== mats.water) sea.material.dispose();
       mats.dispose();
       if (scene) scene.remove(group);
     },

@@ -44,6 +44,7 @@ export function makeGround(terrain, roads, lots) {
     rW = 0; rY = 0; rD = Infinity; rSeg = null;
     const list = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
     if (!list) return;
+    let sumW = 0, sumY = 0;
     for (let n = 0; n < list.length; n++) {
       const s = list[n];
       let t = ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.L2;
@@ -55,8 +56,13 @@ export function makeGround(terrain, roads, lots) {
       // blend wider where the road cuts or fills more, so the shoulder never steps
       const W = Math.min(MAX_BLEND, Math.max(6, 2.5 * Math.abs(y - base)));
       const w = d <= s.hw ? 1 : 1 - smooth((d - s.hw) / W);
-      if (w > rW || (w === rW && w > 0 && d < rD)) { rW = w; rY = y; rD = d; rSeg = s; }
+      if (w > 0) {
+        const w2 = w * w, wt = w2 * w2;
+        sumW += wt; sumY += y * wt;
+        if (w > rW || (w === rW && d < rD)) { rW = w; rD = d; rSeg = s; }
+      }
     }
+    if (sumW > 0) rY = sumY / sumW;
   }
 
   function sampleHeight(x, z) {
