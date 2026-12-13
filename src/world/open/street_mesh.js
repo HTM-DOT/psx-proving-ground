@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { Bucket, ROAD_LIFT } from './bucket.js';
 import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
 import { propGeometry, parkedCarGeometry, PROP_BASE } from './street_kit.js';
+import { STOREFRONT_SLOTS } from './materials.js';
+import { hash2i } from './rng.js';
+
+const hash01 = (x, z) => hash2i(Math.round(x * 10), Math.round(z * 10), 0x5f0e) / 4294967296;
 
 // Street level meshes for one chunk: sidewalks and curbs, zebra crossings, shop fronts and
 // doors, street furniture and parked cars. LOD1 keeps only the trees.
@@ -97,7 +101,12 @@ function buildFronts(region, cx, cz, mats, group) {
     if (d.use === 'shop') {
       const T = SHOP_TYPES[d.shop.type];
       const w = b.hx - 0.3;
-      store.face(at(-w, 0.04, gy - 0.3), at(w, 0.04, gy - 0.3), at(w, 0.04, gy + 3.4), at(-w, 0.04, gy + 3.4), F, WHITE, (2 * w) / 2.4, 1);
+      { // window bays from this shop type's row of the storefront atlas (two bays per 4.8 m)
+        const slot = Math.max(0, STOREFRONT_SLOTS.indexOf(d.shop.type)), v0 = 1 - (slot + 1) / 16 + 0.0005, v1 = 1 - slot / 16 - 0.0005;
+        const ur = Math.max(1, Math.round((2 * w) / 2.4)) / 2, p0 = at(-w, 0.04, gy - 0.3), p1 = at(w, 0.04, gy - 0.3), p2 = at(w, 0.04, gy + 3.4), p3 = at(-w, 0.04, gy + 3.4);
+        const u0 = hash01(b.x, b.z) < 0.5 ? 0 : 0.5; // start on either bay so neighbours differ
+        store.quad(store.v(p0[0], p0[1], p0[2], u0, v0, WHITE), store.v(p1[0], p1[1], p1[2], u0 + ur, v0, WHITE), store.v(p2[0], p2[1], p2[2], u0 + ur, v1, WHITE), store.v(p3[0], p3[1], p3[2], u0, v1, WHITE), nx, 0, nz);
+      }
       for (const sg of [-1, 1]) trim.box(fx + c * sg * (b.hx - 0.12) + nx * 0.1, fz + s * sg * (b.hx - 0.12) + nz * 0.1, gy - 0.3, gy + 4.3, 0.15, 0.12, b.yaw, [0.42, 0.38, 0.34], 0.5);
       trim.box(fx + nx * 0.1, fz + nz * 0.1, gy + 3.4, gy + 3.5, b.hx, 0.14, b.yaw, [0.36, 0.33, 0.3], 0.5);
       dShop.face(at(d.u - 0.9, 0.07, gy), at(d.u + 0.9, 0.07, gy), at(d.u + 0.9, 0.07, gy + 2.5), at(d.u - 0.9, 0.07, gy + 2.5), F, WHITE);

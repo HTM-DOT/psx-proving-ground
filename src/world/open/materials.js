@@ -367,27 +367,114 @@ export function paintGrime(size = 32) {
   return img;
 }
 
-/** Ground-floor shop window bay, 2.4 m × 3.6 m: lit interior with shelves, kick plate, transom. */
-export function paintStorefront(size = 64) {
-  const img = newImg(size, size), S = (v) => Math.round((v * size) / 64);
-  const frame = [52, 50, 48];
-  rect(img, 0, 0, size, size, frame);
-  for (let j = S(10); j < S(52); j++) { // interior seen through glass: warm light, darker at the floor
-    const k = 0.75 + 0.35 * (1 - (j - S(10)) / S(42));
-    rect(img, S(3), j, S(58), 1, shade([214, 182, 120], k));
-  }
-  for (let r = 0; r < 3; r++) { // shelves with goods
-    const y = S(22 + r * 10);
-    rect(img, S(3), y, S(58), S(2), [92, 70, 48]);
-    for (let x = S(5); x < S(59); x += S(3)) {
-      const c = [[180, 60, 50], [60, 110, 170], [220, 200, 90], [80, 150, 90], [230, 230, 220]][Math.floor(hashi(x, r, 71) * 5)];
-      rect(img, x, y - S(4), S(2), S(4), shade(c, 0.8 + hashi(x, r, 72) * 0.3));
+/** Shop types in storefront-atlas order: slot k holds two window bays for that kind of shop. */
+export const STOREFRONT_SLOTS = ['diner', 'grocery', 'pharmacy', 'laundry', 'hardware', 'barber', 'bar', 'video', 'books', 'cafe'];
+
+/**
+ * Storefront atlas, 128 × 1024: one 64 px row per shop type (STOREFRONT_SLOTS), each with two
+ * different window bays (2.4 m × 3.7 m) side by side, so a shop's front shows what it sells and
+ * neighbouring bays never repeat one picture.
+ */
+export function paintStorefrontAtlas() {
+  const img = newImg(128, 1024);
+  const BACK = {
+    diner: [224, 196, 150], grocery: [232, 228, 206], pharmacy: [236, 242, 242], laundry: [222, 234, 240], hardware: [214, 202, 172],
+    barber: [218, 208, 188], bar: [78, 50, 38], video: [92, 78, 140], books: [214, 182, 120], cafe: [226, 200, 160],
+  };
+  const pal = [[180, 60, 50], [60, 110, 170], [220, 200, 90], [80, 150, 90], [230, 230, 220], [200, 120, 60], [140, 70, 140]];
+  STOREFRONT_SLOTS.forEach((type, slot) => {
+    for (let v = 0; v < 2; v++) {
+      const ox = v * 64, oy = slot * 64, seed = slot * 7 + v;
+      const R = (x, y, w, h, c, a = 1) => rect(img, ox + x, oy + y, w, h, c, a);
+      const P = (x, y, c, a = 1) => setPx(img, ox + x, oy + y, c, a);
+      const disc = (cx, cy, r, c, a = 1) => { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (i * i + j * j <= r * r + r * 0.6) P(cx + i, cy + j, c, a); };
+      const h = (a, b) => hashi(a, b, 900 + seed);
+      R(0, 0, 64, 64, [52, 50, 48]);
+      const back = BACK[type];
+      for (let j = 10; j < 52; j++) R(3, j, 58, 1, shade(back, 0.72 + 0.4 * (1 - (j - 10) / 42))); // lit room, darker to the floor
+      R(3, 47, 58, 5, shade(back, 0.55)); // floor
+      if (type === 'diner') {
+        if (v === 0) {
+          R(8, 13, 48, 7, [40, 34, 30]); for (let x = 10; x < 54; x += 2) if (h(x, 1) > 0.35) P(x, 15 + (x % 4 ? 0 : 2), [240, 230, 200]); // menu board
+          R(3, 33, 58, 3, [176, 44, 40]); R(3, 36, 58, 7, [214, 210, 198]); // counter
+          for (let x = 8; x < 60; x += 9) { R(x, 43, 1, 4, [150, 150, 150]); R(x - 2, 41, 5, 2, [190, 40, 36]); } // stools
+          for (let x = 12; x < 60; x += 16) { R(x, 22, 1, 4, [60, 60, 60]); R(x - 2, 26, 5, 2, [250, 220, 140]); }
+        } else {
+          for (const x of [5, 34]) { R(x, 28, 4, 18, [168, 38, 34]); R(x + 19, 28, 4, 18, [168, 38, 34]); R(x + 6, 34, 11, 2, [236, 236, 228]); R(x + 10, 36, 2, 10, [120, 120, 120]); R(x + 9, 32, 2, 2, [230, 200, 80]); R(x + 13, 32, 2, 2, [200, 80, 60]); }
+          for (let x = 3; x < 61; x++) if (((x >> 2) + (x > 30 ? 1 : 0)) % 2) R(x, 47, 1, 5, [238, 236, 226]); else R(x, 47, 1, 5, [40, 40, 44]); // checker floor
+          // neon OPEN on the glass
+          const n = [255, 70, 80];
+          R(18, 13, 28, 1, n); R(18, 20, 28, 1, n); R(18, 13, 1, 8, n); R(45, 13, 1, 8, n);
+          for (const x of [21, 27, 33, 39]) R(x, 15, 4, 4, n, 0.85);
+        }
+      } else if (type === 'grocery') {
+        for (let r = 0; r < 3; r++) { const y = 18 + r * 6; R(3, y, 58, 1, [120, 100, 80]); for (let x = 4; x < 60; x += 2) R(x, y - 4, 2, 4, shade(pal[Math.floor(h(x, r) * 7)], 0.85 + h(r, x) * 0.25)); }
+        for (let b = 0; b < 4; b++) { // produce crates
+          const x = 4 + b * 14, c = [[200, 40, 36], [240, 140, 40], [110, 170, 60], [236, 210, 70]][(b + v) % 4];
+          R(x, 40, 13, 7, [132, 96, 60]); R(x, 40, 13, 1, [170, 130, 90]);
+          for (let i = 0; i < 6; i++) disc(x + 2 + i * 2, 38 + (i % 2), 1, shade(c, 0.85 + h(b, i) * 0.3));
+        }
+        if (v === 1) { R(36, 12, 22, 11, [210, 30, 30]); for (const x of [39, 44, 49, 53]) R(x, 15, 3, 5, [250, 246, 236]); } // SALE poster
+      } else if (type === 'pharmacy') {
+        for (let r = 0; r < 4; r++) { const y = 17 + r * 7; R(3, y, 58, 1, [200, 204, 206]); for (let x = 4; x < 60; x += 3) R(x, y - 5, 2, 5, shade([[180, 210, 230], [240, 200, 210], [250, 250, 250], [190, 230, 190]][Math.floor(h(x, r) * 4)], 0.9 + h(r, x) * 0.15)); }
+        R(3, 44, 58, 3, [220, 226, 230]);
+        if (v === 0) { const g = [40, 168, 84]; R(26, 20, 12, 4, g); R(30, 16, 4, 12, g); } // green cross on the glass
+        else { R(10, 30, 44, 4, [40, 90, 160]); for (let x = 13; x < 52; x += 3) R(x, 31, 2, 2, [240, 240, 240]); }
+      } else if (type === 'laundry') {
+        const rows = v === 0 ? [32] : [20, 33];
+        for (const y of rows) for (let x = 6; x < 50; x += 13) {
+          R(x, y, 12, 12, [226, 228, 224]); R(x, y, 12, 1, [250, 250, 250]); R(x + 11, y, 1, 12, [150, 152, 150]);
+          disc(x + 6, y + 7, 4, [90, 96, 104]); disc(x + 6, y + 7, 3, [120, 170, 200]); P(x + 4, y + 5, [230, 245, 250]);
+          R(x + 2, y + 1, 3, 1, [60, 60, 60]);
+        }
+        if (v === 0) R(3, 14, 58, 2, [250, 252, 255]); // fluorescent tubes
+      } else if (type === 'hardware') {
+        R(3, 12, 58, 22, [176, 146, 104]);
+        for (let j = 13; j < 34; j += 3) for (let i = 5; i < 60; i += 3) P(i, j, [120, 96, 66]);
+        for (let t = 0; t < 7; t++) { const x = 6 + t * 8, c = [[70, 70, 76], [200, 70, 40], [60, 60, 66], [230, 190, 40]][t % 4]; R(x, 15, 1, 10, c); R(x - 1, 15, 3, 2, c); }
+        for (let x = 4; x < 60; x += 5) { R(x, 39, 4, 7, shade(pal[Math.floor(h(x, 3) * 7)], 0.9)); R(x, 39, 4, 1, [200, 200, 200]); }
+        if (v === 1) { const o = [236, 140, 30]; R(44, 14, 1, 33, o); R(52, 14, 1, 33, o); for (let y = 17; y < 46; y += 5) R(44, y, 9, 1, o); }
+      } else if (type === 'barber') {
+        if (v === 0) {
+          R(8, 13, 48, 15, [100, 96, 88]); R(9, 14, 46, 13, [170, 196, 210]); P(14, 16, [236, 246, 250]); P(15, 17, [236, 246, 250]); // mirror
+          for (const x of [14, 38]) { R(x, 33, 12, 7, [30, 28, 28]); R(x + 1, 28, 10, 6, [140, 26, 26]); R(x + 5, 40, 2, 6, [190, 190, 196]); R(x + 2, 45, 8, 1, [190, 190, 196]); }
+        } else {
+          for (let j = 12; j < 47; j++) for (let i = 6; i < 11; i++) P(i, j, [[220, 40, 40], [250, 250, 250], [40, 70, 170], [250, 250, 250]][((i + j) >> 1) % 4]); // pole
+          R(22, 14, 16, 20, [236, 228, 200]); R(24, 16, 12, 10, [80, 60, 50]); R(24, 28, 12, 1, [60, 60, 60]); R(24, 30, 9, 1, [60, 60, 60]); // style poster
+          R(44, 33, 12, 7, [30, 28, 28]); R(45, 28, 10, 6, [140, 26, 26]);
+        }
+      } else if (type === 'bar') {
+        R(3, 16, 58, 1, [110, 80, 50]); R(3, 25, 58, 1, [110, 80, 50]);
+        for (let r = 0; r < 2; r++) for (let x = 5; x < 60; x += 3) { const c = [[230, 160, 60], [120, 190, 90], [200, 210, 220], [170, 70, 40]][Math.floor(h(x, r) * 4)]; R(x, 11 + r * 9, 2, 5, c); P(x, 10 + r * 9, shade(c, 0.6)); }
+        R(3, 35, 58, 3, [92, 52, 30]); R(3, 38, 58, 9, [60, 34, 22]);
+        const n = v === 0 ? [80, 200, 255] : [255, 80, 140];
+        disc(32, 29, 5, n, 0.5); disc(32, 29, 3, back, 0.9); R(26, 28, 13, 1, n); // neon ring sign
+      } else if (type === 'video') {
+        for (let k = 0; k < 4; k++) {
+          const x = 4 + k * 14, c = [[230, 60, 50], [40, 160, 220], [240, 200, 40], [140, 230, 120]][(k + v) % 4];
+          R(x, 12, 12, 17, [20, 20, 24]); R(x + 1, 13, 10, 15, c); disc(x + 6, 19, 3, shade(c, 0.45)); R(x + 2, 25, 8, 2, [250, 250, 240]);
+        }
+        for (let r = 0; r < 2; r++) { const y = 37 + r * 5; R(3, y, 58, 1, [60, 50, 80]); for (let x = 4; x < 60; x += 2) R(x, y - 4, 1, 4, shade(pal[Math.floor(h(x, r + 5) * 7)], 1.1)); }
+        if (v === 1) { const y = [255, 220, 40]; disc(52, 20, 6, y); R(48, 19, 9, 2, [200, 30, 30]); }
+      } else if (type === 'books') {
+        for (let r = 0; r < 3; r++) { const y = 22 + r * 9; R(3, y, 58, 2, [92, 70, 48]); for (let x = 4; x < 60; x += 2) R(x, y - 6 + Math.floor(h(x, r) * 2), 2, 6 - Math.floor(h(x, r) * 2), shade(pal[Math.floor(h(r, x) * 7)], 0.7 + h(x, r + 9) * 0.35)); }
+        if (v === 1) { R(14, 40, 36, 3, [120, 84, 52]); for (let k = 0; k < 5; k++) R(16 + k * 7, 36, 5, 4, pal[k]); } // display table
+      } else if (type === 'cafe') {
+        R(8, 13, 22, 12, [34, 40, 36]); for (let i = 10; i < 28; i++) if (h(i, 2) > 0.45) P(i, 15 + Math.floor(h(i, 3) * 8), [230, 230, 220]); // chalkboard
+        if (v === 0) {
+          R(3, 34, 58, 2, [110, 70, 44]); R(3, 36, 58, 10, [200, 220, 224]); for (let x = 6; x < 58; x += 4) disc(x, 41, 1, [[150, 90, 50], [230, 160, 170], [220, 180, 90]][x % 3]);
+          R(40, 14, 14, 12, [86, 58, 40]); disc(47, 20, 3, [230, 220, 200]);
+        } else {
+          for (const x of [14, 42]) { R(x - 6, 36, 12, 2, [120, 80, 50]); R(x - 1, 38, 2, 8, [60, 60, 60]); R(x - 10, 34, 2, 12, [80, 60, 50]); R(x + 8, 34, 2, 12, [80, 60, 50]); }
+          disc(56, 40, 4, [60, 130, 60]); R(54, 43, 5, 4, [150, 90, 60]);
+        }
+      }
+      for (let j = 10; j < 52; j++) { const rx = 8 + Math.floor((j - 10) * 0.9); if (rx < 60) { P(rx, j, [255, 250, 235], 0.22); P(rx + 1, j, [255, 250, 235], 0.12); } } // glass glare
+      R(0, 52, 64, 12, [70, 66, 62]); R(0, 52, 64, 1, [120, 116, 110]); // kick plate
+      R(3, 2, 58, 6, [70, 86, 100]); // transom
+      R(0, 0, 1, 64, [90, 88, 84]); R(63, 0, 1, 64, [30, 30, 30]);
     }
-  }
-  for (let j = S(10); j < S(52); j++) { const rx = S(8) + Math.floor((j - S(10)) * 0.9); if (rx < S(60)) setPx(img, rx, j, [255, 250, 235], 0.25); } // reflection
-  rect(img, 0, S(52), size, S(12), [70, 66, 62]); rect(img, 0, S(52), size, 1, [120, 116, 110]); // kick plate
-  rect(img, S(3), S(2), S(58), S(6), [70, 86, 100]); // transom glass
-  rect(img, 0, 0, 1, size, [90, 88, 84]); rect(img, size - 1, 0, 1, size, [30, 30, 30]);
+  });
   return img;
 }
 
@@ -510,7 +597,10 @@ export function createOpenMaterials(tf) {
   mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
   mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
-  mats.storefront = makeMat({ map: texFromImg(paintStorefront(64), true), ...vc, emissive: 0x2a2010 });
+  // atlas: repeats across (u) inside one shop type's row; rows never bleed into each other (no mipmaps)
+  const shopTex = texFromImg(paintStorefrontAtlas(), true);
+  if (shopTex) { shopTex.wrapT = THREE.ClampToEdgeWrapping; shopTex.generateMipmaps = false; shopTex.minFilter = THREE.NearestFilter; }
+  mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010 });
   mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a });
   mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
   mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a });
