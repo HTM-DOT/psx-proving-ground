@@ -19,6 +19,8 @@ import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
 import { buildInterior, doorNear, seatOccupants, isOpen, opensAtText } from './world/open/interiors.js';
 import { keeperGreeting, keeperMore } from './game/shop_talk.js';
+import { createEnergy, sway, HUNGRY } from './game/energy.js';
+import { menuFor, tryBuy, WARES } from './game/counter.js';
 import { pickHail, rideTargets, pickDestination, makeRide, payRide, rideLine, bumpLine, isBump, chatLine, LATE_LINE, HAIL_MIN, QUIT, WAIT } from './game/taxi.js';
 import { createWallet, offersWork, pickDropoff, makeJob, payFor, deliveredLine, fineFor, cashText, clockText, MAX_DROP, JOB_GAP, GIVE_UP } from './game/jobs.js';
 import './render/psx_pipeline.js';
@@ -1188,7 +1190,7 @@ import './game/survival_and_photomode.js';
       return P && typeof P.makePSXMaterial === 'function' ? P.makePSXMaterial(opts) : new THREE.MeshLambertMaterial(opts);
     }
     function showWalker(on) {
-      if (on && !walkerBody) { walkerBody = createCharacterMesh(walkerMakeMat, lookFor(7)); pipe.scene.add(walkerBody.root); }
+      if (on && !walkerBody) { walkerBody = createCharacterMesh(walkerMakeMat, myHair != null ? Object.assign(lookFor(7), { hair: myHair }) : lookFor(7)); pipe.scene.add(walkerBody.root); }
       if (walkerBody) walkerBody.root.visible = !!on;
     }
     // inside a shop, home or lobby: a room in a pocket under the map, with its own colliders
@@ -1598,9 +1600,9 @@ import './game/survival_and_photomode.js';
     let carLights = null;
     const lightList = [], lightPool = [];
     const groundAt = function (x, z) { return track.getGroundInfo ? track.getGroundInfo(x, z).height : track.sampleHeight(x, z); };
-    function lightFor(i, x, z, y, yaw, hl, beam) {
-      const o = lightPool[i] || (lightPool[i] = { x: 0, z: 0, y: 0, yaw: 0, hl: 0, beam: 1 });
-      o.x = x; o.z = z; o.y = y; o.yaw = yaw; o.hl = hl; o.beam = beam;
+    function lightFor(i, x, z, y, yaw, hl, beam, torch) {
+      const o = lightPool[i] || (lightPool[i] = { x: 0, z: 0, y: 0, yaw: 0, hl: 0, beam: 1, torch: false });
+      o.x = x; o.z = z; o.y = y; o.yaw = yaw; o.hl = hl; o.beam = beam; o.torch = !!torch;
       lightList.push(o);
     }
     function updateCarLights(atmoState) {
@@ -1613,6 +1615,7 @@ import './game/survival_and_photomode.js';
       if (night > 0.04) {
         const fx = playerSim ? playerSim.pos.x : 0, fz = playerSim ? playerSim.pos.z : 0;
         if (playerSim && headlightsOn) lightFor(n++, playerSim.pos.x, playerSim.pos.z, playerSim.pos.y, playerSim.yaw, (playerSim.spec && playerSim.spec.halfLength) || 2.2, playerVis && playerVis.beamLevel ? playerVis.beamLevel() : 1);
+        if (torchOn && onFoot.state.active && !interior && owned.has('torch')) lightFor(n++, onFoot.state.pos.x, onFoot.state.pos.z, null, onFoot.state.yaw, 0, 1, true);
         const ai = aiFleet ? aiFleet.getAISims() : [];
         for (let i = 0; i < ai.length; i++) {
           const s = ai[i];
@@ -1674,6 +1677,112 @@ import './game/survival_and_photomode.js';
     jobEl.style.display = 'none';
     hudRoot.appendChild(jobEl);
     let cashShown = '', jobShown = '', cashPop = null; // the last change to the cash, shown beside it for a moment
+    // ---- what the player eats, drinks and owns: energy, the counter menu, the barber, the flashlight ----
+    const store = typeof localStorage !== 'undefined' ? localStorage : null;
+    const energy = createEnergy(store);
+    const owned = new Set();
+    try { const r = store && store.getItem('psx_pg_items'); if (r) for (const it of JSON.parse(r)) owned.add(String(it)); } catch { /* storage blocked or corrupt */ }
+    const saveOwned = () => { try { if (store) store.setItem('psx_pg_items', JSON.stringify([...owned])); } catch { /* storage blocked */ } };
+    let myHair = null;
+    try { const r = store && store.getItem('psx_pg_hair'); if (r !== null && r !== undefined && Number.isFinite(Number(r))) myHair = Number(r); } catch { /* storage blocked */ }
+    let torchOn = false, eatT = 0, hungerWarned = false, energyMinute = null, energyShown = '', menuAxis = 0;
+    /** @type {{items: any[], sel: number} | null} the counter menu, while it's open */
+    let counterMenu = null;
+    const energyEl = document.createElement('div');
+    energyEl.id = 'psx-energy';
+    energyEl.style.display = 'none';
+    hudRoot.appendChild(energyEl);
+    const menuEl = document.createElement('div');
+    menuEl.id = 'psx-menu';
+    menuEl.style.display = 'none';
+    hudRoot.appendChild(menuEl);
+    function drawMenu() {
+      if (!counterMenu) { menuEl.style.display = 'none'; return; }
+      menuEl.style.display = 'block';
+      menuEl.textContent = '';
+      const head = document.createElement('div');
+      head.className = 'head';
+      head.textContent = (interior && interior.label) || 'COUNTER';
+      menuEl.appendChild(head);
+      counterMenu.items.forEach((it, i) => {
+        const row = document.createElement('div');
+        const have = it.item && owned.has(it.item);
+        row.className = 'row' + (i === counterMenu.sel ? ' sel' : '') + (it.price > wallet.cash || have ? ' dim' : '');
+        const name = document.createElement('span');
+        name.textContent = (i === counterMenu.sel ? '> ' : '  ') + it.name;
+        const price = document.createElement('span');
+        price.className = 'price';
+        price.textContent = have ? 'OWNED' : it.price ? cashText(it.price) : '';
+        row.appendChild(name); row.appendChild(price);
+        menuEl.appendChild(row);
+      });
+      const foot = document.createElement('div');
+      foot.className = 'foot';
+      foot.textContent = '[W/S] CHOOSE  [F] OK  [ESC] BACK';
+      menuEl.appendChild(foot);
+    }
+    function openCounter() { counterMenu = { items: menuFor(interior.kind, gameMinute), sel: 0 }; drawMenu(); }
+    function closeCounter() { counterMenu = null; drawMenu(); }
+    function moveMenu(d) {
+      if (!counterMenu) return;
+      const n = counterMenu.items.length;
+      counterMenu.sel = (counterMenu.sel + d + n) % n;
+      drawMenu();
+    }
+    /** The player takes what's picked on the menu: pays, and eats it, drinks it, wears it or pockets it. */
+    function pickMenu() {
+      const it = counterMenu.items[counterMenu.sel];
+      if (it.id === 'leave') { closeCounter(); return; }
+      if (it.id === 'work') { closeCounter(); askForWork(); return; }
+      const r = tryBuy(it, wallet.cash, owned);
+      keeperSays(r.say);
+      if (!r.ok) { drawMenu(); return; }
+      payOut(it.price);
+      closeCounter();
+      if (it.energy || it.tipsy || it.sober) {
+        energy.take({ energy: it.energy || 0, tipsy: (it.tipsy || 0) - (it.sober || 0) });
+        if (it.energy || it.tipsy) eatT = 2.4; // a moment to eat or drink it, hand to mouth
+      }
+      if (it.item) { owned.add(it.item); saveOwned(); }
+      if (it.hair != null) {
+        // in the chair while the clock moves on, and out with a new head of hair
+        myHair = it.hair;
+        try { if (store) store.setItem('psx_pg_hair', String(it.hair)); } catch { /* storage blocked */ }
+        if (walkerBody && walkerBody.setTint) walkerBody.setTint('hair', it.hair);
+        flashFade();
+        gameMinute += 25;
+      }
+    }
+    function updateEnergy(dt) {
+      const on = !!people;
+      if (on) {
+        if (energyMinute === null) energyMinute = gameMinute;
+        const gm = clamp(gameMinute - energyMinute, 0, 600);
+        energyMinute = gameMinute;
+        const w = onFoot.state, sp = w.active ? Math.hypot(w.vel.x, w.vel.z) : 0;
+        energy.tick(dt, gm, w.active ? (sp > 3 ? 'run' : sp > 0.4 ? 'walk' : 'still') : 'drive');
+        if (energy.value < HUNGRY && !hungerWarned) { hungerWarned = true; streetSay = { text: 'YOUR STOMACH GROWLS. TIME TO EAT SOMETHING.', t: 0, plain: true }; }
+        else if (energy.value > HUNGRY + 10) hungerWarned = false;
+      }
+      if (eatT > 0) eatT -= dt;
+      if (counterMenu && (!interior || !atCounter())) closeCounter();
+      // a gamepad stick or the touch pad moves through the menu a step at a time
+      if (counterMenu) {
+        const ax = gpInput.throttle - gpInput.brake + touchInput.throttle - touchInput.brake;
+        const step = ax > 0.5 ? -1 : ax < -0.5 ? 1 : 0;
+        if (step && step !== menuAxis) moveMenu(step);
+        menuAxis = step;
+      }
+      const v = energy.value, cells = Math.round(v / 12.5);
+      const label = energy.label();
+      const et = on ? 'FOOD ' + '\u25A0'.repeat(cells) + '\u00B7'.repeat(8 - cells) + (label ? ' ' + label : '') : '';
+      if (et !== energyShown) {
+        energyShown = et;
+        energyEl.style.display = on ? 'block' : 'none';
+        energyEl.textContent = et;
+        energyEl.className = v < HUNGRY ? 'low' : energy.tipsy > 0.15 ? 'tipsy' : '';
+      }
+    }
     /** @type {any} the delivery under way: what, from which counter, to which door, and how long it has taken */
     let job = null;
     let starsSeen = 0; // how many stars the police were after you with, for the fine when they catch you
@@ -2409,9 +2518,10 @@ import './game/survival_and_photomode.js';
         if (onFoot.state.active) {
           const w = onFoot.state;
           if (interior) {
-            if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) { if (interior.up) rideDown(); else leaveDoor(); }
+            if (counterMenu) pickMenu();
+            else if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) { if (interior.up) rideDown(); else leaveDoor(); }
             else if (nearLift()) rideUp();
-            else if (atCounter()) askForWork();
+            else if (atCounter()) { if (WARES[interior.kind]) openCounter(); else askForWork(); }
             return;
           }
           if (job && nearDoor && nearDoor.id === job.to.id) { deliver(); return; }
@@ -2626,7 +2736,14 @@ import './game/survival_and_photomode.js';
       if (code === 'Space' || code === 'Tab' || code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight') {
         e.preventDefault();
       }
+      if (counterMenu) {
+        // the counter menu takes the walking keys while it's open
+        if (code === 'KeyW' || code === 'ArrowUp') { moveMenu(-1); return; }
+        if (code === 'KeyS' || code === 'ArrowDown') { moveMenu(1); return; }
+        if (code === 'Escape' || code === 'Backspace') { closeCounter(); return; }
+      }
       if (e.repeat) return;
+      if (code === 'KeyH' && onFoot.state.active && owned.has('torch')) { torchOn = !torchOn; return; }
       if (code === 'Digit1') actions.selectCar('sedan90');
       else if (code === 'Digit2') actions.selectCar('coupeGT');
       else if (code === 'Digit3') actions.selectCar('rally96');
@@ -3494,7 +3611,10 @@ import './game/survival_and_photomode.js';
         const mx = clamp(steerR - steerL + gpInput.steer + touchInput.steer, -1, 1);
         const my = clamp(((keys.KeyW || keys.ArrowUp) ? 1 : 0) - kbBrake + gpInput.throttle - gpInput.brake + touchInput.throttle - touchInput.brake, -1, 1);
         const fx = -Math.sin(footCamYaw), fz = -Math.cos(footCamYaw), rx = Math.cos(footCamYaw), rz = -Math.sin(footCamYaw);
-        footMove = { x: fx * my + rx * mx, z: fz * my + rz * mx, run: !!(keys.ShiftLeft || keys.ShiftRight || gpInput.handbrake > 0.5 || touchInput.handbrake > 0.5) };
+        footMove = { x: fx * my + rx * mx, z: fz * my + rz * mx, run: !!(keys.ShiftLeft || keys.ShiftRight || gpInput.handbrake > 0.5 || touchInput.handbrake > 0.5), runScale: energy.runFactor() };
+        if (counterMenu || eatT > 0) { footMove.x = 0; footMove.z = 0; footMove.run = false; }
+        const sw = sway(energy.tipsy, simClockSec); // a few drinks in, the walk wanders
+        if (sw.turn) { const c = Math.cos(sw.turn), sn = Math.sin(sw.turn), x = footMove.x, z = footMove.z; footMove.x = x * c - z * sn; footMove.z = x * sn + z * c; }
         controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = 1; controls.nitro = 0;
       }
       if (titleScreen.open) {
@@ -3640,7 +3760,7 @@ import './game/survival_and_photomode.js';
             walkerBody.pose(0, 0);
           } else {
             walkerBody.root.rotation.set(0, w.yaw, 0);
-            walkerBody.pose(w.phase, onFoot.gait(), parcelMesh ? { carry: 1 } : undefined);
+            walkerBody.pose(w.phase, onFoot.gait(), eatT > 0 ? { phone: 0.78 + 0.22 * Math.sin(eatT * 9) } : parcelMesh ? { carry: 1 } : undefined);
           }
         }
       }
@@ -3820,13 +3940,17 @@ import './game/survival_and_photomode.js';
         }
       }
       if (weather) weather.update(clampedDt, pTel.speedKmh);
-      if (onFoot.state.active) updateFootCamera(clampedDt);
-      else if (!(crashCamThermal && crashCamThermal.isCrashActive())) {
+      if (onFoot.state.active) {
+        updateFootCamera(clampedDt);
+        const sw = sway(energy.tipsy, simClockSec);
+        if (sw.roll) pipe.camera.rotateZ(sw.roll);
+      } else if (!(crashCamThermal && crashCamThermal.isCrashActive())) {
         updateCamera(clampedDt);
       }
       if (streetSay) { streetSay.t += clampedDt; if (streetSay.t > 4) streetSay = null; }
       updateFares(clampedDt);
       updateJobs(clampedDt);
+      updateEnergy(clampedDt);
       if (track && track.setMinute) track.setMinute(gameMinute);
       if (onFoot.state.active) {
         statusBanner.style.display = 'block';
@@ -3834,12 +3958,12 @@ import './game/survival_and_photomode.js';
         const footReach = interior || nearDoor ? null : carWithinReach();
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
           : streetSay && !interior ? (streetSay.plain ? streetSay.text : '"' + streetSay.text + '"')
-          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? (interior.up ? ' | [F] LIFT DOWN' : ' | [F] LEAVE') : nearLift() ? ' | [F] TAKE THE LIFT' : atCounter() && !job ? ' | [F] ASK FOR WORK' : ''))
+          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? (interior.up ? ' | [F] LIFT DOWN' : ' | [F] LEAVE') : nearLift() ? ' | [F] TAKE THE LIFT' : atCounter() && !counterMenu ? (WARES[interior.kind] ? ' | [F] COUNTER' : !job ? ' | [F] ASK FOR WORK' : '') : ''))
             : job && nearDoor && nearDoor.id === job.to.id ? '[F] DELIVER THE ' + job.item
             : nearDoor ? (isOpen(nearDoor, gameMinute) ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
               : (nearDoor.label || 'SHOP') + ' | CLOSED, OPENS ' + opensAtText(nearDoor))
               : footReach ? (footReach.kind === 'mine' ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : '[F] TAKE THIS CAR')
-                : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK';
+                : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK' + (owned.has('torch') && atmosphereMgr && atmosphereMgr.getState().isDark ? ' | [H] FLASHLIGHT' : '');
       }
 
       if (cockpit && camIndex === 2) {
@@ -3975,7 +4099,12 @@ import './game/survival_and_photomode.js';
       getInteriorPeople: function () { return interiorPeople.map((o) => o.spot.kind + (o.asleep ? ':asleep' : '') + ':' + o.why).join(',') + (interiorSay ? ' say ' + interiorSay.text : ''); },
       getNearDoor: function () { return nearDoor; },
       getCash: function () { return wallet.cash; },
-      getHud: function () { return { banner: statusBanner.textContent, cash: cashShown, job: jobShown }; },
+      getEnergy: function () { return { value: energy.value, tipsy: energy.tipsy, label: energy.label(), eating: eatT > 0, torch: torchOn, owned: [...owned], hair: myHair }; },
+      setEnergy: function (v, t) { energy.set(v, t); },
+      getMenu: function () { return counterMenu ? { items: counterMenu.items.map((i) => i.name), sel: counterMenu.sel } : null; },
+      menuMove: function (d) { moveMenu(d); },
+      setTorch: function (on) { torchOn = !!on; },
+      getHud: function () { return { banner: statusBanner.textContent, cash: cashShown, job: jobShown, energy: energyShown }; },
       getMinimapCanvas: function () { return document.getElementById('psx-minimap'); },
       setCash: function (n) { wallet.set(n); },
       getJob: function () { return job ? { item: job.item, pay: job.pay, limit: job.limit, t: job.t, dist: job.dist, from: job.from.id, to: { id: job.to.id, x: job.to.x, z: job.to.z, nx: job.to.nx, nz: job.to.nz } } : null; },

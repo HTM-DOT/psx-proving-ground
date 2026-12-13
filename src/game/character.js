@@ -341,6 +341,8 @@ export function createCharacterMesh(makeMat, look) {
       poseParts(phase, amp, local, mod);
       for (let i = 0; i < meshes.length; i++) { meshes[i].matrix.copy(local[i]); meshes[i].matrixWorldNeedsUpdate = true; }
     },
+    /** Recolour one tint of the body, e.g. after a visit to the barber. */
+    setTint(tint, color) { if (mats[tint] && mats[tint].color) mats[tint].color.setHex(color); },
     dispose() { for (const k in mats) mats[k].dispose(); },
   };
 }
