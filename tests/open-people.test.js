@@ -240,11 +240,14 @@ describe('a car on fire in the street', () => {
     expect(a).toBeTruthy();
     const fire = { x: a.x - Math.sin(a.yaw) * 12, z: a.z - Math.cos(a.yaw) * 12 }; // 12 m ahead of them
     let closest = Infinity, gawkers = new Set(), phones = new Set();
+    const first = new Map(), last = new Map(); // anyone already standing by it when it caught backs off
     for (let f = 0; f < 30 * 25; f++) {
       P.update(0, 30, 1 / 30, 13 * 60 + f / 120, [], null, undefined, { fires: [fire] });
       for (const p of P.people()) {
         const d = Math.hypot(p.x - fire.x, p.z - fire.z);
-        if (!p.onRoad && p.mode === 'walk' && p.down <= 0) closest = Math.min(closest, d);
+        if (!first.has(p)) first.set(p, d);
+        last.set(p, d);
+        if (!p.onRoad && p.mode === 'walk' && p.down <= 0 && first.get(p) > 7) closest = Math.min(closest, d);
         if (p.gawk > 3) gawkers.add(p);
         if (p.phone > 0.9) phones.add(p);
       }
@@ -254,6 +257,7 @@ describe('a car on fire in the street', () => {
     const ang = Math.atan2(-(fire.x - a.x), -(fire.z - a.z)) - a.yaw;
     expect(Math.abs(Math.atan2(Math.sin(ang), Math.cos(ang)))).toBeLessThan(0.3); // facing it
     expect(closest).toBeGreaterThan(5.5);
+    for (const [p, d0] of first) if (d0 < 6 && last.has(p) && p.down <= 0) expect(last.get(p)).toBeGreaterThan(d0);
     expect(gawkers.size).toBeGreaterThan(1);
     expect(phones.size).toBeGreaterThan(0);
     // a crowd near the player calls out

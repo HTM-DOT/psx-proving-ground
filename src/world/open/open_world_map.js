@@ -182,6 +182,13 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       mats.pane.emissive.setRGB(0.6 - 0.56 * n, 0.64 - 0.58 * n, 0.66 - 0.54 * n);
       mats.pane.color.setRGB(1 - 0.9 * n, 1 - 0.9 * n, 1 - 0.85 * n);
     }
+    if (mats.paneCity && mats.paneCity.emissive) { // the city out of a high window: day sheet, then the lit windows
+      const pc = mats.paneCity, sh = pc.userData.sheets, dark = n > 0.5;
+      if (sh && sh.day && pc.emissiveMap !== (dark ? sh.night : sh.day)) pc.emissiveMap = dark ? sh.night : sh.day;
+      const k = dark ? 0.45 + 0.55 * (n - 0.5) * 2 : 0.62 - 0.5 * n * 2 * 0.7;
+      pc.emissive.setRGB(k, k * (dark ? 1 : 0.99), k * (dark ? 1 : 0.97));
+      pc.color.setRGB(0.5 - 0.45 * n, 0.5 - 0.45 * n, 0.52 - 0.45 * n);
+    }
     if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.26 * n, 0.2 * n, 0.11 * n);
     if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(1.0 * n, 0.82 * n, 0.5 * n);
     if (mats.lampPool) { mats.lampPool.color.setRGB(0.8 * n, 0.6 * n, 0.32 * n); mats.lampPool.visible = n > 0.05; }
