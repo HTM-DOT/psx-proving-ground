@@ -8,6 +8,7 @@ import { createTouchControls, isTouchDevice } from './input/touch.js';
 import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
 import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
+import { skyAt } from './world/open/daylight.js';
 import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
@@ -1153,6 +1154,7 @@ import './game/survival_and_photomode.js';
     const promoted = []; // traffic cars a crash turned into physics cars: {sim, vis}
     const PROMOTED_MAX = 3;
     let currentWeatherId = 'day';
+    let skyFollowsClock = true; // the sky follows the city's clock until a fixed time of day is picked
     let playerSpecKey = 'sedan90';
     let xrayEnabled = false;
     let slowMoEnabled = false;
@@ -1564,7 +1566,7 @@ import './game/survival_and_photomode.js';
       track = buildActiveMap(currentMapId);
       if (track.update) { if (worldDetail === 'low') pipe.setViewDistance(640, 90, 580); else pipe.setViewDistance(900, 120, 820); }
       else pipe.setViewDistance(240, 48, 195);
-      if (weather && currentWeatherId !== 'auto') weather.apply(currentWeatherId === 'rain' ? 'day' : currentWeatherId); // re-scale weather fog
+      if (weather && currentWeatherId !== 'auto') weather.apply(currentWeatherId === 'rain' || currentWeatherId === 'clock' ? 'day' : currentWeatherId); // re-scale weather fog
       rebuildTraffic();
       propsManager = (root.PSXWorldProps && root.PSXWorldProps.createWorldPropsManager)
         ? root.PSXWorldProps.createWorldPropsManager(pipe.scene, texFactory, track)
@@ -1601,8 +1603,12 @@ import './game/survival_and_photomode.js';
 
     function applyWeather(wId) {
       currentWeatherId = wId;
+      if (wId === 'clock') skyFollowsClock = true;
+      else if (wId !== 'rain') skyFollowsClock = false;
       if (atmosphereMgr) {
-        if (wId === 'rain') {
+        if (wId === 'clock') {
+          atmosphereMgr.setRainActive(false);
+        } else if (wId === 'rain') {
           atmosphereMgr.setRainActive(!atmosphereMgr.getState().rainActive);
         } else {
           atmosphereMgr.setTimeMode(wId);
@@ -1610,7 +1616,7 @@ import './game/survival_and_photomode.js';
         }
       }
       if (weather && wId !== 'auto') {
-        const p = weather.apply(wId === 'rain' ? 'day' : wId);
+        const p = weather.apply(wId === 'rain' || wId === 'clock' ? 'day' : wId);
         headlightsOn = !!(p.headlights || (atmosphereMgr && atmosphereMgr.getState().isDark));
         if (playerVis && playerVis.setHeadlights) playerVis.setHeadlights(headlightsOn);
         if (aiFleet && aiFleet.setHeadlights) aiFleet.setHeadlights(headlightsOn);
@@ -1628,7 +1634,7 @@ import './game/survival_and_photomode.js';
       aiFleet.rebuildFleet(freshSpawns(track), 1);
       aiFleet.setMode('IDLE');
     }
-    applyWeather('day');
+    applyWeather('clock');
 
     // Controls & Hotkeys
     const keys = {};
@@ -2965,11 +2971,22 @@ import './game/survival_and_photomode.js';
       }
       let atmoState = null;
       if (atmosphereMgr) {
+        if (skyFollowsClock) {
+          // in the city the sky keeps the same time as its people; elsewhere it stays afternoon
+          const sky = people ? skyAt(gameMinute) : null;
+          atmosphereMgr.setClock(sky ? sky.dayT : 0, sky ? sky.sunAz : null);
+        }
         atmoState = atmosphereMgr.update(clampedDt, playerSim, pipe.camera, track);
+        if (interior && pipe.lights) {
+          // indoors the lamps are on whatever the hour: the rooms keep their warm afternoon light
+          const L = pipe.lights;
+          if (L.sun) { L.sun.color.setRGB(1, 0.9, 0.75); L.sun.intensity = 1.4; L.sun.position.set(65, 112, 45); }
+          if (L.hemi) L.hemi.intensity = 0.85;
+        }
         if (playerSim && playerSim.tuning) {
           playerSim.tuning.weatherGripScale = atmoState.rainActive ? 0.76 : 1.0;
         }
-        if (atmoState.isDark !== headlightsOn && (currentWeatherId === 'auto' || currentWeatherId === 'night' || currentWeatherId === 'sunset')) {
+        if (atmoState.isDark !== headlightsOn && (skyFollowsClock || currentWeatherId === 'auto' || currentWeatherId === 'night' || currentWeatherId === 'sunset')) {
           headlightsOn = atmoState.isDark;
           if (playerVis && playerVis.setHeadlights) playerVis.setHeadlights(headlightsOn);
           if (aiFleet && aiFleet.setHeadlights) aiFleet.setHeadlights(headlightsOn);

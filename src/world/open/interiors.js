@@ -49,7 +49,7 @@ export function buildInterior(door, mats, groundY) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
   const toWorld = (x, z) => ({ x: ox + x * cs + z * sn, z: oz - x * sn + z * cs });
 
-  const floor = new Bucket(), tiles = new Bucket(), ceil = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), dr = new Bucket();
+  const floor = new Bucket(), tiles = new Bucket(), ceil = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), panes = new Bucket(), dr = new Bucket();
   const colliders = [], rooms = [], spots = [], local = [];
   const solid = (x, z, hx, hz, h) => {
     const p = toWorld(x, z);
@@ -77,10 +77,10 @@ export function buildInterior(door, mats, groundY) {
   if (kind !== 'home') for (let x = -W + 2; x <= W - 2; x += 4) for (let z = -D + 2; z <= D - 2; z += 4) glow.face([x - 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z + 0.25], [x - 0.5, H - 0.02, z + 0.25], [0, -1, 0], [1, 1, 0.95]);
   if (kind !== 'home') for (const sg of [-1, 1]) {
     const x0 = sg * 1.4, x1 = sg * (W - 0.4);
-    if (Math.abs(x1) - Math.abs(x0) > 0.8) glow.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [0.42, 0.52, 0.6]);
+    if (Math.abs(x1) - Math.abs(x0) > 0.8) panes.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [0.42, 0.52, 0.6]);
   } else for (const sg of [-1, 1]) {
     const x0 = sg * 1.8, x1 = sg * 3.0;
-    if (W > 3.4) glow.face([x0, 1.0, D - 0.02], [x1, 1.0, D - 0.02], [x1, 2.2, D - 0.02], [x0, 2.2, D - 0.02], [0, 0, -1], [0.45, 0.54, 0.62]);
+    if (W > 3.4) panes.face([x0, 1.0, D - 0.02], [x1, 1.0, D - 0.02], [x1, 2.2, D - 0.02], [x0, 2.2, D - 0.02], [0, 0, -1], [0.45, 0.54, 0.62]);
   }
   // the way out
   const dw = kind === 'home' ? 0.5 : kind === 'lobby' ? 0.9 : 0.9, dh = kind === 'home' ? 2.1 : kind === 'lobby' ? 2.6 : 2.5;
@@ -257,7 +257,7 @@ export function buildInterior(door, mats, groundY) {
       for (const x of [hx, sk]) spots.push({ kind: 'kitchen', x, z: -D + 0.95, yaw: 0, sit: 0 });
     }
     const kwz = (-D + 1.0 + zp - 0.3) / 2;
-    if (zp - 0.3 - (-D + 1.0) > 0.9) glow.face([-W + 0.02, 1.0, kwz - 0.45], [-W + 0.02, 1.0, kwz + 0.45], [-W + 0.02, 2.0, kwz + 0.45], [-W + 0.02, 2.0, kwz - 0.45], [1, 0, 0], [0.5, 0.58, 0.66]);
+    if (zp - 0.3 - (-D + 1.0) > 0.9) panes.face([-W + 0.02, 1.0, kwz - 0.45], [-W + 0.02, 1.0, kwz + 0.45], [-W + 0.02, 2.0, kwz + 0.45], [-W + 0.02, 2.0, kwz - 0.45], [1, 0, 0], [0.5, 0.58, 0.66]);
     picture(xs - T, (-D + zp) / 2 + 0.3, -1, 0, 0.5, 0.4, 1.5);
 
     if (two) {
@@ -283,7 +283,7 @@ export function buildInterior(door, mats, groundY) {
       box(xs + 0.35, -D + 0.3, 0, 0.5, 0.24, 0.24, C.darkWood); lamp(xs + 0.35, -D + 0.3, 0.5);
       box(W - 0.32, zp - 0.7, 0, 2.0, 0.3, 0.6, C.darkWood); // wardrobe
       stuff.box(W - 0.63, zp - 0.7, 0.1, 1.9, 0.004, 0.01, 0, C.black);
-      glow.face([bx - 0.35, 1.3, -D + 0.02], [bx + 0.35, 1.3, -D + 0.02], [bx + 0.35, 2.1, -D + 0.02], [bx - 0.35, 2.1, -D + 0.02], [0, 0, 1], [0.5, 0.58, 0.66]);
+      panes.face([bx - 0.35, 1.3, -D + 0.02], [bx + 0.35, 1.3, -D + 0.02], [bx + 0.35, 2.1, -D + 0.02], [bx - 0.35, 2.1, -D + 0.02], [0, 0, 1], [0.5, 0.58, 0.66]);
       stuff.box(bx, -D + 2.4, 0.02, 0.03, 0.6, 0.35, 0, rugCol);
     }
     // a ceiling lamp in each room
@@ -318,6 +318,7 @@ export function buildInterior(door, mats, groundY) {
   add(ceil, mats.ceiling || mats.wall, 'ceiling');
   add(stuff, mats.props, 'furniture');
   add(glow, mats.glow, 'lights');
+  add(panes, mats.pane || mats.glow, 'windows'); // the sky outside: daylight, or dark after sunset
   add(dr, kind === 'home' ? mats.doorHouse : kind === 'lobby' ? mats.doorLobby : mats.doorShop, 'exit-door');
 
   const kw = keeper ? { ...toWorld(keeper.x, keeper.z), yaw: keeper.yaw + yaw, look: keeper.look } : null;

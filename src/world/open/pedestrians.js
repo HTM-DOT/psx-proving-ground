@@ -1,3 +1,4 @@
+import { skyAt } from './daylight.js';
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { PARTS, partGeometry, poseParts, lookFor, getCharacterTexture } from '../../game/character.js';
@@ -440,9 +441,8 @@ export function createPedestrians(region, scene, opts = {}) {
   function drawDoors(px, pz, dt, minute) {
     let n = 0;
     if (doorMat) {
-      // the light inside only shows once it is dark out: fade from a dark doorway to a warm one over dusk and dawn
-      const h = (((minute % DAY) + DAY) % DAY) / 60;
-      const k = Math.min(1, Math.max(0, (h - 19) / 1.5, (6.5 - h) / 1.5));
+      // the light inside only shows once it is dark out, the same dark the sky is
+      const k = skyAt(minute).dark;
       doorMat.color.setRGB(0.14 + (0.74 - 0.14) * k, 0.12 + (0.56 - 0.12) * k, 0.1 + (0.33 - 0.1) * k);
     }
     for (const [id, o] of openDoors) {

@@ -152,8 +152,10 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     const state = {
-      timeMode: 'day', // 'day' | 'sunset' | 'night' | 'auto'
-      cycleT: 0.0,     // 0=day, 0.33=sunset, 0.66=night
+      timeMode: 'day', // 'day' | 'sunset' | 'night' | 'auto' | 'clock'
+      cycleT: 0.0,
+      clockT: 0.0,     // 'clock': dayT set from outside, from the game clock
+      sunAz: null,     // 'clock': the sun's bearing, radians (0 east, PI west)     // 0=day, 0.33=sunset, 0.66=night
       rainActive: false,
       rainIntensity: 0.0,
       isDark: false
@@ -306,10 +308,17 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     function setTimeMode(mode) {
-      if (mode === 'day' || mode === 'sunset' || mode === 'night' || mode === 'auto') {
+      if (mode === 'day' || mode === 'sunset' || mode === 'night' || mode === 'auto' || mode === 'clock') {
         state.timeMode = mode;
       }
       return state.timeMode;
+    }
+
+    /** Drive the sky from the game clock: dayT 0 day .. 1 night, sunAz the sun's bearing. */
+    function setClock(dayT, sunAz) {
+      state.timeMode = 'clock';
+      state.clockT = clamp(dayT, 0, 1);
+      state.sunAz = sunAz == null ? null : sunAz;
     }
 
     function setRainActive(active) {
@@ -337,7 +346,7 @@ import { clamp, lerp } from '../shared/math.js';
         const k = (dayT - 0.5) * 2.0;
         skyR = lerp(0.84, 0.08, k); skyG = lerp(0.46, 0.11, k); skyB = lerp(0.34, 0.19, k);
         sunR = lerp(1.00, 0.46, k); sunG = lerp(0.56, 0.58, k); sunB = lerp(0.28, 0.84, k);
-        sunInt = lerp(1.22, 0.44, k);
+        sunInt = lerp(1.22, 0.34, k);
         sunY = lerp(26, 68, k);
         cloudR = lerp(1.00, 0.24, k); cloudG = lerp(0.72, 0.28, k); cloudB = lerp(0.54, 0.42, k);
       }
@@ -366,9 +375,15 @@ import { clamp, lerp } from '../shared/math.js';
         lights.sun.color.copy(_cSun);
         lights.sun.intensity = sunInt;
         lights.sun.position.y = sunY;
+        if (state.timeMode === 'clock' && state.sunAz != null) {
+          // swing the sun across the sky with the hour: east in the morning, west at dusk
+          const r = 120;
+          lights.sun.position.x = Math.cos(state.sunAz) * r;
+          lights.sun.position.z = Math.sin(state.sunAz) * r * 0.55 + 30;
+        }
       }
       if (lights && lights.hemi) {
-        lights.hemi.intensity = lerp(0.88, 0.34, clamp((dayT - 0.35) / 0.65, 0, 1)) * (1 - rainK * 0.25);
+        lights.hemi.intensity = lerp(0.88, 0.3, clamp((dayT - 0.35) / 0.65, 0, 1)) * (1 - rainK * 0.25);
       }
       if (cloudMat) {
         _cCloud.setRGB(cloudR, cloudG, cloudB);
@@ -389,6 +404,7 @@ import { clamp, lerp } from '../shared/math.js';
       let dayT = 0.0;
       if (state.timeMode === 'sunset') dayT = 0.5;
       else if (state.timeMode === 'night') dayT = 1.0;
+      else if (state.timeMode === 'clock') dayT = state.clockT;
       else if (state.timeMode === 'auto') {
         state.cycleT = (state.cycleT + stepDt / 48.0) % 2.0;
         dayT = state.cycleT <= 1.0 ? state.cycleT : (2.0 - state.cycleT);
@@ -492,6 +508,7 @@ import { clamp, lerp } from '../shared/math.js';
     return {
       setTimeMode: setTimeMode,
       setRainActive: setRainActive,
+      setClock: setClock,
       clearDecals: clearDecals,
       update: update,
       getState: function () { return state; }

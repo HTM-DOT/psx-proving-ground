@@ -169,12 +169,22 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       const boost = 0.72 + n * 0.48;
       mats.glow.color.setRGB(Math.min(1, boost), Math.min(1, 0.94 * boost), Math.min(1, 0.78 * boost));
     }
-    if (mats.office && mats.office.emissive) mats.office.emissive.setRGB(0.48 * n, 0.39 * n, 0.22 * n);
-    if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.72 * n, 0.56 * n, 0.28 * n);
-    if (mats.house && mats.house.emissive) mats.house.emissive.setRGB(0.28 * n, 0.23 * n, 0.13 * n);
-    if (mats.brick && mats.brick.emissive) mats.brick.emissive.setRGB(0.28 * n, 0.23 * n, 0.13 * n);
-    if (mats.glass && mats.glass.emissive) mats.glass.emissive.setRGB(0.14 * n, 0.22 * n, 0.32 * n);
-    if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(0.55 * n, 0.44 * n, 0.18 * n);
+    // facades carry a map of which rooms have the light on: the walls stay dark, the windows glow
+    /** @type {Array<[string, number]>} */
+    const lit = [['office', 0.9], ['house', 0.85], ['brick', 0.85], ['glass', 0.8]];
+    for (const [k, w] of lit) {
+      const m = mats[k];
+      if (!m || !m.emissive) continue;
+      if (m.emissiveMap) m.emissive.setRGB(w * n, w * n, w * n);
+      else m.emissive.setRGB(0.3 * n, 0.24 * n, 0.14 * n); // no window map (headless): a faint glow
+    }
+    if (mats.pane && mats.pane.emissive) { // from inside, the windows go from daylight to the dark blue of night
+      mats.pane.emissive.setRGB(0.6 - 0.56 * n, 0.64 - 0.58 * n, 0.66 - 0.54 * n);
+      mats.pane.color.setRGB(1 - 0.9 * n, 1 - 0.9 * n, 1 - 0.85 * n);
+    }
+    if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.26 * n, 0.2 * n, 0.11 * n);
+    if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(1.0 * n, 0.82 * n, 0.5 * n);
+    if (mats.lampPool) { mats.lampPool.color.setRGB(0.8 * n, 0.6 * n, 0.32 * n); mats.lampPool.visible = n > 0.05; }
   }
 
   function update(px, pz, yaw) {
