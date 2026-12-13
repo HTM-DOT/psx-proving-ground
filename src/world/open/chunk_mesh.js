@@ -174,8 +174,13 @@ function buildRoads(region, cx, cz, lod, mats, group) {
   }
 }
 
+// family houses: siding colours (over a pale clapboard texture) and roof colours
+const SIDING = [[0.97, 0.93, 0.82], [0.78, 0.87, 0.94], [0.8, 0.87, 0.72], [1.0, 1.0, 0.98], [1.0, 0.9, 0.62], [0.82, 0.82, 0.84], [0.9, 0.66, 0.56], [0.7, 0.8, 0.74]];
+const ROOFS = [[0.42, 0.42, 0.47], [0.62, 0.34, 0.25], [0.38, 0.29, 0.23], [0.3, 0.35, 0.42], [0.32, 0.37, 0.28]];
+const FOUNDATION = 0.35;
+
 const KIND = {
-  tower: { storey: 3.4, bay: 4 }, midrise: { storey: 3.2, bay: 4 }, house: { storey: 2.8, bay: 4 },
+  tower: { storey: 3.4, bay: 4 }, midrise: { storey: 3.2, bay: 4 }, house: { storey: 2.8, bay: 4 }, garage: { storey: 2.8, bay: 3.5 },
   warehouse: { storey: 4, bay: 4 }, barn: { storey: 3, bay: 3 }, shed: { storey: 3, bay: 3 }, station: { storey: 3, bay: 4 },
 };
 
@@ -183,7 +188,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
   const chunk = region.lots.get(cx, cz);
   if (!chunk) return;
   const H = region.ground.sampleHeight;
-  const B = { glass: new Bucket(), office: new Bucket(), house: new Bucket(), metal: new Bucket(), wood: new Bucket(), concrete: new Bucket(), roof: new Bucket(), props: new Bucket() };
+  const B = { glass: new Bucket(), office: new Bucket(), house: new Bucket(), siding: new Bucket(), metal: new Bucket(), wood: new Bucket(), concrete: new Bucket(), roof: new Bucket(), props: new Bucket(), gdoor: new Bucket(), drive: new Bucket() };
   for (const b of chunk.buildings) {
     const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
     const cornerH = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => H(b.x + c * u * b.hx - s * v * b.hz, b.z + s * u * b.hx + c * v * b.hz));
@@ -206,9 +211,19 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       continue;
     }
     const spec = KIND[b.kind] || KIND.midrise;
+    const family = b.kind === 'house' || b.kind === 'garage';
+    let base = y0;
+    if (family) { // houses and garages stand on a low foundation; siding and windows start above it
+      const fc = [0.62, 0.6, 0.57];
+      B.concrete.box(b.x, b.z, y0, ground + FOUNDATION, b.hx + 0.06, b.hz + 0.06, b.yaw, fc, 1);
+      base = ground + FOUNDATION;
+      col[0] = SIDING[b.pal || 0][0]; col[1] = SIDING[b.pal || 0][1]; col[2] = SIDING[b.pal || 0][2];
+    }
+    const top = family ? base + b.h : y1;
     let bucket = B.office;
     if (b.kind === 'tower') bucket = k < 0.6 ? B.glass : B.office;
     else if (b.kind === 'house') bucket = B.house;
+    else if (b.kind === 'garage') bucket = B.siding;
     else if (b.kind === 'warehouse') bucket = B.metal;
     else if (b.kind === 'barn' || b.kind === 'shed') bucket = B.wood;
     else if (b.kind === 'station') bucket = B.concrete;
@@ -216,15 +231,16 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => [b.x + c * u * b.hx - s * v * b.hz, b.z + s * u * b.hx + c * v * b.hz]);
     for (let q = 0; q < 4; q++) {
       const [ax, az] = corners[q], [bx, bz] = corners[(q + 1) % 4];
-      const ur = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / spec.bay)), vr = (y1 - y0) / spec.storey;
-      const i0 = bucket.v(ax, y0, az, 0, 0, col), i1 = bucket.v(bx, y0, bz, ur, 0, col);
-      const i2 = bucket.v(bx, y1, bz, ur, vr, col), i3 = bucket.v(ax, y1, az, 0, vr, col);
+      const ur = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / spec.bay)), vr = (top - base) / spec.storey;
+      const i0 = bucket.v(ax, base, az, 0, 0, col), i1 = bucket.v(bx, base, bz, ur, 0, col);
+      const i2 = bucket.v(bx, top, bz, ur, vr, col), i3 = bucket.v(ax, top, az, 0, vr, col);
       bucket.quad(i0, i1, i2, i3, (ax + bx) / 2 - b.x, 0, (az + bz) / 2 - b.z);
     }
-    const pitched = b.kind === 'house' || b.kind === 'barn' || b.kind === 'shed';
-    const roofCol = b.kind === 'barn' ? [0.75, 0.3, 0.25] : b.kind === 'house' ? (k < 0.5 ? [0.72, 0.36, 0.28] : [0.45, 0.45, 0.5]) : [0.9, 0.9, 0.9];
+    const pitched = family || b.kind === 'barn' || b.kind === 'shed';
+    const roofCol = b.kind === 'barn' ? [0.75, 0.3, 0.25] : family ? ROOFS[b.roof || 0] : [0.9, 0.9, 0.9];
     if (pitched) {
-      const rise = Math.min(b.hx, b.hz) * 0.7;
+      const rise = Math.min(b.hx, b.hz) * (b.kind === 'garage' ? 0.45 : 0.62);
+      const y1 = top;
       const rx = c * (b.hx + 0.4), rz = s * (b.hx + 0.4);
       const ox = -s * (b.hz + 0.4), oz = c * (b.hz + 0.4);
       const r0 = [b.x - rx, y1 + rise, b.z - rz], r1 = [b.x + rx, y1 + rise, b.z + rz];
@@ -240,6 +256,20 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         const g2 = bucket.v(b.x + ex, y1 + rise, b.z + ez, 0.5, 0.5, col);
         bucket.tri(g0, g1, g2, ex, 0, ez);
       }
+      if (b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
+        const cu = b.hx * 0.62 * (k < 0.5 ? -1 : 1), cv = b.hz * 0.3;
+        B.props.box(b.x + c * cu - s * cv, b.z + s * cu + c * cv, top + rise * 0.4, top + rise + 0.9, 0.32, 0.4, b.yaw, [0.62, 0.32, 0.24], 0.5);
+      }
+      if (b.kind === 'garage') { // roll-up door and a concrete driveway out to the sidewalk
+        const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.08), fz = b.z + nz * (b.hz + 0.08);
+        const P = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
+        B.gdoor.face(P(-1.35, 0, ground), P(1.35, 0, ground), P(1.35, 0, ground + 2.2), P(-1.35, 0, ground + 2.2), [nx, 0, nz], WHITE);
+        if (lod === 0) {
+          const q = [P(-1.5, 0, 0), P(1.5, 0, 0), P(1.5, 5.6, 0), P(-1.5, 5.6, 0)];
+          for (const v of q) v[1] = H(v[0], v[2]) + 0.05;
+          B.drive.face(q[0], q[1], q[2], q[3], [0, 1, 0], [0.8, 0.79, 0.76], 1.5, 2.8);
+        }
+      }
     } else {
       const t = corners.map(([px, pz]) => B.roof.v(px, y1, pz, px / 8, pz / 8, roofCol));
       B.roof.quad(t[0], t[1], t[2], t[3], 0, 1, 0);
@@ -250,11 +280,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     for (const p of chunk.props) {
       const y = H(p.x, p.z);
       const k = hash01(p.x, p.z);
-      if (p.kind === 'fence') { // two runs with a gate gap for the path to the front door
-        const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
-        for (const sg of [-1, 1]) B.wood.box(p.x + c * sg * 2.6, p.z + s * sg * 2.6, y - 0.3, y + 1, 1.9, 0.06, p.yaw, [1.6, 1.6, 1.5]);
-      }
-      else if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
+      if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
       else if (p.kind === 'crane') {
         const col = [1.2, 1.0, 0.25];
         for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) B.metal.box(p.x + ox, p.z + oz, y, y + 26, 0.5, 0.5, 0, col);
@@ -271,7 +297,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       }
     }
   }
-  const names = { glass: mats.glass, office: mats.office, house: mats.house, metal: mats.metal, wood: mats.wood, concrete: mats.concrete, roof: mats.roof, props: mats.props };
+  const names = { glass: mats.glass, office: mats.office, house: mats.house, siding: mats.siding, metal: mats.metal, wood: mats.wood, concrete: mats.concrete, roof: mats.roof, props: mats.props, gdoor: mats.doorGarage, drive: mats.sidewalk };
   const bgroup = new THREE.Group();
   bgroup.name = 'buildings';
   for (const [k, bucket] of Object.entries(B)) {
