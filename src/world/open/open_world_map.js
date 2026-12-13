@@ -67,20 +67,25 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
 
   function refreshSpawns(px, pz) {
     // four road points spread around the player, 150-400 m away
-    const quad = [null, null, null, null];
-    const score = [Infinity, Infinity, Infinity, Infinity];
-    for (const e of region.roads.edges) {
-      if (!paved(e.kind)) continue;
-      for (let i = 1; i < e.pts.length; i++) {
-        const p = e.pts[i];
-        const d = Math.hypot(p.x - px, p.z - pz);
-        if (d < 180 || d > 380 || region.terrain.sample(p.x, p.z) < 0.5) continue;
-        const q = (p.x >= px ? 1 : 0) + (p.z >= pz ? 2 : 0);
-        const sc = Math.abs(d - 270);
-        if (sc < score[q]) { score[q] = sc; quad[q] = { p, yaw: Math.atan2(e.pts[i - 1].x - p.x, e.pts[i - 1].z - p.z) }; }
+    const scan = (lo, hi) => {
+      const quad = [null, null, null, null];
+      const score = [Infinity, Infinity, Infinity, Infinity];
+      for (const e of region.roads.edges) {
+        if (!paved(e.kind)) continue;
+        for (let i = 1; i < e.pts.length; i++) {
+          const p = e.pts[i];
+          const d = Math.hypot(p.x - px, p.z - pz);
+          if (d < lo || d > hi || region.terrain.sample(p.x, p.z) < 0.5) continue;
+          const q = (p.x >= px ? 1 : 0) + (p.z >= pz ? 2 : 0);
+          const sc = Math.abs(d - 270);
+          if (sc < score[q]) { score[q] = sc; quad[q] = { p, yaw: Math.atan2(e.pts[i - 1].x - p.x, e.pts[i - 1].z - p.z) }; }
+        }
       }
-    }
-    const found = quad.filter(Boolean);
+      return quad.filter(Boolean);
+    };
+    // out in the fields the nearest paved road can sit right at the edge of the usual band
+    let found = scan(180, 380);
+    if (!found.length) found = scan(150, 400);
     aiSpawns.length = 0;
     for (let k = 0; k < 4; k++) {
       const f = found[k % Math.max(1, found.length)];

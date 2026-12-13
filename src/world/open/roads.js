@@ -210,12 +210,15 @@ export function generateRoads(terrain, seed) {
   }
 
   // villages: main street and cross streets around a centre node
+  const villageGates = new Map(); // a village centre node -> the ends of its main street
   const villageNodes = villages.map((v) => {
     const c = addNode(v.x, v.z);
     const ang = rng() * Math.PI;
     const dx = Math.cos(ang), dz = Math.sin(ang);
     const ends = [-1, 1].map((s) => addNode(v.x + dx * 260 * s, v.z + dz * 260 * s));
-    for (const e of ends) if (lineOnLand(c, e)) addEdge(c, e, 'street', subdiv(c, e, 40));
+    const gates = ends.filter((e) => lineOnLand(c, e));
+    for (const e of gates) addEdge(c, e, 'street', subdiv(c, e, 40));
+    villageGates.set(c, gates);
     const crosses = 2 + Math.floor(rng() * 3);
     for (let k = 0; k < crosses; k++) {
       const off = (k / (crosses - 1) - 0.5) * 360;
@@ -233,8 +236,13 @@ export function generateRoads(terrain, seed) {
 
   // highways from the ring to each village and the port
   const targets = villageNodes.map((n) => n).concat([addNode(port.x, port.z)]);
-  for (const t of targets) {
-    const r = nearestRing(t.x, t.z);
+  for (const c of targets) {
+    // a highway arrives at the end of the main street nearest the city, not in the village
+    // square: the last stretch into town is the high street itself
+    const r0 = nearestRing(c.x, c.z);
+    const gates = villageGates.get(c) || [];
+    const t = gates.length ? gates.reduce((m, g) => (Math.hypot(g.x - r0.x, g.z - r0.z) < Math.hypot(m.x - r0.x, m.z - r0.z) ? g : m)) : c;
+    const r = t === c ? r0 : nearestRing(t.x, t.z);
     const mid = path(r, t, true);
     if (mid) addEdge(r, t, 'highway', mid);
     else addEdge(r, t, 'highway', subdiv(r, t, 60)); // straight fallback, still grade-limited
@@ -262,6 +270,8 @@ export function generateRoads(terrain, seed) {
     const hit = nearestOnEdges(x, z, (e) => e.kind === 'highway' || e.kind === 'rural');
     if (!hit || hit.dist > 1400 || hit.dist < 80) continue;
     const p = hit.edge.pts[hit.i];
+    // a farm track joins the country road outside the village, not in its streets
+    if (villages.some((v) => Math.hypot(p.x - v.x, p.z - v.z) < v.radius + 30)) continue;
     if (!lineOnLand(p, { x, z })) continue;
     const j = splitAt(hit.edge, hit.i);
     const f = addNode(x, z);

@@ -138,6 +138,9 @@ export function generateLots(terrain, roads, seed, detail) {
     };
   }
 
+  // each village keeps the corners of its crossroads open for a green (fountain, benches, trees)
+  for (const v of villages) sites.push({ x: v.x, z: v.z, kind: 'square', radius: 30 });
+
   // gadget sites first so buildings leave them open and sites never land on roads
   const cAng = rng() * Math.PI * 2;
   addSite('plaza', metro.x + 58, metro.z + 58, 26);
@@ -159,7 +162,9 @@ export function generateLots(terrain, roads, seed, detail) {
           for (let t = 4 + rng() * 3; t < len - 4; t += 2.5) {
             const mx = a.x + tx * t, mz = a.z + tz * t;
             const dc = Math.hypot(mx - v.x, mz - v.z);
-            if (dc > 150 || dc < 22) continue; // leave the crossroads itself open
+            if (dc > 110 || dc < 22) continue; // leave the crossroads itself open
+            // only the main street, which runs out from the centre: cross streets stay residential
+            if (Math.abs(tx * (mx - v.x) + tz * (mz - v.z)) < 0.9 * dc) continue;
             const hx = 4.6 + rng() * 2.4, hz = 6 + rng() * 2;
             const off = e.width / 2 + 3 + hz;
             const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(5.8 + rng() * 1.8).toFixed(1), kind: 'shop', e: e.id, f: -side };
@@ -190,7 +195,7 @@ export function generateLots(terrain, roads, seed, detail) {
         let spec = null;
         if (isMetroRoad && r < 600) spec = { kind: 'tower', hx: 11 + rng() * 8, hz: 11 + rng() * 8, h: 48 + rng() * 80, step: 42 };
         else if (isMetroRoad && r < 1050) spec = { kind: 'midrise', hx: 8.5 + rng() * 6, hz: 8 + rng() * 6, h: 14 + rng() * 22, step: 32 };
-        else if ((isMetroRoad && r < 1400) || (village && e.kind === 'street')) spec = houseSpec(isMetroRoad && r < 1400 ? 26 : 28);
+        else if ((isMetroRoad && r < 1400) || (village && (e.kind === 'street' || e.kind === 'rural'))) spec = houseSpec(isMetroRoad && r < 1400 ? 26 : 23);
         else if (inPort || inInd) spec = { kind: 'warehouse', hx: 16 + rng() * 14, hz: 11 + rng() * 9, h: 9 + rng() * 6, step: 54 };
         if (!spec) { t += 40; continue; }
         for (const side of [-1, 1]) {

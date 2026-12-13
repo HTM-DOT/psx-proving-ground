@@ -335,7 +335,7 @@ export function obstacleGrid(region) {
     done.add(k);
     const ch = S.chunk(cx, cz);
     for (const p of ch.props) {
-      if (p.kind === 'manhole' || p.kind === 'ac') continue;
+      if (p.kind === 'manhole' || p.kind === 'ac' || p.kind === 'paving') continue;
       const sz = PROP_SIZE[p.kind] || { r: 0.4 };
       if (sz.r != null) add(p.x, p.z, sz.r);
       else {
