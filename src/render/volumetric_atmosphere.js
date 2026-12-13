@@ -158,7 +158,8 @@ import { clamp, lerp } from '../shared/math.js';
       sunAz: null,     // 'clock': the sun's bearing, radians (0 east, PI west)     // 0=day, 0.33=sunset, 0.66=night
       rainActive: false,
       rainIntensity: 0.0,
-      isDark: false
+      isDark: false,
+      dayT: 0.0 // where the sky is between day (0), golden hour (0.5) and night (1)
     };
 
     // --- 1. Volumetric 3D PSX Clouds (24 multi-lobe cumulus clusters) ---
@@ -391,6 +392,7 @@ import { clamp, lerp } from '../shared/math.js';
         cloudMat.opacity = 0.80 + rainK * 0.14;
       }
       state.isDark = dayT >= 0.42;
+      state.dayT = dayT;
     }
 
     function update(dt, playerSim, camera, track) {

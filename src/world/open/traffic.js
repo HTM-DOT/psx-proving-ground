@@ -56,6 +56,19 @@ function shapeGeometry(sh) {
   return b.geometry();
 }
 
+/** Head and tail lamp lenses for a shape: white-yellow at the front (-Z), red at the back. */
+function lensGeometry(sh) {
+  const b = new Bucket();
+  const head = [1, 0.95, 0.78], tail = [0.95, 0.1, 0.07];
+  const { hx, hz } = sh;
+  const fy = sh.name === 'truck' ? [0.72, 0.92] : [0.6, 0.76], ry = sh.name === 'truck' ? [0.82, 1.02] : [0.64, 0.8];
+  for (const sx of [-1, 1]) {
+    b.box(sx * hx * 0.64, -hz - 0.02, fy[0], fy[1], hx * 0.2, 0.03, 0, head);
+    b.box(sx * hx * 0.7, hz + 0.02, ry[0], ry[1], hx * 0.16, 0.03, 0, tail);
+  }
+  return b.geometry();
+}
+
 /** Do two yawed boxes come within `margin` of each other? (physics yaw convention) */
 function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
   const axes = [ayaw, byaw];
@@ -220,7 +233,7 @@ export function createTraffic(region, scene, opts) {
   }
 
   // ---- rendering ----------------------------------------------------------------------------
-  let meshes = null;
+  let meshes = null, lenses = null, lensMat = null;
   if (scene) {
     const p = registry.PSXPipeline;
     const mat = p && p.makePSXMaterial ? p.makePSXMaterial({ vertexColors: true }) : new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -233,11 +246,22 @@ export function createTraffic(region, scene, opts) {
       scene.add(m);
       return m;
     });
+    // lamp lenses: dull plastic by day, lit at night (setNight)
+    lensMat = new THREE.MeshBasicMaterial({ vertexColors: true, color: 0x4d4d4d });
+    lenses = SHAPES.map((sh) => {
+      const m = new THREE.InstancedMesh(lensGeometry(sh), lensMat, opts.count);
+      m.count = 0;
+      m.frustumCulled = false;
+      m.name = 'traffic-lamps-' + sh.name;
+      scene.add(m);
+      return m;
+    });
   }
   // full models for the nearest cars: a pool per shape, built on first use and reused
   const near = scene && opts.near ? opts.near : null;
   const pool = SHAPES.map(() => []); // {vis, car}
   const nearSet = new Set();
+  let lampsOn = false;
   const outScratch = [];
   const candPool = [];
   const shapeCounts = [0, 0, 0];
@@ -268,7 +292,7 @@ export function createTraffic(region, scene, opts) {
       let p = list.find((q) => q.car === c);
       if (!p) {
         p = list.find((q) => !q.car);
-        if (!p) { p = { vis: near.build(SHAPES[c.shape].specKey), car: null }; list.push(p); scene.add(p.vis.root); }
+        if (!p) { p = { vis: near.build(SHAPES[c.shape].specKey), car: null }; list.push(p); scene.add(p.vis.root); if (p.vis.setHeadlights) p.vis.setHeadlights(lampsOn); }
         p.car = c;
         if (p.vis.setPaintColor) p.vis.setPaintColor(c.color);
       }
@@ -298,12 +322,15 @@ export function createTraffic(region, scene, opts) {
       _m.compose(_p.set(c.x, H(c.x, c.z), c.z), _q, _s);
       m.setMatrixAt(n[c.shape], _m);
       m.setColorAt(n[c.shape], _c.setHex(c.color));
+      lenses[c.shape].setMatrixAt(n[c.shape], _m);
       n[c.shape]++;
     }
     meshes.forEach((m, i) => {
       m.count = n[i];
       m.instanceMatrix.needsUpdate = true;
       if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      lenses[i].count = n[i];
+      lenses[i].instanceMatrix.needsUpdate = true;
     });
   }
 
@@ -377,10 +404,21 @@ export function createTraffic(region, scene, opts) {
     update,
     take,
     cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz })),
+    /** How dark it is (0 day .. 1 night): the lamps on the far cars light up, the near models switch their headlights on. */
+    setNight(n) {
+      if (lensMat) lensMat.color.setScalar(0.3 + 0.75 * n);
+      const on = n > 0.35;
+      if (on !== lampsOn) {
+        lampsOn = on;
+        for (const list of pool) for (const p of list) if (p.vis.setHeadlights) p.vis.setHeadlights(on);
+      }
+    },
     dispose() {
       cars.length = 0;
       if (meshes) for (const m of meshes) { if (scene) scene.remove(m); m.geometry.dispose(); }
       if (meshes) meshes[0].material.dispose();
+      if (lenses) for (const m of lenses) { if (scene) scene.remove(m); m.geometry.dispose(); }
+      if (lensMat) lensMat.dispose();
       for (const list of pool) for (const p of list) { if (scene) scene.remove(p.vis.root); p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
       for (const list of pool) list.length = 0;
       meshes = null;

@@ -91,8 +91,9 @@ describe('ambient traffic', () => {
   it('gives every traffic mesh an instance colour from the start (shared material program)', () => {
     const added = [];
     const t = createTraffic(region, { add: (m) => added.push(m), remove() {} }, { count: 16, seed: 9, onPromote: () => false });
-    expect(added.length).toBe(3);
-    for (const m of added) expect(m.instanceColor).toBeTruthy();
+    const bodies = added.filter((m) => !m.name.startsWith('traffic-lamps'));
+    expect(bodies.length).toBe(3);
+    for (const m of bodies) expect(m.instanceColor).toBeTruthy();
     t.dispose();
   });
   it('draws the nearest cars with full vehicle models, the rest as simple shapes', () => {
@@ -114,7 +115,7 @@ describe('ambient traffic', () => {
       expect(roots.some((r) => r.visible && Math.hypot(r.position.x - c.x, r.position.z - c.z) < 0.5), 'model for car ' + c.id).toBe(true);
     }
     expect(roots.filter((r) => r.visible).length).toBe(near.length);
-    const shapes = added.filter((o) => o.isInstancedMesh).reduce((n, m) => n + m.count, 0);
+    const shapes = added.filter((o) => o.isInstancedMesh && !o.name.startsWith('traffic-lamps')).reduce((n, m) => n + m.count, 0);
     expect(shapes).toBe(cars.length - near.length);
     t.dispose();
   });
