@@ -29,7 +29,7 @@ Screenshots are in `docs/screenshots/after/open-world-*.jpg`.
 | X | X-ray view |
 | L | Slow motion |
 | R | Repair and reset |
-| F | Flip the car upright |
+| F | Flip the car upright · in the open city: get out and walk, take a car, enter a door, ask for work at a shop counter, deliver a parcel |
 | G | Automatic / manual gearbox · ] and [ shift in manual |
 | B | Drop an explosive barrel ahead |
 | H | Horn (reels the winch in while it is hooked) |

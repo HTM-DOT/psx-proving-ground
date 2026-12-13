@@ -255,7 +255,7 @@ const _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion(), _p = ne
  * Local matrix of every part for an articulated pose with real knees, elbows and optional headYaw.
  * @param {number} phase walk cycle in radians @param {number} amp 0 standing … 1 running
  * @param {THREE.Matrix4[]} out one matrix per entry of PARTS
- * @param {{sit?: number, headYaw?: number, talk?: number, talkT?: number, phone?: number}} [mod]
+ * @param {{sit?: number, headYaw?: number, talk?: number, talkT?: number, phone?: number, carry?: number}} [mod]
  */
 export function poseParts(phase, amp, out, mod) {
   const sit = (mod && mod.sit) || 0;
@@ -264,6 +264,8 @@ export function poseParts(phase, amp, out, mod) {
   const talk = (mod && mod.talk) || 0, tt = (mod && mod.talkT) || 0;
   // on the phone: the right hand up at the ear, the elbow out in front
   const phone = (mod && mod.phone) || 0;
+  // carrying a box: both arms out in front, elbows bent round it, barely swinging
+  const carry = (mod && mod.carry) || 0;
   const sw = Math.sin(phase);
   const bob = Math.abs(Math.cos(phase)) * 0.042 * amp - sit * 0.44;
   const lean = 0.09 * amp * amp;
@@ -275,10 +277,10 @@ export function poseParts(phase, amp, out, mod) {
   const kneeR = Math.max(0, Math.cos(phase)) * (0.55 * amp + 0.35 * amp * amp) * (1 - sit) + sit * 1.42;
 
   // shoulders & elbows (elbow bends forward with positive angle)
-  const shL = -sw * 0.48 * amp + sit * 0.32;
-  const shR = (sw * 0.48 * amp + sit * 0.32 + talk * (0.42 + 0.22 * Math.sin(tt * 3.1))) * (1 - phone) + phone * 0.45;
-  const elbL = (0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65;
-  const elbR = ((0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65 + talk * (0.75 + 0.3 * Math.sin(tt * 4.7 + 1))) * (1 - phone) + phone * 2.35;
+  const shL = (-sw * 0.48 * amp + sit * 0.32) * (1 - carry) + carry * (0.62 - sw * 0.05 * amp);
+  const shR = ((sw * 0.48 * amp + sit * 0.32 + talk * (0.42 + 0.22 * Math.sin(tt * 3.1))) * (1 - phone) + phone * 0.45) * (1 - carry) + carry * (0.62 + sw * 0.05 * amp);
+  const elbL = ((0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65) * (1 - carry) + carry * 0.95;
+  const elbR = (((0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65 + talk * (0.75 + 0.3 * Math.sin(tt * 4.7 + 1))) * (1 - phone) + phone * 2.35) * (1 - carry) + carry * 0.95;
 
   const hipY = 0.94 + bob;
   const shY = 1.44 + bob;
@@ -295,10 +297,10 @@ export function poseParts(phase, amp, out, mod) {
   set(0, 0, hipY, 0, -lean, 0, 0); // torso
   set(1, 0, headY, headZ, lean * 0.5, headYaw, 0); // head
   set(2, 0, headY, headZ, lean * 0.5, headYaw, 0); // hair
-  set(3, -0.25, shY, shZ, shL, 0, 0.06); // armUpperL
-  set(4, -0.25, shY - UPPER_ARM_LEN * Math.cos(shL), shZ - UPPER_ARM_LEN * Math.sin(shL), shL + elbL, 0, 0.04); // armLowerL
-  set(5, 0.25, shY, shZ, shR, 0, -0.06); // armUpperR
-  set(6, 0.25 - phone * 0.06, shY - UPPER_ARM_LEN * Math.cos(shR), shZ - UPPER_ARM_LEN * Math.sin(shR), shR + elbR, 0, -0.04 - phone * 0.25); // armLowerR
+  set(3, -0.25, shY, shZ, shL, 0, 0.06 + carry * 0.14); // armUpperL
+  set(4, -0.25 + carry * UPPER_ARM_LEN * 0.14, shY - UPPER_ARM_LEN * Math.cos(shL), shZ - UPPER_ARM_LEN * Math.sin(shL), shL + elbL, 0, 0.04 + carry * 0.3); // armLowerL
+  set(5, 0.25, shY, shZ, shR, 0, -0.06 - carry * 0.14); // armUpperR
+  set(6, 0.25 - phone * 0.06 - carry * UPPER_ARM_LEN * 0.14, shY - UPPER_ARM_LEN * Math.cos(shR), shZ - UPPER_ARM_LEN * Math.sin(shR), shR + elbR, 0, -0.04 - phone * 0.25 - carry * 0.3); // armLowerR
   set(7, -0.1, hipY, 0, hipL, 0, 0); // thighL
   set(8, -0.1, hipY - THIGH_LEN * Math.cos(hipL), -THIGH_LEN * Math.sin(hipL), hipL - kneeL, 0, 0); // shinL
   set(9, 0.1, hipY, 0, hipR, 0, 0); // thighR

@@ -226,6 +226,13 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const d of S.chunk(cx + i, cz + j).doors) if (Math.abs(d.x - x) < 40 && Math.abs(d.z - z) < 40) out.push(d);
       return out;
     },
+    /** Doors of shops, homes and lobbies within r metres of a point, from every chunk it touches. */
+    doorsWithin(x, z, r) {
+      const S = streetscape(region), out = [];
+      const c0x = Math.floor((x - r) / 256), c1x = Math.floor((x + r) / 256), c0z = Math.floor((z - r) / 256), c1z = Math.floor((z + r) / 256);
+      for (let i = c0x; i <= c1x; i++) for (let j = c0z; j <= c1z; j++) for (const d of S.chunk(i, j).doors) if (Math.hypot(d.x - x, d.z - z) <= r) out.push(d);
+      return out;
+    },
     dispose() {
       streamer.dispose();
       group.remove(sea);

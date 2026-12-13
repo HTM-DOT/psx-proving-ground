@@ -19,6 +19,7 @@ import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
 import { buildInterior, doorNear, seatOccupants, isOpen, opensAtText } from './world/open/interiors.js';
 import { keeperGreeting, keeperMore } from './game/shop_talk.js';
+import { createWallet, offersWork, pickDropoff, makeJob, payFor, deliveredLine, fineFor, cashText, clockText, MAX_DROP, JOB_GAP, GIVE_UP } from './game/jobs.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1269,6 +1270,7 @@ import './game/survival_and_photomode.js';
       if (keeperBody && interior.keeper) poseKeeper(dt);
       if (interiorSay) {
         interiorSay.t += dt;
+        if (interiorSay.next && interiorSay.t > 3.8) interiorSay = { text: interiorSay.next, t: 0, k: interiorSay.k, keeper: true, again: true };
         // stay by the counter and whoever's behind it has something more to say
         if (interiorSay.keeper && !interiorSay.again && interiorSay.t > 7 && keeperNear > 5) {
           const more = keeperMore(interior.kind, interiorSay.k + 1);
@@ -1619,6 +1621,215 @@ import './game/survival_and_photomode.js';
       wantedEl.textContent = txt;
       wantedEl.style.opacity = full && Math.floor(performance.now() / 350) % 2 ? '0.25' : '1';
     }
+    // ---- money and deliveries: the player's cash, and work from the people behind shop counters ----
+    const wallet = createWallet(typeof localStorage !== 'undefined' ? localStorage : null);
+    const cashEl = document.createElement('div');
+    cashEl.id = 'psx-cash';
+    cashEl.style.display = 'none';
+    hudRoot.appendChild(cashEl);
+    const jobEl = document.createElement('div');
+    jobEl.id = 'psx-job';
+    jobEl.style.display = 'none';
+    hudRoot.appendChild(jobEl);
+    let cashShown = '', jobShown = '', cashPop = null; // the last change to the cash, shown beside it for a moment
+    /** @type {any} the delivery under way: what, from which counter, to which door, and how long it has taken */
+    let job = null;
+    let starsSeen = 0; // how many stars the police were after you with, for the fine when they catch you
+    const workGiven = new Map(); // shop door id -> game minute that counter last handed out work
+    let parcelMesh = null, marker = null, recipient = null;
+    const stepParcels = []; // parcels left on a doorstep when nobody was home
+    let parcelTex = null;
+    function makeParcelTexture() {
+      const c = document.createElement('canvas');
+      c.width = c.height = 32;
+      const x = c.getContext('2d');
+      x.fillStyle = '#a5784a'; x.fillRect(0, 0, 32, 32);
+      for (let i = 0; i < 70; i++) { x.fillStyle = Math.random() < 0.5 ? '#9a6e42' : '#b08352'; x.fillRect((Math.random() * 32) | 0, (Math.random() * 32) | 0, 1, 1); }
+      x.fillStyle = '#8a5e36'; x.fillRect(0, 0, 32, 1); x.fillRect(0, 31, 32, 1); x.fillRect(0, 0, 1, 32); x.fillRect(31, 0, 1, 32);
+      x.fillStyle = '#d6c49a'; x.fillRect(13, 0, 6, 32); // packing tape
+      x.fillStyle = '#c2b088'; x.fillRect(13, 0, 1, 32);
+      x.fillStyle = '#eee8d8'; x.fillRect(3, 19, 8, 6); // the address label
+      x.fillStyle = '#3a3a3a'; x.fillRect(4, 20, 6, 1); x.fillRect(4, 22, 5, 1);
+      const t = new THREE.CanvasTexture(c);
+      t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter;
+      return t;
+    }
+    function makeParcel() {
+      if (!parcelTex) parcelTex = makeParcelTexture();
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.3, 0.34), walkerMakeMat({ map: parcelTex }));
+      m.name = 'parcel';
+      return m;
+    }
+    function dropMesh(m) { if (!m) return; if (m.parent) m.parent.remove(m); m.geometry.dispose(); m.material.dispose(); }
+    function holdParcel(on) {
+      if (on && !parcelMesh && walkerBody) {
+        parcelMesh = makeParcel();
+        parcelMesh.position.set(0, 1.06, -0.36); // against the chest, in both hands
+        walkerBody.root.add(parcelMesh);
+      }
+      if (!on && parcelMesh) { dropMesh(parcelMesh); parcelMesh = null; }
+    }
+    function makeMarker() {
+      const g = new THREE.Group();
+      g.name = 'job-marker';
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffd23f, fog: false });
+      const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.1, 4), mat);
+      arrow.rotation.x = Math.PI; // point down at the door
+      const edge = new THREE.Mesh(new THREE.ConeGeometry(0.66, 1.3, 4), new THREE.MeshBasicMaterial({ color: 0x111111, fog: false, side: THREE.BackSide }));
+      edge.rotation.x = Math.PI;
+      const spin = new THREE.Group();
+      spin.add(arrow); spin.add(edge);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.75, 1.05, 12), new THREE.MeshBasicMaterial({ color: 0xffd23f, fog: false, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }));
+      ring.rotation.x = -Math.PI / 2;
+      g.add(spin); g.add(ring);
+      g.userData = { spin, ring };
+      return g;
+    }
+    function clearMarker() {
+      if (!marker) return;
+      pipe.scene.remove(marker);
+      marker.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+      marker = null;
+    }
+    function endJob() {
+      job = null;
+      holdParcel(false);
+      clearMarker();
+      if (minimap) minimap.setTarget(null);
+    }
+    function earn(n) { wallet.add(n); cashPop = { text: '+' + cashText(n), t: 0, good: true }; }
+    function payOut(n) { const got = wallet.take(n); if (got) cashPop = { text: '-' + cashText(got), t: 0, good: false }; return got; }
+    /** Close enough to whoever works here to talk to them over the counter. */
+    function atCounter() {
+      if (!interior || !interior.keeper) return false;
+      const w = onFoot.state.pos;
+      return Math.hypot(w.x - interior.keeper.x, w.z - interior.keeper.z) < 3.2;
+    }
+    function keeperSays(text, extra) { interiorSay = Object.assign({ text, t: 0, k: interiorSay ? interiorSay.k : 0, keeper: true, again: true }, extra || {}); }
+    /** The player asks whoever is behind the counter for work: a parcel to take to someone's home. */
+    function askForWork() {
+      const d = interior.door, kind = interior.kind;
+      if (!offersWork(kind)) { keeperSays(kind === 'bar' ? "I DON'T NEED A HAND, I NEED CUSTOMERS." : 'SORRY, NOTHING FOR YOU HERE.'); return; }
+      if (job) { keeperSays(job.from.id === d.id ? 'WHAT ARE YOU STILL DOING HERE? GO!' : "FINISH THE DELIVERY YOU'RE ON FIRST."); return; }
+      const last = workGiven.get(d.id);
+      if (last !== undefined && gameMinute - last < JOB_GAP) { keeperSays('NOTHING RIGHT NOW. TRY ME AGAIN LATER.'); return; }
+      const k = (d.id * 31 + Math.floor(gameMinute / JOB_GAP)) >>> 0;
+      const to = track.doorsWithin ? pickDropoff(track.doorsWithin(d.x, d.z, MAX_DROP), d, k) : null;
+      if (!to) { keeperSays('NOTHING TO SEND OUT TODAY, SORRY.'); return; }
+      const j = makeJob(kind, d, to, k);
+      job = Object.assign(j, { from: d, to, t: 0 });
+      workGiven.set(d.id, gameMinute);
+      keeperSays(j.line, { next: cashText(j.pay) + ' IF IT GETS THERE IN ' + clockText(j.limit) + ". IT'S ON YOUR MAP." });
+      holdParcel(true);
+      if (minimap) minimap.setTarget(to);
+    }
+    /** At the door of the home the parcel is for: whoever is in comes out and takes it, and pays. */
+    function deliver() {
+      const d = job.to, w = onFoot.state;
+      const inside = people && people.insideAt ? people.insideAt(d, gameMinute) : [];
+      const home = inside.length > 0; // whoever ordered is waiting up for it, even late
+      const pay = payFor(job, job.t);
+      const line = deliveredLine(job, job.t, home);
+      earn(pay);
+      streetSay = { text: line, t: 0, plain: !home };
+      const gy = track.getGroundInfo(d.x, d.z).height;
+      holdParcel(false);
+      if (home) {
+        if (recipient) { pipe.scene.remove(recipient.body.root); recipient.body.dispose(); }
+        const body = createCharacterMesh(walkerMakeMat, lookFor(inside[0].look));
+        body.root.position.set(d.x + d.nx * 0.35, gy, d.z + d.nz * 0.35);
+        body.root.rotation.y = Math.atan2(-d.nx, -d.nz); // out of the door, towards the street
+        const box = makeParcel();
+        box.position.set(0, 1.06, -0.36);
+        box.visible = false;
+        body.root.add(box);
+        pipe.scene.add(body.root);
+        recipient = { body, box, t: 0, yaw: body.root.rotation.y, head: 0 };
+      } else {
+        const box = makeParcel();
+        box.position.set(d.x + d.nx * 0.7, gy + 0.15, d.z + d.nz * 0.7);
+        box.rotation.y = Math.atan2(d.nx, d.nz) + 0.3;
+        pipe.scene.add(box);
+        stepParcels.push({ mesh: box, t: 0 });
+      }
+      // stand back off the step, facing the door, to hand it over
+      w.vel.x = 0; w.vel.z = 0;
+      w.pos.x = d.x + d.nx * 1.45; w.pos.z = d.z + d.nz * 1.45; w.yaw = Math.atan2(d.nx, d.nz);
+      const job0 = job;
+      endJob();
+      return job0;
+    }
+    /** The clock on the delivery, the marker over the door, the cash, and anyone at a door. */
+    function updateJobs(dt) {
+      if (job) {
+        job.t += dt;
+        if (job.t > job.limit * GIVE_UP) {
+          endJob();
+          streetSay = { text: 'THE CUSTOMER CALLED THE STORE AND CANCELLED. NO PAY.', t: 0, plain: true };
+        }
+      }
+      if (job && track && track.getGroundInfo) {
+        if (!marker) { marker = makeMarker(); pipe.scene.add(marker); }
+        const d = job.to, gy = track.getGroundInfo(d.x, d.z).height;
+        const cam = pipe.camera.position;
+        const far = Math.hypot(cam.x - d.x, cam.z - d.z);
+        const s = clamp(far / 40, 1, 6); // stays the same size on screen from across town
+        const mx = d.x + d.nx * 1.1, mz = d.z + d.nz * 1.1;
+        marker.position.set(mx, gy, mz);
+        marker.userData.spin.position.y = 2.4 + s * 1.2 + Math.sin(simClockSec * 3) * 0.15 * s;
+        marker.userData.spin.scale.setScalar(s);
+        marker.userData.spin.rotation.y += dt * 1.8;
+        marker.userData.ring.position.y = 0.05;
+        marker.userData.ring.visible = far < 60;
+        marker.visible = !interior;
+      }
+      if (recipient) {
+        const r = recipient, w = onFoot.state.pos;
+        r.t += dt;
+        // they come to the door, look at you, take it with both hands, and go back in
+        const rp = r.body.root.position;
+        const rel = wrapAngle(Math.atan2(-(w.x - rp.x), -(w.z - rp.z)) - r.yaw);
+        r.head += (clamp(rel, -1, 1) - r.head) * Math.min(1, dt * 4);
+        const taking = r.t > 1.2;
+        r.box.visible = taking;
+        // then turn round and go back in with it
+        const going = r.t > 3.6;
+        if (going) {
+          r.body.root.rotation.y = r.yaw + Math.PI;
+          rp.x += Math.sin(r.yaw) * dt * 1.1; rp.z += Math.cos(r.yaw) * dt * 1.1;
+        }
+        r.body.pose(going ? simClockSec * 7 : 0, going ? 0.3 : 0, { headYaw: going ? 0 : r.head, talk: taking ? 0 : 1, talkT: simClockSec, carry: taking ? 1 : 0 });
+        if (r.t > 4.6 || Math.hypot(w.x - rp.x, w.z - rp.z) > 40) {
+          pipe.scene.remove(r.body.root); dropMesh(r.box); r.body.dispose(); recipient = null;
+        }
+      }
+      for (let i = stepParcels.length - 1; i >= 0; i--) {
+        const p = stepParcels[i];
+        p.t += dt;
+        const w = onFoot.state.active ? onFoot.state.pos : playerSim ? playerSim.pos : null;
+        // someone takes it in once you've gone
+        if (p.t > 120 || (w && Math.hypot(w.x - p.mesh.position.x, w.z - p.mesh.position.z) > 150)) { dropMesh(p.mesh); stepParcels.splice(i, 1); }
+      }
+      // the cash, under the clock, and how the delivery is going under that
+      const on = !!people;
+      if (cashPop) { cashPop.t += dt; if (cashPop.t > 3) cashPop = null; }
+      const ct = on ? cashText(wallet.cash) + (cashPop ? ' ' + cashPop.text : '') : '';
+      if (ct !== cashShown) {
+        cashShown = ct;
+        cashEl.style.display = on ? 'block' : 'none';
+        cashEl.textContent = ct;
+        cashEl.className = cashPop ? (cashPop.good ? 'up' : 'down') : '';
+      }
+      let jt = '';
+      if (on && job) {
+        const late = job.t > job.limit;
+        const me = onFoot.state.active ? onFoot.state.pos : playerSim.pos;
+        const m = Math.round(Math.hypot(job.to.x - me.x, job.to.z - me.z) / 10) * 10;
+        jt = job.item + ' · ' + (late ? 'LATE' : clockText(job.limit - job.t)) + ' · ' + m + 'M';
+        if (late !== jobEl.classList.contains('late')) jobEl.classList.toggle('late', late);
+      }
+      if (jt !== jobShown) { jobShown = jt; jobEl.style.display = jt ? 'block' : 'none'; jobEl.textContent = jt; }
+    }
     function restoreFleet() {
       if (!fleetBeforeWanted) return;
       const prev = fleetBeforeWanted;
@@ -1632,6 +1843,7 @@ import './game/survival_and_photomode.js';
     }
     function onWanted(ev) {
       if (ev.type === 'up') {
+        starsSeen = Math.max(starsSeen, ev.level);
         if (!fleetBeforeWanted) {
           fleetBeforeWanted = { count: aiFleet.getCount(), mode: aiFleet.getMode() };
           aiFleet.rebuildFleet(freshSpawns(track), ev.level + 1);
@@ -1646,7 +1858,14 @@ import './game/survival_and_photomode.js';
         if (!streetSay || streetSay.plain) streetSay = { text: copRamCool > 2 ? 'YOU RAMMED A POLICE CAR! MORE POLICE ON THE WAY' : ev.level === 1 ? 'THE POLICE ARE COMING' : 'MORE POLICE ON THE WAY', t: 0, plain: true };
       } else {
         restoreFleet();
-        streetSay = { text: ev.type === 'busted' ? 'BUSTED! THEY LET YOU OFF WITH A WARNING' : 'YOU LOST THEM', t: 0, plain: true };
+        if (ev.type === 'busted') {
+          // the fine comes out of your pocket, and whatever you were delivering stays with them
+          const got = payOut(fineFor(starsSeen));
+          const lost = !!job;
+          if (lost) endJob();
+          streetSay = { text: 'BUSTED! ' + (got ? cashText(got) + ' FINE' : 'YOU COULD NOT PAY THE FINE') + (lost ? ', AND THEY KEPT THE PARCEL' : ''), t: 0, plain: true };
+        } else streetSay = { text: 'YOU LOST THEM', t: 0, plain: true };
+        starsSeen = 0;
       }
     }
     let honkLine = 0;
@@ -1738,6 +1957,7 @@ import './game/survival_and_photomode.js';
     function rebuildMinimap() {
       if (minimap) { minimap.dispose(); minimap = null; }
       if (track && track.update && track.region) minimap = createMinimap(track.region, hudRoot, { touch: isTouchDevice(window) });
+      if (minimap && job) minimap.setTarget(job.to);
     }
 
     function rebuildTraffic() {
@@ -1756,7 +1976,8 @@ import './game/survival_and_photomode.js';
 
     function switchMap(newMapId) {
       leaveOnFoot();
-      wanted.clear(); fleetBeforeWanted = null; updateWantedHud();
+      wanted.clear(); fleetBeforeWanted = null; updateWantedHud(); starsSeen = 0;
+      endJob();
       pendingMapId = newMapId;
       if (newMapId === currentMapId && track && !forceMapRebuild) { showLoading(false); return; }
       if (newMapId === 'cityCross' && !(worldRegion && worldRegion.seed === worldSeed)) {
@@ -1969,7 +2190,12 @@ import './game/survival_and_photomode.js';
         if (!playerSim || !track) return;
         if (onFoot.state.active) {
           const w = onFoot.state;
-          if (interior) { if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) leaveDoor(); return; }
+          if (interior) {
+            if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) leaveDoor();
+            else if (atCounter()) askForWork();
+            return;
+          }
+          if (job && nearDoor && nearDoor.id === job.to.id) { deliver(); return; }
           const reach = carWithinReach();
           const doorD = nearDoor ? Math.hypot(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
           if (nearDoor && (!reach || doorD < reach.d - 1.5)) {
@@ -3195,7 +3421,7 @@ import './game/survival_and_photomode.js';
             walkerBody.pose(0, 0);
           } else {
             walkerBody.root.rotation.set(0, w.yaw, 0);
-            walkerBody.pose(w.phase, onFoot.gait());
+            walkerBody.pose(w.phase, onFoot.gait(), parcelMesh ? { carry: 1 } : undefined);
           }
         }
       }
@@ -3380,13 +3606,15 @@ import './game/survival_and_photomode.js';
         updateCamera(clampedDt);
       }
       if (streetSay) { streetSay.t += clampedDt; if (streetSay.t > 4) streetSay = null; }
+      updateJobs(clampedDt);
       if (onFoot.state.active) {
         statusBanner.style.display = 'block';
         const w = onFoot.state;
         const footReach = interior || nearDoor ? null : carWithinReach();
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
           : streetSay && !interior ? (streetSay.plain ? streetSay.text : '"' + streetSay.text + '"')
-          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
+          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : atCounter() && !job ? ' | [F] ASK FOR WORK' : ''))
+            : job && nearDoor && nearDoor.id === job.to.id ? '[F] DELIVER THE ' + job.item
             : nearDoor ? (isOpen(nearDoor, gameMinute) ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
               : (nearDoor.label || 'SHOP') + ' | CLOSED, OPENS ' + opensAtText(nearDoor))
               : footReach ? (footReach.kind === 'mine' ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : '[F] TAKE THIS CAR')
@@ -3525,6 +3753,12 @@ import './game/survival_and_photomode.js';
       getInterior: function () { return interior; },
       getInteriorPeople: function () { return interiorPeople.map((o) => o.spot.kind + (o.asleep ? ':asleep' : '') + ':' + o.why).join(',') + (interiorSay ? ' say ' + interiorSay.text : ''); },
       getNearDoor: function () { return nearDoor; },
+      getCash: function () { return wallet.cash; },
+      getHud: function () { return { banner: statusBanner.textContent, cash: cashShown, job: jobShown }; },
+      getMinimapCanvas: function () { return document.getElementById('psx-minimap'); },
+      setCash: function (n) { wallet.set(n); },
+      getJob: function () { return job ? { item: job.item, pay: job.pay, limit: job.limit, t: job.t, dist: job.dist, from: job.from.id, to: { id: job.to.id, x: job.to.x, z: job.to.z, nx: job.to.nx, nz: job.to.nz } } : null; },
+      setJobTime: function (t) { if (job) job.t = t; },
       getPeople: function () { return people; },
       getClock: function () { return gameMinute; },
       setClock: function (m) { gameMinute = m; if (people) people.reset(); },
