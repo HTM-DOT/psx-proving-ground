@@ -258,18 +258,21 @@ const toGame = (sec) => (sec * CLOCK_RATE) / 60;
 export function daySchedule(region, res, day) {
   const C = city(region), rng = makeRng((region.seed ^ Math.imul(res.id + 7, 0x51ed27) ^ Math.imul(day + 3, 0x6c8e9cf5)) >>> 0);
   const H = res.home, acts = [];
-  let t = 0, here = H;
+  let t = 0, here = H, late = false;
   const R = 300;
+  const weekend = ((day % 7) + 7) % 7 >= 5;
   const stayOf = (p) => (p.kind === 'door' ? 'inside' : p.spot === 'busStop' ? 'stand' : 'sit');
   /** walk to p and stay there `dwell` minutes, or until `until` if that is later */
   const go = (p, dwell, until, why) => {
-    if (!p || (p !== H && t > 21.5 * 60)) return; // late: straight home instead
+    if (!p || (p !== H && t > 21.5 * 60 && !late)) return; // late: straight home instead
     t += toGame(walkSecs(here, p, res.speed));
     t = Math.max(t + dwell, until || 0);
     acts.push({ place: p, until: t, stay: stayOf(p), why: why || (p === H ? 'home' : 'rest') });
     here = p;
   };
   const near = (kind, r = R) => pick(C, kind, here.x, here.z, r, rng, here);
+  /** stay in at home until `until` (they are home now) */
+  const homeUntil = (until) => { const last = acts[acts.length - 1]; if (last.place === H && until > last.until) last.until = t = until; };
   const outing = () => {
     const r = rng();
     if (r < 0.3) go(near('errand'), 10 + rng() * 20, 0, 'errand');
@@ -281,7 +284,19 @@ export function daySchedule(region, res, day) {
     else go(near('busStop', 260), 6 + rng() * 10, 0, 'bus');
   };
   const wake = { worker: 6.6, retiree: 8.4, idle: 8.6, student: 7.2 }[res.role] * 60 + rng() * 100;
-  acts.push({ place: H, until: (t = wake), stay: 'inside', why: 'home' });
+  // one worker in thirteen works nights: sleeps through the morning, out in the afternoon, at work
+  // from late evening until six the next morning
+  const nights = res.role === 'worker' && res.id % 13 === 5;
+  acts.push({ place: H, until: (t = nights ? 13 * 60 + rng() * 60 : wake), stay: 'inside', why: 'home' });
+  if (nights) {
+    outing();
+    go(H, 0, 18 * 60 + rng() * 60);
+    const job = pick(C, rng() < 0.5 ? 'night' : 'work', H.x, H.z, R, rng) || pick(C, 'work', H.x, H.z, R, rng);
+    if (job) { late = true; go(job, 0, DAY + 6 * 60 + rng() * 20, 'work'); }
+    go(H, 0);
+    acts[acts.length - 1].until = acts[acts.length - 2].until + 150;
+    return acts;
+  }
   if (res.role === 'worker' || res.role === 'student') {
     const work = res.role === 'student' ? pick(C, 'work', H.x, H.z, R, rng) : pick(C, 'work', H.x, H.z, R, rng);
     if (rng() < 0.3) go(near(rng() < 0.5 ? 'cafeTable' : 'eat'), 8 + rng() * 12, 0, 'eat');
@@ -305,12 +320,26 @@ export function daySchedule(region, res, day) {
     }
   }
   go(H, 0, Math.max(t, (res.role === 'retiree' ? 16.5 : 17.5) * 60 + rng() * 120));
-  if (rng() < (res.role === 'retiree' ? 0.15 : 0.35) && t < 21 * 60) {
-    go(near('night'), 60 + rng() * 80, 19.2 * 60 + rng() * 90, 'night');
-    if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
+  const goesOut = { retiree: 0.15, worker: 0.32, idle: 0.42, student: 0.5 }[res.role] + (weekend ? 0.15 : 0);
+  if (rng() < goesOut && t < 21 * 60) {
+    // an evening out: a bar or a late diner, and the young and the free stay on past midnight
+    const stayLate = res.role !== 'retiree' && rng() < (res.role === 'student' || res.role === 'idle' ? 0.5 : 0.25) + (weekend ? 0.2 : 0);
+    late = stayLate;
+    if (stayLate) homeUntil((19.4 + rng() * 1.6) * 60); // dinner at home first
+    go(near('night'), 60 + rng() * 80, stayLate ? (22.5 + rng() * 2.5) * 60 : 19.2 * 60 + rng() * 90, 'night');
+    if (stayLate && rng() < 0.45) go(near(rng() < 0.6 ? 'night' : 'eat'), 30 + rng() * 50, 0, 'night'); // on to a second place
+    else if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
+    go(H, 0);
+  } else if (rng() < 0.22 && t < 22 * 60) {
+    // a last walk round the block before bed
+    late = true;
+    homeUntil(21.3 * 60 + rng() * 80);
+    go(near(rng() < 0.5 ? 'bench' : 'square', 200) || near('bench', 260), 8 + rng() * 14);
     go(H, 0);
   }
-  acts[acts.length - 1].until = Math.max(DAY + 1, acts.length > 1 ? acts[acts.length - 2].until + 1 : 0); // home for the night
+  // home for the night; a late night stays on this day's schedule until they are in
+  const left = acts.length > 1 ? acts[acts.length - 2].until : 0;
+  acts[acts.length - 1].until = left > DAY - 90 ? left + 150 : Math.max(DAY + 1, left + 1);
   return acts;
 }
 
