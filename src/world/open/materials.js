@@ -337,6 +337,73 @@ export function paintFacade(kind, size = 64) {
   return img;
 }
 
+// ---- night windows ------------------------------------------------------------------------
+// A facade texture covers one bay (one window wide, one storey tall) and repeats. At night only
+// some rooms have the light on, so the facades are painted as a sheet of SHEET_X x SHEET_Y bays
+// and an emissive map lights a different set of windows in each bay. Walls stay unlit.
+
+export const SHEET_X = 8, SHEET_Y = 4;
+/** Window glass rectangles of one 64-texel bay, per facade kind. */
+const WINDOWS = {
+  office: [[5, 6, 22, 17], [37, 6, 22, 17], [5, 38, 22, 17], [37, 38, 22, 17]],
+  'office-lit': [[5, 6, 22, 17], [37, 6, 22, 17], [5, 38, 22, 17], [37, 38, 22, 17]],
+  house: [[20, 16, 24, 26]],
+  brick: [[21, 14, 22, 30]],
+  glass: [[0, 2, 15, 50], [17, 2, 30, 50], [49, 2, 15, 50]],
+};
+const LIT_SHARE = { office: 0.42, 'office-lit': 0.42, house: 0.55, brick: 0.5, glass: 0.3 };
+
+/** The day facade repeated into a sheet of bays, so it lines up with paintFacadeNight. */
+export function paintFacadeSheet(kind) {
+  const bay = paintFacade(kind, 64), img = newImg(64 * SHEET_X, 64 * SHEET_Y);
+  for (let by = 0; by < SHEET_Y; by++) for (let bx = 0; bx < SHEET_X; bx++) {
+    for (let y = 0; y < 64; y++) {
+      const src = y * 64 * 4, dst = ((by * 64 + y) * img.w + bx * 64) * 4;
+      img.data.set(bay.data.subarray(src, src + 64 * 4), dst);
+    }
+  }
+  return img;
+}
+
+/** Black except for the windows of rooms with the light on: warm lamps, a few cool lights and TVs. */
+export function paintFacadeNight(kind) {
+  const img = newImg(64 * SHEET_X, 64 * SHEET_Y), wins = WINDOWS[kind] || [], seed = kind.length * 97 + 11;
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  for (let by = 0; by < SHEET_Y; by++) for (let bx = 0; bx < SHEET_X; bx++) {
+    wins.forEach(([x, y, w, h], k) => {
+      const r = hashi(bx * 5 + k, by * 3 + k * 7, seed);
+      if (r >= (LIT_SHARE[kind] || 0.4)) return;
+      const t = hashi(bx + 31, by * 11 + k, seed + 5);
+      const base = t < 0.08 ? [110, 140, 235] : t < 0.2 ? [205, 215, 235] : [255, 205 + Math.floor(t * 30), 130 + Math.floor(t * 40)];
+      const dim = 0.7 + 0.3 * hashi(bx, by, seed + k);
+      const x0 = bx * 64 + x, y0 = by * 64 + y;
+      for (let j = 0; j < h; j++) {
+        // a lamp low in the room: brighter at the sill; blinds or curtains break the glass up
+        let kk = dim * (0.62 + 0.38 * (j / h));
+        if (kind !== 'glass' && kind !== 'house' && j % 3 === 2) kk *= 0.7;
+        rect(img, x0, y0 + j, w, 1, shade(base, kk));
+      }
+      if (kind === 'house' || kind === 'brick') { // curtains drawn to the sides
+        const cw = Math.max(2, Math.floor(w * 0.22));
+        rect(img, x0, y0, cw, h, shade(base, dim * 0.35)); rect(img, x0 + w - cw, y0, cw, h, shade(base, dim * 0.35));
+      }
+    });
+  }
+  return img;
+}
+
+/** The pool of light a street lamp throws on the ground: a soft dithered disc, white on black. */
+export function paintLightPool(size = 64) {
+  const img = newImg(size, size), B = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const r = Math.hypot(x + 0.5 - size / 2, y + 0.5 - size / 2) / (size / 2);
+    const a = Math.max(0, 1 - r) ** 1.6;
+    const k = Math.floor(Math.min(8, a * 8 + B[(y % 4) * 4 + (x % 4)] / 16)) / 8; // 8 dithered steps
+    setPx(img, x, y, [255 * k, 255 * k, 255 * k]);
+  }
+  return img;
+}
+
 /** Flat-roof membrane with gravel and seams. */
 export function paintRoof(size = 128) {
   const img = newImg(size, size);
@@ -601,6 +668,12 @@ function texFromImg(img, repeat) {
 export function createOpenMaterials(tf) {
   const vc = { vertexColors: true };
   const facade = (kind) => texFromImg(paintFacade(kind, 64), true);
+  // facades with windows: a sheet of bays plus the night map of which rooms are lit
+  const sheet = (kind) => {
+    const map = texFromImg(paintFacadeSheet(kind), true), emissiveMap = texFromImg(paintFacadeNight(kind), true);
+    if (map) { map.repeat.set(1 / SHEET_X, 1 / SHEET_Y); emissiveMap.repeat.set(1 / SHEET_X, 1 / SHEET_Y); }
+    return { map, emissiveMap, emissive: 0x000000 };
+  };
   const propsTex = texFromImg(paintProps(64), true);
   const waterTex = texFromImg(paintWater(128), true);
   if (waterTex) waterTex.repeat.set(48, 48);
@@ -613,20 +686,31 @@ export function createOpenMaterials(tf) {
     // tinted to the road asphalt's average tone (~59 grey); 0x909094 left every crossing a dark patch
     junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
     dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    glass: makeMat({ map: facade('glass'), ...vc }),
-    office: makeMat({ map: facade('office-lit'), ...vc }),
-    house: makeMat({ map: facade('house'), ...vc }),
+    glass: makeMat({ ...sheet('glass'), ...vc }),
+    office: makeMat({ ...sheet('office-lit'), ...vc }),
+    house: makeMat({ ...sheet('house'), ...vc }),
     siding: makeMat({ map: facade('siding'), ...vc }),
-    brick: makeMat({ map: facade('brick'), ...vc }),
+    brick: makeMat({ ...sheet('brick'), ...vc }),
     metal: makeMat({ map: facade('metal'), ...vc }),
     wood: makeMat({ map: facade('wood'), ...vc }),
     concrete: makeMat({ map: tf && tf.gridConcrete ? tf.gridConcrete : null, ...vc }),
     roof: makeMat({ map: texFromImg(paintRoof(128), true), ...vc }),
     props: makeMat({ map: propsTex, ...vc }),
     foliage: makeMat({ map: texFromImg(paintFoliage(64), true), ...vc, side: THREE.DoubleSide }),
-    lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08 }),
+    lamp: makeMat({ map: propsTex, ...vc, emissive: 0x000000 }),
     water: makeMat({ map: waterTex, color: 0xffffff, transparent: true, opacity: 0.86, depthWrite: false }),
   };
+  // only the lenses glow, not the poles: lens vertex colours are painted above 1
+  const lamp = mats.lamp, baseCompile = lamp.onBeforeCompile, baseKey = lamp.customProgramCacheKey;
+  lamp.onBeforeCompile = function (shader, renderer) {
+    if (baseCompile) baseCompile.call(this, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
+      '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance *= clamp((vColor.r - 1.0) * 3.0, 0.0, 1.0);\n#endif');
+  };
+  lamp.customProgramCacheKey = function () { return (baseKey ? baseKey.call(this) : '') + '_lens'; };
+  const poolTex = texFromImg(paintLightPool(64), false);
+  mats.lampPool = new THREE.MeshBasicMaterial({ map: poolTex, color: 0x000000, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+  mats.lampPool.visible = false;
   mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
   mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
@@ -645,6 +729,7 @@ export function createOpenMaterials(tf) {
   mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc, emissive: 0x2c241a });
   mats.ceiling = makeMat({ ...vc, emissive: 0x4a453c });
   mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8 });
+  mats.pane = makeMat({ ...vc, emissive: 0x9aa4a8 }); // windows seen from inside: follow the sky
   mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => makeMat(opts);
@@ -657,7 +742,10 @@ export function createOpenMaterials(tf) {
     return signs.get(label);
   };
   mats.dispose = () => {
-    for (const m of Object.values(mats)) if (m && m.isMaterial) { if (m.map && own.has(m.map)) { own.delete(m.map); m.map.dispose(); } m.dispose(); }
+    for (const m of Object.values(mats)) if (m && m.isMaterial) {
+      for (const t of [m.map, m.emissiveMap]) if (t && own.has(t)) { own.delete(t); t.dispose(); }
+      m.dispose();
+    }
     for (const m of signs.values()) { if (m.map) m.map.dispose(); m.dispose(); }
   };
   return mats;

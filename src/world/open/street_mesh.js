@@ -218,6 +218,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
   const ch = S.chunk(cx, cz);
   const M = new Merge();
   const ML = new Merge();
+  const pools = []; // x, y, z of each street lamp's head, for the light it throws at night
   for (const p of ch.props) {
     const tree = p.kind === 'tree' || p.kind === 'lawnTree';
     if (lod === 1 && !tree) continue;
@@ -230,6 +231,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
     const target = (kind === 'streetlight' || kind === 'trafficlight') ? ML : M;
     target.add(propGeometry(kind, p.v || 0), _m, tree ? GREENS[p.g || 0] : GREENS[0]);
+    if (kind === 'streetlight' && lod === 0) { _v.set(0, 0, 1.35).applyMatrix4(_m); pools.push(_v.x, H(_v.x, _v.z) + ROAD_LIFT + CURB + 0.04, _v.z); }
   }
   if (lod === 0) {
     for (const c of ch.parked) {
@@ -242,6 +244,25 @@ function buildProps(region, cx, cz, lod, mats, group) {
   }
   if (!M.empty()) { const m = new THREE.Mesh(M.geometry(), mats.street); m.name = lod === 0 ? 'street-props' : 'street-trees'; group.add(m); }
   if (!ML.empty()) { const m = new THREE.Mesh(ML.geometry(), mats.lamp || mats.street); m.name = 'street-lamps'; group.add(m); }
+  if (pools.length && mats.lampPool) group.add(lightPools(pools, mats.lampPool));
+}
+
+/** Flat discs of lamp light on the ground under each street lamp, shown only after dark. */
+function lightPools(heads, mat) {
+  const R = 6.5, n = heads.length / 3, pos = new Float32Array(n * 12), uv = new Float32Array(n * 8), idx = [];
+  for (let i = 0; i < n; i++) {
+    const x = heads[i * 3], y = heads[i * 3 + 1], z = heads[i * 3 + 2];
+    pos.set([x - R, y, z - R, x + R, y, z - R, x + R, y, z + R, x - R, y, z + R], i * 12);
+    uv.set([0, 0, 1, 0, 1, 1, 0, 1], i * 8);
+    idx.push(i * 4, i * 4 + 2, i * 4 + 1, i * 4, i * 4 + 3, i * 4 + 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  const m = new THREE.Mesh(g, mat);
+  m.name = 'lamp-light'; m.renderOrder = 2;
+  return m;
 }
 
 /** Everything at street level for one chunk. */

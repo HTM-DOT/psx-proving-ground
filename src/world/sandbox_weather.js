@@ -309,6 +309,7 @@ import { registry } from '../registry.js';
       { label: 'SUNSET', value: 'sunset' },
       { label: 'NIGHT', value: 'night' },
       { label: 'AUTO CYCLE', value: 'auto' },
+      { label: 'CITY CLOCK', value: 'clock' },
       { label: 'HEAVY RAIN', value: 'rain' }
     ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); });
 

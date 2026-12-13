@@ -1008,6 +1008,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     if (o.side !== undefined) params.side = o.side;
     if (o.emissive !== undefined) params.emissive = o.emissive;
     if (o.emissiveIntensity !== undefined) params.emissiveIntensity = o.emissiveIntensity;
+    if (o.emissiveMap !== undefined) params.emissiveMap = o.emissiveMap;
     if (o.fog !== undefined) params.fog = o.fog;
     if (o.flatShading !== undefined) params.flatShading = o.flatShading;
     if (o.vertexColors !== undefined) params.vertexColors = o.vertexColors;
