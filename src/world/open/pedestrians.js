@@ -21,6 +21,7 @@ const R = 0.3; // body radius
 const RUN = 4.6;
 const DOOR_WALK = 0.9; // metres walked through a doorway, in or out, behind the opened door
 const SEP_CELL = 4; // 4x4 m spatial grid for O(N) pedestrian separation & social glances
+const STRAY_ID = 2e9; // ids for people who aren't living a resident's day (a driver the player pulled out)
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color();
@@ -188,6 +189,7 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   const events = [];
+  let strays = 0;
 
   /** Cars: dodge the ones heading for you, get knocked down by the ones that hit you, glance at nearby traffic. */
   function react(a, cars, env) {
@@ -202,7 +204,7 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     if (env && env.crash) {
       const cdx = env.crash.x - a.x, cdz = env.crash.z - a.z, cd = Math.hypot(cdx, cdz);
-      if (cd < 22) {
+      if (cd < (env.crash.r || 22)) {
         a.panic = Math.max(a.panic, 4.0);
         if (a.mode === 'rest') a.restLeft = true;
       }
@@ -279,6 +281,18 @@ export function createPedestrians(region, scene, opts = {}) {
       if (a.down <= 0) { a.panic = 4; a.vx = a.vz = 0; }
       return;
     }
+    if (a.startle > 0) {
+      // a driver just pulled out of their car: stands there, turned to the thief, then runs
+      a.startle -= dt; a.speed = 0;
+      if (a.faceX != null) {
+        let d = Math.atan2(-(a.faceX - a.x), -(a.faceZ - a.z)) - a.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+        a.yaw += d * Math.min(1, dt * 6);
+      }
+      if (a.startle <= 0) a.panic = 7;
+      settle(a);
+      react(a, cars, env);
+      return;
+    }
     if (a.mode === 'door') {
       // through a doorway: straight along the door's normal, out to the step or in out of sight
       const dr = a.door, sg = a.doorOut ? 1 : -1;
@@ -296,6 +310,7 @@ export function createPedestrians(region, scene, opts = {}) {
     if (a.mode === 'rest') {
       a.sit += ((a.seat ? a.seat.sit : 0) - a.sit) * Math.min(1, dt * 4);
       a.speed = 0;
+      if (a.stray) { a.restLeft = false; a.yaw += (a.seat.yaw - a.yaw) * Math.min(1, dt * 3); react(a, cars, env); return; }
       if (m >= act.until || a.restLeft || (rain && act.stay === 'sit')) {
         if (a.k + 1 >= acts.length) { a.gone = true; return; }
         a.k++;
@@ -370,7 +385,8 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     if (r.len - a.dist < 0.35) {
       if (act.stay === 'inside') { a.gone = true; return; }
-      a.mode = 'rest'; a.seat = seat(a.res, act.place);
+      // a driver who lost their car stops at the end of their run and stares back at the street
+      a.mode = 'rest'; a.seat = a.stray ? { x: a.x, z: a.z, yaw: a.yaw + Math.PI, sit: 0 } : seat(a.res, act.place);
     }
     if (a.mode === 'rest' && a.seat) {
       a.x += (a.seat.x - a.x) * Math.min(1, dt * 5); a.z += (a.seat.z - a.z) * Math.min(1, dt * 5);
@@ -584,6 +600,22 @@ export function createPedestrians(region, scene, opts = {}) {
       render(px, pz);
       drawDoors(px, pz, dt, minute);
       return events;
+    },
+    /**
+     * Someone who isn't living a resident's day: the driver of a car the player just took. They
+     * stand and stare for `startle` seconds, run off along `route`, and stay standing at its end
+     * until the player is far away.
+     * @param {{route:{pts:{x:number,z:number,cross:boolean}[],cum:number[],len:number}, look:number, faceX?:number, faceZ?:number, startle?:number}} o
+     */
+    addStray(o) {
+      const id = STRAY_ID + (strays++ % 1000), p = o.route.pts[0];
+      const res = { id, speed: 1.35, look: o.look, off: 0 };
+      const s = { day: 0, acts: [{ place: {} }, { place: {}, stay: 'out', until: Infinity }], routes: {} };
+      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
+      if (o.faceX != null) a.yaw = Math.atan2(-(o.faceX - p.x), -(o.faceZ - p.z));
+      a.gy = ground.getGroundInfo(a.x, a.z).height;
+      live.set(id, a);
+      return a;
     },
     /** People standing or walking in the road, for traffic to stop for. */
     inRoad() { const out = []; for (const a of live.values()) if (a.onRoad || a.down > 0) out.push({ x: a.x, z: a.z }); return out; },
