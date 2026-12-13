@@ -86,7 +86,6 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
     const mats = createOpenMaterials(null);
     const parent = new THREE.Group();
     const st = createStreamer(region, parent, mats, { lod0Radius: 420, lod1Radius: 960, buildsPerUpdate: 1 });
-    const metro = region.roads.settlements.find((s) => s.kind === 'metro');
     // find a signalized avenue junction near metro
     const sigNode = region.roads.nodes.find((n) => isSignalizedNode(n.id, region.roads));
     expect(sigNode).toBeDefined();

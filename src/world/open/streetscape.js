@@ -333,7 +333,7 @@ export function streetscape(region) {
       const wantSide = c.end === 'b' ? 1 : -1;
       if (c.side !== wantSide) continue;
       const e = roads.edges[c.edge];
-      if (!e || !clearOfRoads(ridx, c.x, c.z, 0.22, 0.22, 0, 0.25)) continue;
+      if (!e || !clearOfRoads(ridx, { x: c.x, z: c.z, hx: 0.22, hz: 0.22, yaw: 0 }, 0.25)) continue;
       const [dx, dz] = L.outDir(e, id);
       const yaw = Math.atan2(-dx, dz); // local +Z faces oncoming traffic; mast arm (-X) overhangs the lane
       tryPut('trafficlight', c.x, c.z, yaw, 0.55, { nodeId: id });
@@ -365,7 +365,7 @@ export function streetscape(region) {
         const lampStep = avenue ? 28 : 34;
         for (let a = a0 + 6 + (s > 0 ? 0 : lampStep * 0.5); a < a1 - 6; a += lampStep) {
           const p = P(a, I.hw + 0.45);
-          if (!clearOfRoads(ridx, p.x, p.z, 0.2, 0.2, 0, 0.25)) continue;
+          if (!clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.2, hz: 0.2, yaw: 0 }, 0.25)) continue;
           const lYaw = Math.atan2(-s * p.tz, -s * p.tx);
           tryPut('streetlight', p.x, p.z, lYaw, 0.85);
         }
@@ -385,7 +385,7 @@ export function streetscape(region) {
             const meetsAvenue = !signalNodes.has(n.id) && (L.atNode.get(n.id) || []).some((o) => o.kind === 'avenue');
             if (meetsAvenue) {
               const p = at(0.6, I.hw + 0.35);
-              if (clearOfRoads(ridx, p.x, p.z, 0.12, 0.12, 0, 0.2)) {
+              if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.12, hz: 0.12, yaw: 0 }, 0.2)) {
                 tryPut('stopSign', p.x, p.z, dir === 1 ? Math.atan2(-t0.tx, t0.tz) : Math.atan2(t0.tx, -t0.tz), 0.15);
               }
             }
@@ -397,7 +397,7 @@ export function streetscape(region) {
         if (avenue && a1 - a0 > 50 && rng() < 0.55) {
           busA = s === 1 ? a1 - 18 - rng() * 8 : a0 + 18 + rng() * 8;
           const sh = P(busA, I.hw + I.sw - 0.85);
-          if (free(sh.x, sh.z, 1.2) && clearOfRoads(ridx, sh.x, sh.z, 1.9, 0.75, yRoad, 0.2)) {
+          if (free(sh.x, sh.z, 1.2) && clearOfRoads(ridx, { x: sh.x, z: sh.z, hx: 1.9, hz: 0.75, yaw: yRoad }, 0.2)) {
             put('shelter', sh.x, sh.z, yRoad, {});
             spot('busStop', busA, I.hw + 1.3, yRoad);
             const sg = P(busA + (s === 1 ? 2.6 : -2.6), I.hw + 0.4);
@@ -411,7 +411,7 @@ export function streetscape(region) {
         for (let a = a0 + 4 + rng() * 3; a < a1 - 4; a += step + (rng() - 0.5) * 3) {
           if (rng() < (avenue ? 0.18 : 0.38) || Math.abs(a - busA) < 4) continue;
           const p = P(a, curb + 0.05);
-          if (!clearOfRoads(ridx, p.x, p.z, 0.35, 0.35, 0, 0.2)) continue;
+          if (!clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.35, hz: 0.35, yaw: 0 }, 0.2)) continue;
           tryPut('tree', p.x, p.z, rng() * 6, 1.6, { s: 0.85 + rng() * 0.35, g: Math.floor(rng() * 3) });
         }
         // a hydrant or two
@@ -419,7 +419,7 @@ export function streetscape(region) {
         for (let q = 0; q < nh; q++) {
           const a = a0 + 5 + rng() * (a1 - a0 - 10);
           const p = P(a, curb - 0.15);
-          if (clearOfRoads(ridx, p.x, p.z, 0.25, 0.25, 0, 0.15)) tryPut('hydrant', p.x, p.z, rng() * 6, 2.0);
+          if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.25, hz: 0.25, yaw: 0 }, 0.15)) tryPut('hydrant', p.x, p.z, rng() * 6, 2.0);
         }
         // benches along the frontage, often with a bin beside them
         for (let a = a0 + 8 + rng() * 10; a < a1 - 8; a += 34 + rng() * 40) {
@@ -451,11 +451,11 @@ export function streetscape(region) {
         // residential: hydrants, a mailbox and a wheelie bin by some houses, trees in the yards
         const doors = (doorsByEdge.get(e.id) || []).filter((d) => d.side === s);
         for (const d of doors) {
-          if (rng() < 0.7) { const p = P(d.a + 1.6, I.hw + I.sw - 0.2); if (clearOfRoads(ridx, p.x, p.z, 0.3, 0.3, 0, 0.15)) tryPut('mailbox', p.x, p.z, yRoad, 0.3, { post: true }); }
-          if (rng() < 0.45) { const p = P(d.a - 2.2 + rng() * 0.6, I.hw + 0.4); if (clearOfRoads(ridx, p.x, p.z, 0.35, 0.35, 0, 0.15)) tryPut('wheelieBin', p.x, p.z, yRoad + (rng() - 0.5) * 0.4, 0.35, { v: Math.floor(rng() * 3) }); }
-          if (rng() < 0.65) { const p = P(d.a + (rng() < 0.5 ? -3.2 : 3.2), I.hw + I.sw + 0.4 + 1.6 + rng() * 1.6); if (clearOfRoads(ridx, p.x, p.z, 0.4, 0.4, 0, 0.2)) tryPut('lawnTree', p.x, p.z, rng() * 6, 1.5, { s: 0.8 + rng() * 0.4, g: Math.floor(rng() * 3) }); }
+          if (rng() < 0.7) { const p = P(d.a + 1.6, I.hw + I.sw - 0.2); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.3, hz: 0.3, yaw: 0 }, 0.15)) tryPut('mailbox', p.x, p.z, yRoad, 0.3, { post: true }); }
+          if (rng() < 0.45) { const p = P(d.a - 2.2 + rng() * 0.6, I.hw + 0.62); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.3, hz: 0.3, yaw: 0 }, 0.1)) tryPut('wheelieBin', p.x, p.z, yRoad + (rng() - 0.5) * 0.4, 0.35, { v: Math.floor(rng() * 3) }); }
+          if (rng() < 0.65) { const p = P(d.a + (rng() < 0.5 ? -3.2 : 3.2), I.hw + I.sw + 0.4 + 1.6 + rng() * 1.6); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.4, hz: 0.4, yaw: 0 }, 0.2)) tryPut('lawnTree', p.x, p.z, rng() * 6, 1.5, { s: 0.8 + rng() * 0.4, g: Math.floor(rng() * 3) }); }
         }
-        if (a1 - a0 > 40 && rng() < 0.6) { const a = a0 + 4 + rng() * (a1 - a0 - 8); const p = P(a, I.hw + 0.4); if (clearOfRoads(ridx, p.x, p.z, 0.25, 0.25, 0, 0.15)) tryPut('hydrant', p.x, p.z, rng() * 6, 1.5); }
+        if (a1 - a0 > 40 && rng() < 0.6) { const a = a0 + 4 + rng() * (a1 - a0 - 8); const p = P(a, I.hw + 0.4); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.25, hz: 0.25, yaw: 0 }, 0.15)) tryPut('hydrant', p.x, p.z, rng() * 6, 1.5); }
       }
     }
   }
