@@ -12,7 +12,7 @@ import { streetscape, edgePoint, PROP_SIZE } from './streetscape.js';
 export const CLOCK_RATE = 15; // game seconds per real second: a day lasts 96 real minutes
 export const DAY = 24 * 60;
 
-const EAT = { diner: 1, cafe: 1, bar: 1 };
+const EAT = { diner: 1, cafe: 1 }; // a bar is for the evening: it doesn't open until four
 const ERRAND = { grocery: 1, pharmacy: 1, laundry: 1, hardware: 1, barber: 1, video: 1, books: 1 };
 const NIGHT_OUT = { bar: 1, diner: 1 };
 

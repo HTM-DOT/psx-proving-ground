@@ -17,7 +17,8 @@ import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
-import { buildInterior, doorNear, seatOccupants } from './world/open/interiors.js';
+import { buildInterior, doorNear, seatOccupants, isOpen, opensAtText } from './world/open/interiors.js';
+import { keeperGreeting, keeperMore } from './game/shop_talk.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
 import './world/maps_registry.js';
@@ -1191,11 +1192,13 @@ import './game/survival_and_photomode.js';
     // inside a shop, home or lobby: a room in a pocket under the map, with its own colliders
     let interior = null, keeperBody = null, nearDoor = null, interiorCam = null, interiorRoom = -1;
     let interiorPeople = [], interiorSay = null; // whoever is in when the player walks in, and what they say
+    let keeperHead = 0, keeperTurn = 0, keeperTalk = 0, keeperNear = 0; // how whoever works there is turned and busy
     function closeInterior() {
       if (!interior) return;
       pipe.scene.remove(interior.group);
       interior.dispose();
       if (keeperBody) { pipe.scene.remove(keeperBody.root); keeperBody.dispose(); keeperBody = null; }
+      keeperHead = keeperTurn = keeperTalk = keeperNear = 0;
       for (const o of interiorPeople) { pipe.scene.remove(o.body.root); o.body.dispose(); }
       interiorPeople = []; interiorSay = null;
       interior = null; interiorCam = null; interiorRoom = -1;
@@ -1220,7 +1223,6 @@ import './game/survival_and_photomode.js';
       flashFade();
     }
     const HOME_LINES = ['HEY! WHAT ARE YOU DOING IN MY HOUSE?', 'WHO LET YOU IN?', 'UH... CAN I HELP YOU?', 'THIS IS A PRIVATE HOME, BUDDY.', 'GET OUT BEFORE I CALL THE COPS!'];
-    const SHOP_LINES = ['HI THERE, LOOKING FOR ANYTHING?', 'BE WITH YOU IN A MINUTE.', 'WELCOME IN!'];
     /** Whoever's day has them behind this door now: the family at home, diners, shoppers. */
     function fillInterior(d) {
       if (!people || !people.insideAt) return;
@@ -1239,28 +1241,61 @@ import './game/survival_and_photomode.js';
       if (interior.kind === 'home') {
         if (awake.length) interiorSay = { text: HOME_LINES[k % HOME_LINES.length], t: 0, k };
         else if (interiorPeople.length) interiorSay = { text: '(EVERYONE IS ASLEEP)', t: 0, k };
-      } else if (interior.keeper) interiorSay = { text: SHOP_LINES[k % SHOP_LINES.length], t: 0, k };
+      } else if (interior.keeper) {
+        const text = keeperGreeting(interior.kind, gameMinute, k);
+        if (text) interiorSay = { text, t: 0, k, keeper: true };
+      }
     }
     /** Seated, standing and sleeping people in the room breathe, and the awake ones watch the player. */
     function poseInteriorPeople(dt) {
       const w = onFoot.state;
       for (const o of interiorPeople) {
         const s = o.spot;
+        // a shopper browses: turns along the shelf, now and then reaches out for something; someone
+        // at a table eats and talks with their hands; at home they sit and watch you
+        const busy = !o.asleep && !s.lie && interior.kind !== 'home';
+        const t = simClockSec + o.phase * 3;
+        const browse = busy && !s.sit ? Math.sin(t * 0.21) * 0.55 : 0;
+        const reach = busy ? Math.max(0, Math.sin(t * (s.sit ? 0.9 : 0.45)) - (s.sit ? 0.2 : 0.55)) * (s.sit ? 1.25 : 2.2) : 0;
         let want = 0;
         if (!o.asleep && !s.lie) {
-          const dx = w.pos.x - s.x, dz = w.pos.z - s.z;
-          if (dx * dx + dz * dz < 64) want = clamp(wrapAngle(Math.atan2(-dx, -dz) - s.yaw), -1.1, 1.1);
+          const dx = w.pos.x - s.x, dz = w.pos.z - s.z, near = interior.kind === 'home' ? 64 : 9;
+          if (dx * dx + dz * dz < near) want = clamp(wrapAngle(Math.atan2(-dx, -dz) - s.yaw - browse), -1.1, 1.1);
         }
         o.head += (want - o.head) * Math.min(1, dt * 4);
-        o.body.pose(s.lie ? 0 : o.phase + simClockSec * 0.8, s.lie ? 0 : 0.04, { sit: s.sit || 0, headYaw: o.head });
+        o.body.root.rotation.y = s.lie ? o.body.root.rotation.y : s.yaw + browse;
+        o.body.pose(s.lie ? 0 : o.phase + simClockSec * 0.8, s.lie ? 0 : 0.04, { sit: s.sit || 0, headYaw: o.head, talk: Math.min(1, reach), talkT: t });
       }
+      if (keeperBody && interior.keeper) poseKeeper(dt);
       if (interiorSay) {
         interiorSay.t += dt;
+        // stay by the counter and whoever's behind it has something more to say
+        if (interiorSay.keeper && !interiorSay.again && interiorSay.t > 7 && keeperNear > 5) {
+          const more = keeperMore(interior.kind, interiorSay.k + 1);
+          if (more) interiorSay = { text: more, t: 0, k: interiorSay.k, keeper: true, again: true };
+        }
         // a resident who keeps seeing you in their house gets firmer about it
         if (interior.kind === 'home' && interiorSay.t > 9 && !interiorSay.again && interiorPeople.some((o) => !o.asleep)) {
           interiorSay = { text: interiorSay.k % 2 ? "I'M SERIOUS. OUT. NOW." : 'OKAY, THAT IS IT. I AM CALLING THE POLICE!', t: 0, k: interiorSay.k, again: true };
         }
       }
+    }
+    // whoever works here: watches you come in, turns to serve you at the counter, talks with their
+    // hands while they speak, and gets on with wiping down the counter when you are off browsing
+    function poseKeeper(dt) {
+      const kp = interior.keeper, w = onFoot.state;
+      const dx = w.pos.x - kp.x, dz = w.pos.z - kp.z, d = Math.hypot(dx, dz);
+      const rel = wrapAngle(Math.atan2(-dx, -dz) - kp.yaw);
+      keeperNear = d < 3.2 ? keeperNear + dt : 0;
+      const turnWant = d < 3.2 ? clamp(rel * 0.6, -0.8, 0.8) : 0;
+      keeperTurn += (turnWant - keeperTurn) * Math.min(1, dt * 2.5);
+      const headWant = d < 8 ? clamp(rel - keeperTurn, -1.1, 1.1) : Math.sin(simClockSec * 0.4) * 0.3;
+      keeperHead += (headWant - keeperHead) * Math.min(1, dt * 4);
+      const speaking = interiorSay && interiorSay.keeper && interiorSay.t < 3;
+      const wiping = !speaking && d > 4.5 && Math.sin(simClockSec * 0.35 + kp.look) > 0.1;
+      keeperTalk += ((speaking || wiping ? 1 : 0) - keeperTalk) * Math.min(1, dt * 4);
+      keeperBody.root.rotation.y = kp.yaw + keeperTurn;
+      keeperBody.pose(simClockSec * 0.8, 0.04, { headYaw: keeperHead, talk: keeperTalk, talkT: wiping ? simClockSec * 1.6 : simClockSec });
     }
     function leaveDoor() {
       const d = interior.door, w = onFoot.state;
@@ -1561,6 +1596,9 @@ import './game/survival_and_photomode.js';
     const HONK_FOOT = ['GET OUT OF THE ROAD!', 'MOVE IT, PAL!', "ARE YOU CRAZY?! IT'S A ROAD!", 'HEY! USE THE SIDEWALK!', 'I HAVE PLACES TO BE!'];
     const HONK_CAR = ["YOU CAN'T STOP THERE!", 'MOVE YOUR CAR!', 'NICE PARKING, GENIUS!', 'COME ON, MOVE IT!'];
     let streetHorn = null; // where a horn just sounded, for people to look round
+    let streetBlast = null; // where a car just blew up
+    const ramBefore = { me: { pos: { x: 0, z: 0 }, vel: { x: 0, z: 0 } }, cops: [] };
+    const streetFires = []; // cars burning near the player, for people to keep away from and watch
     // ---- wanted: stars, police that come for you, losing them or getting caught ----
     const wanted = createWanted();
     let fleetBeforeWanted = null; // the sandbox AI as it was before the police came: put back after
@@ -1934,7 +1972,11 @@ import './game/survival_and_photomode.js';
           if (interior) { if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) leaveDoor(); return; }
           const reach = carWithinReach();
           const doorD = nearDoor ? Math.hypot(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
-          if (nearDoor && (!reach || doorD < reach.d - 1.5)) { enterDoor(nearDoor); return; }
+          if (nearDoor && (!reach || doorD < reach.d - 1.5)) {
+            // a shut shop: the handle turns but the door doesn't give
+            if (!isOpen(nearDoor, gameMinute)) { streetSay = { text: "IT'S LOCKED", t: 0, plain: true }; return; }
+            enterDoor(nearDoor); return;
+          }
           if (!reach) return;
           if (reach.kind !== 'mine' && !takeCar(reach)) return;
           leaveOnFoot(); flashFade();
@@ -2566,6 +2608,7 @@ import './game/survival_and_photomode.js';
           if (isPlayer && audio && audio.playBackfire) audio.playBackfire();
           if (isPlayer) triggerRumble(70, 0.35, 0.25, false);
         } else if (ev.type === 'fuel_explosion') {
+          streetBlast = { x: wp.x, z: wp.z };
           if (realismFX) realismFX.emitExplosionFireball(wp.x, wp.y, wp.z, particles);
           if (audio && audio.playExplosion) audio.playExplosion(1.0);
           if (0.65 > camShake) camShake = 0.65;
@@ -3031,6 +3074,11 @@ import './game/survival_and_photomode.js';
 
       const aiSims = aiFleet ? aiFleet.getAISims() : [];
       for (let i = 0; i < promoted.length; i++) aiSims.push(promoted[i].sim);
+      if (fleetBeforeWanted) {
+        // how fast the player and the police were going going into this step, for telling who rammed whom
+        ramBefore.me.pos = playerSim.pos; ramBefore.me.vel.x = playerSim.vel.x; ramBefore.me.vel.z = playerSim.vel.z;
+        ramBefore.cops = aiFleet.getAISims().map((c) => ({ pos: c.pos, vel: { x: c.vel.x, z: c.vel.z } }));
+      }
       playerSim.step(simDt, controls, track, aiSims);
       if (aiFleet) aiFleet.stepAll(simDt, playerSim, track, onFoot.state.active && !interior ? { pos: onFoot.state.pos, vel: { x: 0, z: 0 }, yaw: onFoot.state.yaw, onFoot: true } : null);
       if (promoted.length) {
@@ -3085,11 +3133,18 @@ import './game/survival_and_photomode.js';
             wheels.push({ x: c.x, z: c.z, yaw: c.yaw, hw: c.hx, hl: c.hz, vx: -Math.sin(c.yaw) * c.speed, vz: -Math.cos(c.yaw) * c.speed });
           }
         }
+        streetFires.length = 0;
+        const burning = simsAll; // the player's car, the police and the cars left about
+        for (let i = 0; i < burning.length; i++) {
+          const sm = burning[i];
+          if (sm && sm.pos && (sm.fireIntensity || 0) > 0.05 && Math.abs(sm.pos.x - focus.x) < 160 && Math.abs(sm.pos.z - focus.z) < 160) streetFires.push({ x: sm.pos.x, z: sm.pos.z });
+        }
         pipe.camera.getWorldDirection(_camFwd);
         const pev = people.update(focus.x, focus.z, simDt, gameMinute, wheels, onFoot.state.active && !interior ? onFoot.state.pos : null, { x: _camFwd.x, z: _camFwd.z },
-          { crash: streetScare, horn: streetHorn, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive), wanted: wanted.level() });
+          { crash: streetScare, horn: streetHorn, blast: streetBlast, fires: streetFires, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive), wanted: wanted.level() });
         streetScare = null;
         streetHorn = null;
+        streetBlast = null;
         for (let i = 0; i < pev.length; i++) {
           if (pev[i].type === 'say') {
             // a passer-by says something to you, or you overhear two people talking
@@ -3123,7 +3178,6 @@ import './game/survival_and_photomode.js';
         }
         const fev = onFoot.step(simDt, footMove, interior || track, interior ? [] : bump);
         nearDoor = !interior && track.doorsNear ? doorNear(track.doorsNear(focus.x, focus.z), focus.x, focus.z, onFoot.state.yaw) : null;
-        if (keeperBody) keeperBody.pose(simClockSec * 0.8, 0.04);
         if (interior) poseInteriorPeople(simDt);
         if (fev && fev.type === 'hit') {
           camShake = Math.max(camShake, 0.35);
@@ -3247,7 +3301,7 @@ import './game/survival_and_photomode.js';
       if (fleetBeforeWanted && !onFoot.state.active && copRamCool <= 0 && pTel.lastEvents) {
         // driving into a police car while they are after you only makes it worse
         for (let i = 0; i < pTel.lastEvents.length; i++) {
-          const rc = rammedCop(pTel.lastEvents[i], playerSim, aiFleet.getAISims());
+          const rc = rammedCop(pTel.lastEvents[i], ramBefore.me, ramBefore.cops);
           if (!rc) continue;
           wanted.report('copHit', rc.pos.x, rc.pos.z);
           copRamCool = 3;
@@ -3333,7 +3387,8 @@ import './game/survival_and_photomode.js';
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
           : streetSay && !interior ? (streetSay.plain ? streetSay.text : '"' + streetSay.text + '"')
           : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
-            : nearDoor ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
+            : nearDoor ? (isOpen(nearDoor, gameMinute) ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
+              : (nearDoor.label || 'SHOP') + ' | CLOSED, OPENS ' + opensAtText(nearDoor))
               : footReach ? (footReach.kind === 'mine' ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : '[F] TAKE THIS CAR')
                 : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK';
       }

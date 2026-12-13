@@ -49,6 +49,8 @@ describe('ramming the police', () => {
     const chaser = { pos: { x: 5, z: 0 }, vel: { x: -14, z: 0 } };
     expect(rammedCop(hit, { pos: { x: 0, z: 0 }, vel: { x: 1, z: 0 } }, [chaser])).toBe(null);
     expect(rammedCop({ ...hit, isCarToCar: false }, { pos: { x: 0, z: 0 }, vel: { x: 12, z: 0 } }, [cop])).toBe(null);
+    // head on, both going hard: the player drove into it too
+    expect(rammedCop(hit, { pos: { x: 0, z: 0 }, vel: { x: 13, z: 0 } }, [{ pos: { x: 5, z: 0 }, vel: { x: -20, z: 0 } }])).not.toBe(null);
     expect(rammedCop({ ...hit, worldPoint: { x: 40, z: 0 } }, { pos: { x: 0, z: 0 }, vel: { x: 12, z: 0 } }, [cop])).toBe(null);
   });
 

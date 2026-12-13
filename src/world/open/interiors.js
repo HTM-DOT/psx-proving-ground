@@ -28,6 +28,32 @@ const GOODS = {
   books: [[0.55, 0.15, 0.12], [0.18, 0.3, 0.5], [0.25, 0.45, 0.25], [0.8, 0.7, 0.5], [0.3, 0.2, 0.15]],
 };
 
+// When each kind of shop is open, in hours from midnight; past 24 runs on after midnight. Homes
+// and lobbies are never shut. Late enough that nobody's day sends them to a shut door.
+export const SHOP_HOURS = {
+  grocery: [7, 23], pharmacy: [8, 22], hardware: [8, 21], books: [9, 21], video: [10, 24], barber: [9, 21],
+  laundry: [7, 23], cafe: [7, 24], diner: [6, 26], bar: [16, 28],
+};
+/** The hours of the shop behind a door, or null if it is never shut. */
+export function hoursOf(door) {
+  return door && door.use === 'shop' && door.shop ? SHOP_HOURS[door.shop.type] || null : null;
+}
+/** Is the door open at this minute of the day? */
+export function isOpen(door, minuteOfDay) {
+  const h = hoursOf(door);
+  if (!h) return true;
+  const t = (((minuteOfDay % 1440) + 1440) % 1440) / 60;
+  return (t >= h[0] && t < h[1]) || t + 24 < h[1];
+}
+/** "9 AM", "4 PM", "MIDNIGHT": when a shut door opens again. */
+export function opensAtText(door) {
+  const h = hoursOf(door);
+  if (!h) return '';
+  const o = h[0] % 24, hh = Math.floor(o), mm = Math.round((o - hh) * 60);
+  if (hh === 0 && mm === 0) return 'MIDNIGHT';
+  return (hh % 12 || 12) + (mm ? ':' + (mm < 10 ? '0' : '') + mm : '') + (hh < 12 ? ' AM' : ' PM');
+}
+
 /**
  * Build the room behind a door.
  * @param {any} door a door from streetscape() (x, z, nx, nz, use, shop, building)
@@ -403,12 +429,17 @@ export function seatOccupants(I, occupants, minuteOfDay) {
   };
   const night = m < 6 * 60 || m >= 22.5 * 60, breakfast = m >= 6 * 60 && m < 9 * 60;
   const order = [...occupants].sort((a, b) => a.res.id - b.res.id);
+  let staff = 0;
   for (const o of order) {
     if (I.kind === 'home') {
       if (o.why === 'home' && night) { if (I.storeys < 2) take(['bed', 'sofa'], o, true); continue; }
       if (o.why === 'home' && breakfast) take(['kitchen', 'seat', 'sofa'], o);
       else if (o.why === 'home') take((o.res.id % 3 === 2 ? ['kitchen', 'seat', 'sofa'] : ['sofa', 'seat', 'kitchen']), o);
       else take(['sofa', 'seat'], o); // a friend visiting
+    } else if (o.why === 'work') {
+      // the staff: one out on the floor (stacking shelves, waiting tables), two crossing a lobby
+      // on their way up to the offices; the rest are in the back, or upstairs
+      if (staff < (I.kind === 'lobby' ? 2 : 1)) { staff++; take(['stand'], o); }
     } else if (I.kind === 'lobby') {
       if (o.why !== 'home') take(['stand'], o);
     } else if (o.why === 'eat' || o.why === 'night') take(['seat', 'stand'], o);

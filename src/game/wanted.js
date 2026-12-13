@@ -69,7 +69,9 @@ export function createWanted() {
 }
 
 /**
- * Did the player just drive into a police car (rather than a police car into them)?
+ * Did the player just drive into a police car (rather than a police car into them)? Pass the
+ * velocities from before the impact: after it, the crash has already taken the speed off both.
+ * Head on, both count as driving in; it is the player's fault unless they were barely moving.
  * @param {{isCarToCar?: boolean, speedMs: number, worldPoint?: {x:number,z:number}}} ev a car-to-car impact on the player's car
  * @param {{pos:{x:number,z:number}, vel:{x:number,z:number}}} me the player's car
  * @param {{pos:{x:number,z:number}, vel:{x:number,z:number}}[]} cops
@@ -82,7 +84,7 @@ export function rammedCop(ev, me, cops) {
     const dx = c.pos.x - me.pos.x, dz = c.pos.z - me.pos.z, d = Math.hypot(dx, dz) || 1;
     const mine = (me.vel.x * dx + me.vel.z * dz) / d; // how fast the player came at the police car
     const theirs = -(c.vel.x * dx + c.vel.z * dz) / d; // how fast it came at the player
-    if (mine > 3 && mine >= theirs) return c;
+    if (mine > 4 && mine >= theirs * 0.5) return c;
   }
   return null;
 }

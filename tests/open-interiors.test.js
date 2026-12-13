@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { generateRegion } from '../src/world/open/region.js';
 import { createOpenMaterials } from '../src/world/open/materials.js';
 import { streetscape } from '../src/world/open/streetscape.js';
-import { buildInterior, doorNear, seatOccupants, POCKET_DEPTH } from '../src/world/open/interiors.js';
+import { buildInterior, doorNear, seatOccupants, POCKET_DEPTH, isOpen, opensAtText } from '../src/world/open/interiors.js';
+import { residentsNear, daySchedule } from '../src/world/open/people.js';
 import { createOnFoot } from '../src/game/on_foot.js';
 
 const region = generateRegion(1234, 'low');
@@ -121,5 +122,57 @@ describe('people at home', () => {
         expect(lx < c.hx + 0.3 && lz < c.hz + 0.3).toBe(false); // not standing inside a shelf
       }
     }
+    // of the eight who work there, one is out stacking shelves; the rest are in the back
+    expect(seatOccupants(shop, fam(8, 'work'), 11 * 60).length).toBe(1);
+  });
+});
+
+describe('opening hours', () => {
+  const shop = (type) => doors.find((d) => d.use === 'shop' && d.shop.type === type);
+  it('shops shut at night and say when they open; bars open late; homes never shut', () => {
+    const g = shop('grocery') || shop('pharmacy'), bar = shop('bar');
+    expect(isOpen(g, 12 * 60)).toBe(true);
+    expect(isOpen(g, 3 * 60)).toBe(false);
+    expect(opensAtText(g)).toMatch(/^\d{1,2} AM$/);
+    if (bar) {
+      expect(isOpen(bar, 12 * 60)).toBe(false);
+      expect(isOpen(bar, 23 * 60)).toBe(true);
+      expect(isOpen(bar, 2 * 60)).toBe(true); // after midnight
+      expect(opensAtText(bar)).toBe('4 PM');
+    }
+    const home = doors.find((d) => d.use === 'home');
+    for (let h = 0; h < 24; h++) expect(isOpen(home, h * 60)).toBe(true);
+  });
+
+  it("nobody's day has them shopping or eating behind a shut door", () => {
+    const byId = new Map(doors.map((d) => [d.id, d]));
+    let visits = 0, shut = 0;
+    for (const r of residentsNear(region, 0, 30, 400, new Map()).slice(0, 300)) {
+      const acts = daySchedule(region, r, 2);
+      for (let k = 1; k < acts.length; k++) {
+        const a = acts[k], d = a.place.door && byId.get(a.place.door.id);
+        if (!d || d.use !== 'shop' || a.why === 'work') continue;
+        visits++;
+        if (!isOpen(d, Math.max(acts[k - 1].until + 5, a.until - 5))) shut++;
+      }
+    }
+    expect(visits).toBeGreaterThan(20);
+    expect(shut / visits).toBeLessThan(0.03);
+  });
+});
+
+describe('the people who work there', () => {
+  it('greet you for the kind of place and the hour, and have more to say if you stay', async () => {
+    const { keeperGreeting, keeperMore, minutesToClose } = await import('../src/game/shop_talk.js');
+    expect(keeperGreeting('bar', 21 * 60, 0)).toMatch(/WHAT|EVENING/);
+    expect(keeperGreeting('diner', 8 * 60, 0)).toBe('MORNING! COFFEE?');
+    expect(keeperGreeting('grocery', 22 * 60 + 40, 1)).toMatch(/^WE CLOSE IN/);
+    expect(keeperGreeting('lobby', 2 * 60, 1)).toBe("BIT LATE, ISN'T IT?");
+    expect(keeperGreeting('laundry', 12 * 60, 0)).toBe(null); // nobody behind a counter there
+    expect(minutesToClose('bar', 2 * 60)).toBe(120);
+    expect(minutesToClose('lobby', 2 * 60)).toBe(Infinity);
+    const said = new Set([0, 1, 2, 3].map((k) => keeperMore('video', k)));
+    expect(said.size).toBeGreaterThan(2);
+    expect([...said].every((l) => l && l.length > 5)).toBe(true);
   });
 });
