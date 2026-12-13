@@ -708,7 +708,7 @@ export function createOpenMaterials(tf) {
       '#include <emissivemap_fragment>\n#ifdef USE_COLOR\ntotalEmissiveRadiance *= clamp((vColor.r - 1.0) * 3.0, 0.0, 1.0);\n#endif');
   };
   lamp.customProgramCacheKey = function () { return (baseKey ? baseKey.call(this) : '') + '_lens'; };
-  const poolTex = texFromImg(paintLightPool(64), false);
+  const poolTex = texFromImg(paintLightPool(128), false);
   mats.lampPool = new THREE.MeshBasicMaterial({ map: poolTex, color: 0x000000, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
   mats.lampPool.visible = false;
   mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });

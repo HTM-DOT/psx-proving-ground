@@ -139,4 +139,24 @@ describe('people behind doors', () => {
     expect(out).toBeGreaterThan(0);
     expect(inn).toBeGreaterThan(0);
   });
+  it('some stay out past midnight and walk home in the small hours, and the streets empty by three', () => {
+    const P = createPedestrians(region, null);
+    for (let f = 0; f < 60; f++) P.update(0, 30, 1 / 30, DAY + 45 + f / 120, [], null);
+    const out = P.people();
+    expect(out.length).toBeGreaterThan(5);
+    expect(out.some((a) => a.s.day === 0)).toBe(true); // still living last night's plan
+    const Q = createPedestrians(region, null);
+    for (let f = 0; f < 60; f++) Q.update(0, 30, 1 / 30, DAY + 3 * 60 + f / 120, [], null);
+    expect(Q.people().length).toBeLessThan(out.length);
+  });
+  it('a few work nights, and are at work behind their door at two in the morning', () => {
+    const P = createPedestrians(region, null);
+    const shift = residents.map((r) => ({ r, acts: daySchedule(region, r, 0) })).filter(({ acts }) => acts.some((a) => a.why === 'work' && a.until > DAY));
+    expect(shift.length).toBeGreaterThan(5);
+    expect(shift.length).toBeLessThan(residents.length / 8);
+    const { r, acts } = shift[0];
+    const job = acts.find((a) => a.why === 'work' && a.until > DAY).place;
+    expect(P.insideAt(job.door, DAY + 2 * 60).some((o) => o.res.id === r.id && o.why === 'work')).toBe(true);
+    expect(P.insideAt(r.home.door, DAY + 2 * 60).some((o) => o.res.id === r.id)).toBe(false);
+  });
 });

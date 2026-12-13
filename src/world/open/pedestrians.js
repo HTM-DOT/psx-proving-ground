@@ -36,7 +36,7 @@ export function createPedestrians(region, scene, opts = {}) {
   const signalNodes = S.signalNodes || new Set();
   const roadNodes = region.roads && region.roads.nodes ? region.roads.nodes : [];
   const homes = new Map(); // chunk -> residents
-  const schedules = new Map(); // resident id -> {day, acts}
+  const schedules = new Map(); // resident id -> day -> {day, acts, routes}
   const live = new Map(); // resident id -> agent
   const obstacles = obstacleGrid(region);
   let candidates = [], candAt = null, evalTimer = 0, filled = false;
@@ -52,9 +52,28 @@ export function createPedestrians(region, scene, opts = {}) {
   const poseMod = { sit: 0, headYaw: 0 };
 
   function schedule(res, day) {
-    let s = schedules.get(res.id);
-    if (!s || s.day !== day) { s = { day, acts: daySchedule(region, res, day), routes: [] }; schedules.set(res.id, s); }
+    let e = schedules.get(res.id);
+    if (!e) { e = new Map(); schedules.set(res.id, e); }
+    let s = e.get(day);
+    if (!s) {
+      s = { day, acts: daySchedule(region, res, day), routes: [] };
+      e.set(day, s);
+      for (const d of e.keys()) if (d < day - 1 || d > day + 1) e.delete(d);
+    }
     return s;
+  }
+  /**
+   * Which day's plan a resident is living at this minute, and where in it: today's, unless last
+   * night's is still going on (out past midnight, or on a night shift until morning).
+   */
+  function current(res, minute) {
+    const day = Math.floor(minute / DAY), m = minute - day * DAY;
+    if (m < 8 * 60) {
+      const p = schedule(res, day - 1), acts = p.acts;
+      if (acts.length > 1 && acts[acts.length - 2].until > DAY - 90 && m + DAY < acts[acts.length - 1].until) return { s: p, st: stateAt(acts, m + DAY) };
+    }
+    const s = schedule(res, day);
+    return { s, st: stateAt(s.acts, m) };
   }
   function route(res, s, k) {
     if (s.routes[k] === undefined) s.routes[k] = k > 0 ? walkRoute(region, s.acts[k - 1].place, s.acts[k].place, res.off) : null;
@@ -118,16 +137,15 @@ export function createPedestrians(region, scene, opts = {}) {
   /** Every so often: who should be out near the player now, and who is gone. */
   function evaluate(px, pz, minute, camFx, camFz) {
     if (!candAt || Math.hypot(px - candAt.x, pz - candAt.z) > 60) { candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => Math.hypot(p.home.x - px, p.home.z - pz) - Math.hypot(q.home.x - px, q.home.z - pz)); candAt = { x: px, z: pz }; }
-    const day = Math.floor(minute / DAY), m = minute - day * DAY;
+    const day = Math.floor(minute / DAY);
     let budget = filled ? 120 : 3000;
     for (const res of candidates) {
       if (live.has(res.id)) continue;
       if (live.size >= MAX_LIVE) break;
       if (budget <= 0) break;
       const known = schedules.get(res.id);
-      if (!known || known.day !== day) budget -= 1;
-      const s = schedule(res, day);
-      const st = stateAt(s.acts, m);
+      if (!known || !known.has(day)) budget -= 1;
+      const { s, st } = current(res, minute);
       if (st.k === 0 || st.walked === Infinity) continue;
       const from = s.acts[st.k - 1].place, to = s.acts[st.k].place;
       if (distToSeg(px, pz, from.x, from.z, to.x, to.z) > LIVE + 60) continue;
@@ -519,11 +537,11 @@ export function createPedestrians(region, scene, opts = {}) {
    * work, eating, visiting a friend), each with why they are there. Nobody still on their way in.
    */
   function insideAt(door, minute) {
-    const day = Math.floor(minute / DAY), m = minute - day * DAY, out = [];
+    const out = [];
     const isHere = (p) => p.door ? p.door.id === door.id : Math.hypot(p.x - door.x, p.z - door.z) < 0.5;
     for (const res of residentsNear(region, door.x, door.z, HOME_RADIUS, homes)) {
       if (live.has(res.id)) continue; // out on the street right now
-      const s = schedule(res, day), st = stateAt(s.acts, m), act = s.acts[st.k];
+      const { s, st } = current(res, minute), act = s.acts[st.k];
       if (act.stay !== 'inside' || !isHere(act.place)) continue;
       if (st.k > 0 && st.walked !== Infinity) {
         const r = route(res, s, st.k);
