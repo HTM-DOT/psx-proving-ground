@@ -778,6 +778,56 @@ import { clamp } from '../shared/math.js';
       osc.stop(t + 0.13);
     }
 
+    /**
+     * A car horn: two detuned square tones through a boxy band-pass, like a cheap dual-note horn.
+     * @param {number} volume 0..1 (already scaled for distance) @param {number} dur seconds
+     * @param {number} [pitch] 1 = an ordinary car, lower for a truck
+     */
+    playHorn(volume, dur, pitch) {
+      if (!this.unlocked || !this.ctx || this.muted) return;
+      const v = clamp(volume, 0, 1);
+      if (v < 0.02) return;
+      const t = this.ctx.currentTime, d = clamp(dur || 0.3, 0.08, 2.5), k = pitch || 1;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 900 * k;
+      bp.Q.value = 0.9;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.16 * v, t + 0.015);
+      g.gain.setValueAtTime(0.16 * v, t + d - 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      bp.connect(g);
+      g.connect(this.compressor);
+      for (const f of [392, 494]) {
+        const o = this.ctx.createOscillator();
+        o.type = 'square';
+        o.frequency.value = f * k;
+        o.connect(bp);
+        o.start(t);
+        o.stop(t + d + 0.02);
+      }
+    }
+
+    /** The player's own horn, held down: on while `on` is true. */
+    setPlayerHorn(on) {
+      if (!this.unlocked || !this.ctx) return;
+      const t = this.ctx.currentTime;
+      if (!this.hornGain && on) {
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = 900;
+        bp.Q.value = 0.9;
+        this.hornGain = this.ctx.createGain();
+        this.hornGain.gain.value = 0.0001;
+        bp.connect(this.hornGain);
+        this.hornGain.connect(this.compressor);
+        this.hornOscs = [392, 494].map((f) => { const o = this.ctx.createOscillator(); o.type = 'square'; o.frequency.value = f; o.connect(bp); o.start(); return o; });
+      }
+      if (!this.hornGain) return;
+      this.hornGain.gain.setTargetAtTime(on && !this.muted ? 0.2 : 0.0001, t, 0.012);
+    }
+
     updateRealismLoops(params) {
       if (!this.unlocked || !this.ctx) return;
       const p = params || {};
