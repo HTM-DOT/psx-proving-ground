@@ -649,6 +649,62 @@ export function paintWall(size = 64) {
   return img;
 }
 
+/**
+ * The city seen from a window high up: a strip that wraps round in x (so one view runs on round a
+ * room from pane to pane) with the sky at the top and roofs at the bottom. The night sheet has the
+ * same towers, black, with some of their windows lit; it is the glow over the day one.
+ */
+export function paintSkyline(night, w = 256, h = 128) {
+  const img = newImg(w, h);
+  const sky0 = night ? rgb('#0c1226') : rgb('#8fb3cf'), sky1 = night ? rgb('#3a2f3e') : rgb('#d6dcd8');
+  for (let y = 0; y < h; y++) {
+    const t = Math.min(1, y / 70);
+    const c = sky0.map((v, k) => v + (sky1[k] - v) * t * t);
+    for (let x = 0; x < w; x++) setPx(img, x, y, c);
+  }
+  if (!night) for (let y = 4; y < 40; y++) for (let x = 0; x < w; x++) { // thin high cloud
+    const n = tileFbm(x, y * 3, w, 4, 3, 41);
+    if (n > 0.58) setPx(img, x, y, [236, 238, 236], Math.min(0.55, (n - 0.58) * 3));
+  }
+  // three rows of towers, far (hazy, tall) to near (dark, low); each tower a column of window bays
+  const rows = [
+    { top: [34, 66], base: 96, wid: [6, 16], day: ['#9aa7b2', '#a9b0b4', '#8f9ca8'], haze: 0.45, seed: 3 },
+    { top: [58, 88], base: 112, wid: [9, 22], day: ['#7d8288', '#8c7a6a', '#6f7a84', '#9a8f80'], haze: 0.2, seed: 7 },
+    { top: [92, 110], base: h, wid: [14, 30], day: ['#5f5c58', '#6e5f52', '#575d63'], haze: 0, seed: 11 },
+  ];
+  for (const r of rows) {
+    let x = Math.floor(hashi(r.seed, 0, 5) * 10);
+    for (let k = 0; x < w + r.wid[1]; k++) {
+      const bw = r.wid[0] + Math.floor(hashi(k, r.seed, 1) * (r.wid[1] - r.wid[0]));
+      const top = r.top[0] + Math.floor(hashi(k, r.seed, 2) * (r.top[1] - r.top[0]));
+      const gap = hashi(k, r.seed, 3) < 0.3 ? 2 + Math.floor(hashi(k, r.seed, 4) * 4) : 0;
+      const pick = r.day[Math.floor(hashi(k, r.seed, 6) * r.day.length)];
+      const body = night ? shade(rgb('#12141c'), 1 + r.haze * 0.8) : rgb(pick).map((v, j) => v + (sky1[j] - v) * r.haze);
+      rect(img, x, top, bw, r.base - top, body);
+      if (!night) rect(img, x, top, 1, r.base - top, shade(body, 1.12)); // the sunny edge
+      rect(img, x, top, bw, 1, night ? shade(body, 1.4) : shade(body, 0.82)); // the parapet
+      if (hashi(k, r.seed, 8) < 0.25) rect(img, x + (bw >> 1), top - 4, 1, 4, body); // an aerial
+      if (night && hashi(k, r.seed, 8) < 0.25) setPx(img, x + (bw >> 1), top - 4, [255, 60, 40]);
+      // window bays: 2 px wide every 3, one row every 3 (the far row only hints at them)
+      const step = r.haze > 0.3 ? 4 : 3;
+      for (let wy = top + 3; wy < r.base - 1; wy += step) for (let wx = x + 2; wx < x + bw - 2; wx += step) {
+        const on = hashi(wx, wy, r.seed + 17);
+        if (night) {
+          if (on < 0.32) rect(img, wx, wy, 2, 1, on < 0.06 ? [170, 200, 255] : [255, 206, 128], 0.85 - r.haze);
+        } else rect(img, wx, wy, 2, 1, on < 0.5 ? shade(body, 0.72) : [178, 196, 206], r.haze > 0.3 ? 0.4 : 0.8);
+      }
+      x += bw + gap;
+    }
+  }
+  // the street glow and the near roofs: tanks, vents
+  for (let x = 0; x < w; x += 9 + Math.floor(hashi(x, 1, 21) * 14)) {
+    const y = h - 6 - Math.floor(hashi(x, 2, 21) * 8);
+    rect(img, x, y, 3, 4, night ? [20, 20, 24] : [74, 70, 64]);
+  }
+  if (night) for (let y = h - 10; y < h; y++) for (let x = 0; x < w; x++) setPx(img, x, y, [255, 150, 70], ((y - (h - 10)) / 10) * 0.25);
+  return img;
+}
+
 function texFromImg(img, repeat) {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
@@ -746,6 +802,10 @@ export function createOpenMaterials(tf) {
   mats.ceiling = makeMat({ ...vc, emissive: 0x4a453c });
   mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8 });
   mats.pane = makeMat({ ...vc, emissive: 0x9aa4a8 }); // windows seen from inside: follow the sky
+  // windows high up show the city: the day sheet by day, the lit-window sheet glowing at night
+  const cityDay = texFromImg(paintSkyline(false), true), cityNight = texFromImg(paintSkyline(true), true);
+  mats.paneCity = makeMat({ map: cityDay, emissiveMap: cityDay, ...vc, emissive: 0x9e9e9e });
+  mats.paneCity.userData.sheets = { day: cityDay, night: cityNight };
   mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => makeMat(opts);

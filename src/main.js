@@ -1205,14 +1205,28 @@ import './game/survival_and_photomode.js';
       interiorPeople = []; interiorSay = null;
       interior = null; interiorCam = null; interiorRoom = -1;
     }
-    function enterDoor(d) {
+    /** How many floors a block has: the lift serves floor 2 up to the top. */
+    const floorsOf = (d) => Math.max(2, Math.floor(((d.building && d.building.h) || 6) / 3.2));
+    /** The floor someone lives or works on, in a block with `floors` floors. */
+    const floorOfRes = (res, floors) => 2 + ((Math.imul(res.id + 11, 2246822519) >>> 0) % (floors - 1));
+    /** Which floor someone in the block is on now: their own, or for a visitor, the floor of whoever they came to see. */
+    const floorOfOcc = (o, inside, floors) => {
+      if (o.why === 'home' || o.why === 'work') return floorOfRes(o.res, floors);
+      const hosts = inside.filter((p) => p.why === 'home' || p.why === 'work');
+      return hosts.length ? floorOfRes(hosts[o.res.id % hosts.length].res, floors) : floorOfRes(o.res, floors);
+    };
+    let liftRides = 0;
+    /** Into a door: from the street (up null), or up the lift to a floor, or back down to the lobby at a lift. */
+    function enterDoor(d, up, atLift) {
       const gy = track.getGroundInfo(d.x, d.z).height;
-      interior = buildInterior(d, track.mats, gy);
+      interior = buildInterior(d, track.mats, gy, up || undefined);
       interior.door = d;
       pipe.scene.add(interior.group);
       const w = onFoot.state;
-      w.pos.x = interior.spawn.x; w.pos.z = interior.spawn.z; w.pos.y = interior.floorY;
-      w.vel.x = 0; w.vel.z = 0; w.yaw = interior.spawn.yaw;
+      const lift = atLift !== undefined && interior.lifts ? interior.lifts[atLift] : null;
+      const at = lift ? lift.out : interior.spawn;
+      w.pos.x = at.x; w.pos.z = at.z; w.pos.y = interior.floorY;
+      w.vel.x = 0; w.vel.z = 0; w.yaw = at.yaw;
       footCamYaw = w.yaw;
       if (interior.keeper) {
         keeperBody = createCharacterMesh(walkerMakeMat, lookFor(interior.keeper.look));
@@ -1224,11 +1238,35 @@ import './game/survival_and_photomode.js';
       fillInterior(d);
       flashFade();
     }
+    /** Up in the lift: most rides stop where someone who is in now lives or works, the rest anywhere. */
+    function rideUp() {
+      const d = interior.door, floors = floorsOf(d), want = d.use === 'offices' ? 'work' : 'home';
+      const here = people && people.insideAt ? people.insideAt(d, gameMinute).filter((o) => o.why === want) : [];
+      liftRides++;
+      const k = (Math.imul(d.id + 3, 2654435761) + liftRides * 7) >>> 0;
+      const floor = here.length && k % 6 !== 0 ? floorOfRes(here[k % here.length].res, floors) : 2 + (k % (floors - 1));
+      closeInterior();
+      enterDoor(d, { floor, floors });
+    }
+    function rideDown() {
+      const d = interior.door;
+      closeInterior();
+      enterDoor(d, null, liftRides % 2);
+    }
+    const nearLift = () => {
+      if (!interior || interior.up || !interior.lifts) return false;
+      const w = onFoot.state.pos;
+      return interior.lifts.some((l) => Math.hypot(w.x - l.x, w.z - l.z) < 1.2);
+    };
+    const OFFICE_LINES = ['CAN I HELP YOU? THIS FLOOR IS STAFF ONLY.', 'ARE YOU THE GUY FROM IT?', 'IF YOU ARE HERE FOR THE INTERVIEW, IT IS ON THE NEXT FLOOR.', 'SORRY, DO YOU WORK HERE?'];
     const HOME_LINES = ['HEY! WHAT ARE YOU DOING IN MY HOUSE?', 'WHO LET YOU IN?', 'UH... CAN I HELP YOU?', 'THIS IS A PRIVATE HOME, BUDDY.', 'GET OUT BEFORE I CALL THE COPS!'];
     /** Whoever's day has them behind this door now: the family at home, diners, shoppers. */
     function fillInterior(d) {
       if (!people || !people.insideAt) return;
-      const placed = seatOccupants(interior, people.insideAt(d, gameMinute), gameMinute % (24 * 60));
+      let inside = people.insideAt(d, gameMinute);
+      // upstairs: only whoever lives (or works) on this floor; the lobby keeps the comings and goings
+      if (interior.up) { const all = inside; inside = all.filter((o) => floorOfOcc(o, all, interior.up.floors) === interior.up.floor && o.why !== 'shop'); }
+      const placed = seatOccupants(interior, inside, gameMinute % (24 * 60));
       for (const o of placed) {
         const s = o.spot, body = createCharacterMesh(walkerMakeMat, lookFor(o.who.look));
         body.root.position.set(s.x, s.y, s.z);
@@ -1240,7 +1278,9 @@ import './game/survival_and_photomode.js';
       }
       const awake = interiorPeople.filter((o) => !o.asleep);
       const k = (d.id + Math.floor(gameMinute / 30)) >>> 0;
-      if (interior.kind === 'home') {
+      if (interior.kind === 'office') {
+        if (awake.length) interiorSay = { text: OFFICE_LINES[k % OFFICE_LINES.length], t: 0, k };
+      } else if (interior.kind === 'home' || interior.kind === 'flat') {
         if (awake.length) interiorSay = { text: HOME_LINES[k % HOME_LINES.length], t: 0, k };
         else if (interiorPeople.length) interiorSay = { text: '(EVERYONE IS ASLEEP)', t: 0, k };
       } else if (interior.keeper) {
@@ -1255,13 +1295,14 @@ import './game/survival_and_photomode.js';
         const s = o.spot;
         // a shopper browses: turns along the shelf, now and then reaches out for something; someone
         // at a table eats and talks with their hands; at home they sit and watch you
-        const busy = !o.asleep && !s.lie && interior.kind !== 'home';
+        const homey = interior.kind === 'home' || interior.kind === 'flat';
+        const busy = !o.asleep && !s.lie && !homey;
         const t = simClockSec + o.phase * 3;
         const browse = busy && !s.sit ? Math.sin(t * 0.21) * 0.55 : 0;
         const reach = busy ? Math.max(0, Math.sin(t * (s.sit ? 0.9 : 0.45)) - (s.sit ? 0.2 : 0.55)) * (s.sit ? 1.25 : 2.2) : 0;
         let want = 0;
         if (!o.asleep && !s.lie) {
-          const dx = w.pos.x - s.x, dz = w.pos.z - s.z, near = interior.kind === 'home' ? 64 : 9;
+          const dx = w.pos.x - s.x, dz = w.pos.z - s.z, near = homey ? 64 : 9;
           if (dx * dx + dz * dz < near) want = clamp(wrapAngle(Math.atan2(-dx, -dz) - s.yaw - browse), -1.1, 1.1);
         }
         o.head += (want - o.head) * Math.min(1, dt * 4);
@@ -1278,7 +1319,7 @@ import './game/survival_and_photomode.js';
           if (more) interiorSay = { text: more, t: 0, k: interiorSay.k, keeper: true, again: true };
         }
         // a resident who keeps seeing you in their house gets firmer about it
-        if (interior.kind === 'home' && interiorSay.t > 9 && !interiorSay.again && interiorPeople.some((o) => !o.asleep)) {
+        if ((interior.kind === 'home' || interior.kind === 'flat') && interiorSay.t > 9 && !interiorSay.again && interiorPeople.some((o) => !o.asleep)) {
           interiorSay = { text: interiorSay.k % 2 ? "I'M SERIOUS. OUT. NOW." : 'OKAY, THAT IS IT. I AM CALLING THE POLICE!', t: 0, k: interiorSay.k, again: true };
         }
       }
@@ -2368,7 +2409,8 @@ import './game/survival_and_photomode.js';
         if (onFoot.state.active) {
           const w = onFoot.state;
           if (interior) {
-            if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) leaveDoor();
+            if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) { if (interior.up) rideDown(); else leaveDoor(); }
+            else if (nearLift()) rideUp();
             else if (atCounter()) askForWork();
             return;
           }
@@ -3792,7 +3834,7 @@ import './game/survival_and_photomode.js';
         const footReach = interior || nearDoor ? null : carWithinReach();
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
           : streetSay && !interior ? (streetSay.plain ? streetSay.text : '"' + streetSay.text + '"')
-          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : atCounter() && !job ? ' | [F] ASK FOR WORK' : ''))
+          : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? (interior.up ? ' | [F] LIFT DOWN' : ' | [F] LEAVE') : nearLift() ? ' | [F] TAKE THE LIFT' : atCounter() && !job ? ' | [F] ASK FOR WORK' : ''))
             : job && nearDoor && nearDoor.id === job.to.id ? '[F] DELIVER THE ' + job.item
             : nearDoor ? (isOpen(nearDoor, gameMinute) ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
               : (nearDoor.label || 'SHOP') + ' | CLOSED, OPENS ' + opensAtText(nearDoor))

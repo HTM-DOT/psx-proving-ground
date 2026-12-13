@@ -240,7 +240,7 @@ export function residentsOf(door, seed) {
   const n = flats ? Math.max(5, Math.min(64, Math.round((b.hx * b.hz * 4 * floors) / 20 * (0.6 + rng() * 0.5)))) : 1 + Math.floor(rng() * 2.6);
   const out = [];
   for (let k = 0; k < n; k++) {
-    const id = door.id * 32 + k;
+    const id = door.id * 64 + k; // up to 64 to a block, so the ids of two doors never meet
     out.push({ id, home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door }, role: ROLES[Math.floor(rng() * ROLES.length)], speed: 1.15 + rng() * 0.4, off: (rng() - 0.5) * 0.36, look: id });
   }
   return out;
