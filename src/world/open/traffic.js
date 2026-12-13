@@ -20,6 +20,10 @@ const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a
 export const SPAWN_MIN = 120, SPAWN_BEHIND = 40, SPAWN_FILL = 25, SPAWN_MAX = 300, DESPAWN = 360;
 const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40, LANE_SPACING = 70;
 const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
+// a driver held up by someone in the road honks after HONK_AFTER s, again every HONK_EVERY s,
+// and after PASS_AFTER s pulls into the oncoming lane to go round if it is clear
+export const HONK_AFTER = 1.2, HONK_EVERY = 2.6, HONK_MAX = 4, PASS_AFTER = 4.5;
+const PASS_RATE = 1 / 1.4; // lane change takes 1.4 s
 
 /** Lateral offset from road centre line to the right-hand travel lane. */
 export function laneOffset(edge) {
@@ -118,8 +122,14 @@ export function createTraffic(region, scene, opts) {
     const a = e.pts[i - 1], b = e.pts[i];
     const fx = (b.x - a.x) * c.dir, fz = (b.z - a.z) * c.dir;
     c.x = p.x; c.z = p.z;
-    c.yaw = Math.atan2(-fx, -fz); // cars face (-sin yaw, -cos yaw)
+    if (c.lat > 0) {
+      // going round something: shifted left, into the oncoming lane
+      const l = Math.hypot(fx, fz) || 1, sh = 2 * laneOffset(e) * smooth(c.lat);
+      c.x += (fz / l) * sh; c.z -= (fx / l) * sh;
+    }
+    c.yaw = Math.atan2(-fx, -fz) + c.steer; // cars face (-sin yaw, -cos yaw)
   }
+  const smooth = (t) => t * t * (3 - 2 * t);
   const laneLen = (c) => { const cum = lengths[c.edgeId]; return cum[cum.length - 1]; };
   const lane = (edgeId, dir) => cars.filter((o) => o.edgeId === edgeId && o.dir === dir);
   const endNode = (c) => (c.dir > 0 ? edges[c.edgeId].b : edges[c.edgeId].a);
@@ -148,7 +158,7 @@ export function createTraffic(region, scene, opts) {
     for (let attempt = 0; attempt < 12; attempt++) {
       const id = cand[Math.floor(rng() * cand.length)];
       const e = edges[id];
-      const c = { id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, s: 0, speed: 0, stop: 0, waited: false, x: 0, z: 0, yaw: 0, shape: 0, color: 0 };
+      const c = { id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, s: 0, speed: 0, stop: 0, waited: false, x: 0, z: 0, yaw: 0, shape: 0, color: 0, held: 0, honks: 0, lat: 0, passUntil: -1, steer: 0 };
       c.s = rng() * laneLen(c);
       place(c);
       const dd = Math.hypot(c.x - px, c.z - pz);
@@ -170,16 +180,31 @@ export function createTraffic(region, scene, opts) {
   // physics cars (the player, promoted traffic, AI) on the road ahead: brake behind them
   // instead of driving through them, which would hand a 40 km/h shove to a parked player
   const obstacles = [];
+  const events = [];
+  let gapObs = null;
   function obstacleGap(c) {
-    const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw), hz = SHAPES[c.shape].hz;
+    const fx = -Math.sin(c.yaw - c.steer), fz = -Math.cos(c.yaw - c.steer), hz = SHAPES[c.shape].hz;
     let gap = Infinity;
+    gapObs = null;
     for (const o of obstacles) {
+      if (o.car === c) continue;
       const dx = o.x - c.x, dz = o.z - c.z;
       if (dx * dx + dz * dz > 40 * 40) continue;
       const along = dx * fx + dz * fz, lat = Math.abs(dx * fz - dz * fx);
-      if (along > 0 && lat < (o.lat || 2.4)) gap = Math.min(gap, along - hz - o.r);
+      if (along > 0 && lat < (o.lat || 2.4) && along - hz - o.r < gap) { gap = along - hz - o.r; gapObs = o; }
     }
     return gap;
+  }
+
+  /** Is the oncoming lane of this edge clear from just behind the car to `ahead` m in front? */
+  function oncomingClear(c, ahead) {
+    const L = laneLen(c);
+    for (const o of cars) {
+      if (o === c || o.edgeId !== c.edgeId) continue;
+      const u = o.dir === c.dir ? (o.lat > 0 ? o.s : -1e9) : L - o.s; // in c's own distance along the edge
+      if (u > c.s - 8 && u < c.s + ahead) return false;
+    }
+    return true;
   }
 
   function advance(c, dt) {
@@ -208,8 +233,31 @@ export function createTraffic(region, scene, opts) {
     for (const o of cars) if (o !== c && o.edgeId === c.edgeId && o.dir === c.dir && o.s > c.s && (!leader || o.s < leader.s)) leader = o;
     if (leader) target = Math.min(target, Math.sqrt(2 * 5 * Math.max(0, leader.s - c.s - GAP)));
     const og = obstacles.length ? obstacleGap(c) : Infinity;
+    const free = target, by = gapObs;
     if (og < Infinity) target = Math.min(target, og < 1.5 ? 0 : Math.sqrt(2 * 6 * Math.max(0, og - 2)));
     if (og < 1) c.speed = 0;
+    // held up by a person or a stopped car (not by the lights or the queue): lose patience
+    if (by && !by.car && og < 7 && target < free - 0.5 && c.speed < 1.5) {
+      c.held += dt;
+      // someone crossing gets a few seconds' grace; the player, or a car stopped in the lane, doesn't
+      const after = by.kind === 'walker' ? 3.5 : HONK_AFTER;
+      if (c.honks < HONK_MAX && c.held >= after + c.honks * HONK_EVERY) {
+        events.push({ type: 'honk', id: c.id, x: c.x, z: c.z, long: c.honks >= 1, at: by.kind || 'walker', ox: by.x, oz: by.z });
+        c.honks++;
+      }
+      const passLen = og + 2 * SHAPES[c.shape].hz + 2 * by.r + 10;
+      if (c.held > PASS_AFTER && c.passUntil < 0 && edges[c.edgeId].kind !== 'highway' && toEnd > passLen + 12 && oncomingClear(c, passLen + 20)) {
+        c.passUntil = c.s + passLen;
+      }
+    } else if (c.speed > 4) { c.held = 0; c.honks = 0; }
+    // going round: steer out, past the obstacle, and back into the lane
+    const wantLat = c.passUntil >= 0 && c.s < c.passUntil ? 1 : 0;
+    const lat0 = c.lat;
+    c.lat += Math.max(-PASS_RATE * dt, Math.min(PASS_RATE * dt, wantLat - c.lat));
+    if (c.passUntil >= 0 && c.s >= c.passUntil && c.lat <= 0) { c.passUntil = -1; c.held = 0; c.honks = 0; }
+    if (c.lat > 0 && c.lat < 1 && wantLat === 1) target = Math.max(target, Math.min(free, 3)); // creep out round it
+    const dl = (c.lat - lat0) * 2 * laneOffset(e) * 1.5; // d(shift)/dt-ish, smooth() peaks at 1.5
+    c.steer = c.speed > 0.3 && dt > 0 ? Math.max(-0.35, Math.min(0.35, Math.atan2(dl / dt, Math.max(c.speed, 2)))) : 0;
     if (c.stop > 0) { c.stop -= dt; target = 0; c.speed = 0; }
     c.speed += Math.max(-8 * dt, Math.min(3 * dt, target - c.speed));
     c.speed = Math.max(0, c.speed);
@@ -228,7 +276,7 @@ export function createTraffic(region, scene, opts) {
       let blocked = false;
       for (let i = 0; i < cars.length; i++) { const o = cars[i]; if (o.edgeId === next.id && o.dir === dir && o.s < ENTRY_CLEAR) { blocked = true; break; } }
       if (blocked) { c.speed = 0; return; } // wait for space
-      c.edgeId = next.id; c.dir = dir; c.s = 0; c.waited = false;
+      c.edgeId = next.id; c.dir = dir; c.s = 0; c.waited = false; c.lat = 0; c.passUntil = -1; c.steer = 0;
     }
   }
 
@@ -345,9 +393,13 @@ export function createTraffic(region, scene, opts) {
     return false;
   }
 
-  /** walkers: people in the road ({x, z}); cars stop for them as for a stopped car */
+  /**
+   * walkers: people in the road ({x, z, player?}); cars stop for them as for a stopped car.
+   * Returns this frame's events: `{type:'honk', id, x, z, long, at:'walker'|'player'|'playercar'|'car', ox, oz}`.
+   */
   function update(px, pz, dt, playerSim, otherSims, walkers) {
     simTime += dt;
+    events.length = 0;
     const fx = playerSim ? -Math.sin(playerSim.yaw || 0) : 0, fz = playerSim ? -Math.cos(playerSim.yaw || 0) : 0;
     refreshCandidates(px, pz);
     // a fresh pool or a teleport: fill the streets around the player for a moment (the screen
@@ -362,9 +414,11 @@ export function createTraffic(region, scene, opts) {
     for (let k = 0; k < (filling ? 12 : 4) && cars.length < want; k++) trySpawn(px, pz, fx, fz, filling);
     obstacles.length = 0;
     for (const s of [playerSim].concat(otherSims || [])) {
-      if (s && s.pos) obstacles.push({ x: s.pos.x, z: s.pos.z, r: s.spec && s.spec.halfLength ? s.spec.halfLength : 2.3 });
+      if (s && s.pos) obstacles.push({ x: s.pos.x, z: s.pos.z, r: s.spec && s.spec.halfLength ? s.spec.halfLength : 2.3, kind: s === playerSim ? 'playercar' : 'car' });
     }
-    if (walkers) for (const w of walkers) obstacles.push({ x: w.x, z: w.z, r: 0.6, lat: 1.7 });
+    if (walkers) for (const w of walkers) obstacles.push({ x: w.x, z: w.z, r: 0.6, lat: 1.7, kind: w.player ? 'player' : 'walker' });
+    // a car out in the oncoming lane is in the way of the cars coming the other way
+    for (const c of cars) if (c.lat > 0.05) obstacles.push({ x: c.x, z: c.z, r: SHAPES[c.shape].hz, lat: 2.2, car: c });
     // leaders first so followers see where they are now
     cars.sort((a, b) => (a.edgeId - b.edgeId) || (a.dir - b.dir) || (b.s - a.s));
     for (const c of cars) { advance(c, dt); place(c); }
@@ -379,6 +433,7 @@ export function createTraffic(region, scene, opts) {
     }
     pickNear(px, pz);
     render();
+    return events;
   }
 
   /**
@@ -403,7 +458,7 @@ export function createTraffic(region, scene, opts) {
   return {
     update,
     take,
-    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz })),
+    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz, held: c.held, passing: c.lat, len: laneLen(c) })),
     /** How dark it is (0 day .. 1 night): the lamps on the far cars light up, the near models switch their headlights on. */
     setNight(n) {
       if (lensMat) lensMat.color.setScalar(0.3 + 0.75 * n);

@@ -32,7 +32,8 @@ Screenshots are in `docs/screenshots/after/open-world-*.jpg`.
 | F | Flip the car upright |
 | G | Automatic / manual gearbox · ] and [ shift in manual |
 | B | Drop an explosive barrel ahead |
-| U / H | Hook the winch / reel it in |
+| H | Horn (reels the winch in while it is hooked) |
+| U | Hook the winch |
 | J | Spike strip |
 | Z | Tornado |
 | K | Crash cam · I thermal view |

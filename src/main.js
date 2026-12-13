@@ -1553,6 +1553,25 @@ import './game/survival_and_photomode.js';
     let streetSay = null; // what the driver shouts, shown for a moment
     let streetScare = null; // where people nearby were just frightened
     const BAIL_LINES = ["HEY! THAT'S MY CAR!", 'WHAT ARE YOU DOING?! GET OUT!', 'STOP! THIEF!', 'NO NO NO, NOT AGAIN!', 'SOMEBODY CALL THE POLICE! MY CAR!'];
+    // what a held-up driver shouts out of the window
+    const HONK_FOOT = ['GET OUT OF THE ROAD!', 'MOVE IT, PAL!', "ARE YOU CRAZY?! IT'S A ROAD!", 'HEY! USE THE SIDEWALK!', 'I HAVE PLACES TO BE!'];
+    const HONK_CAR = ["YOU CAN'T STOP THERE!", 'MOVE YOUR CAR!', 'NICE PARKING, GENIUS!', 'COME ON, MOVE IT!'];
+    let streetHorn = null; // where a horn just sounded, for people to look round
+    let honkLine = 0;
+    /** Traffic honking at whoever holds it up: the sound, people looking round, and a shout at the player. */
+    function hearHonks(events, ear) {
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
+        if (ev.type !== 'honk') continue;
+        const d = Math.hypot(ev.x - ear.x, ev.z - ear.z);
+        if (audio && audio.playHorn) audio.playHorn(Math.max(0, 1 - d / 90), ev.long ? 0.85 : 0.22, 0.92 + ((ev.id * 37) % 17) / 100);
+        if (d < 60) streetHorn = { x: ev.x, z: ev.z };
+        if (d < 26 && !streetSay && ((ev.at === 'player' && onFoot.state.active) || (ev.at === 'playercar' && !onFoot.state.active))) {
+          const lines = ev.at === 'player' ? HONK_FOOT : HONK_CAR;
+          streetSay = { text: lines[honkLine++ % lines.length], t: 0 };
+        }
+      }
+    }
     /** The car the player on foot can get into from where they stand: their own, a stopped traffic car, or a crashed one. */
     function carWithinReach() {
       const w = onFoot.state;
@@ -2971,9 +2990,15 @@ import './game/survival_and_photomode.js';
           if (far && Math.hypot(ps.vel.x, ps.vel.z) < 1) releasePromoted(promoted.splice(i, 1)[0]);
         }
       }
-      let roadWalkers = onFoot.state.active && !interior ? [onFoot.state.pos] : null;
+      let roadWalkers = onFoot.state.active && !interior ? [{ x: onFoot.state.pos.x, z: onFoot.state.pos.z, player: true }] : null;
       if (people) roadWalkers = (roadWalkers || []).concat(people.inRoad());
-      if (traffic) traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), roadWalkers);
+      const tev = traffic ? traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), roadWalkers) : null;
+      if (tev) hearHonks(tev, focus);
+      // the player's own horn: people nearby look round, and those in the road get out of it
+      const wnH = winchMgr ? winchMgr.getState() : null;
+      const hornOn = !!keys.KeyH && !onFoot.state.active && !interior && !(wnH && wnH.attached);
+      if (audio && audio.setPlayerHorn) audio.setPlayerHorn(hornOn);
+      if (hornOn) streetHorn = { x: playerSim.pos.x, z: playerSim.pos.z };
       gameMinute += simDt * CLOCK_RATE / 60;
       if (people) {
         // everything with wheels near the player, for people to dodge or be hit by
@@ -2994,8 +3019,9 @@ import './game/survival_and_photomode.js';
         }
         pipe.camera.getWorldDirection(_camFwd);
         const pev = people.update(focus.x, focus.z, simDt, gameMinute, wheels, onFoot.state.active && !interior ? onFoot.state.pos : null, { x: _camFwd.x, z: _camFwd.z },
-          { crash: streetScare, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive) });
+          { crash: streetScare, horn: streetHorn, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive) });
         streetScare = null;
+        streetHorn = null;
         for (let i = 0; i < pev.length; i++) {
           if (!pev[i].player) continue;
           camShake = Math.max(camShake, 0.25);
@@ -3216,6 +3242,7 @@ import './game/survival_and_photomode.js';
         const w = onFoot.state;
         const footReach = interior || nearDoor ? null : carWithinReach();
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
+          : streetSay && !interior ? '"' + streetSay.text + '"'
           : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
             : nearDoor ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
               : footReach ? (footReach.kind === 'mine' ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : '[F] TAKE THIS CAR')
@@ -3363,6 +3390,7 @@ import './game/survival_and_photomode.js';
       actions: actions,
       getPropsManager: function () { return propsManager; },
       getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
+      getStreetSay: function () { return streetSay ? streetSay.text : null; },
       switchMap: switchMap,
       applyWeather: applyWeather
     };
