@@ -8,6 +8,7 @@ import { createTouchControls, isTouchDevice } from './input/touch.js';
 import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
 import { bailRoute } from './world/open/bailout.js';
+import { createCarLights } from './render/car_lights.js';
 import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { skyAt } from './world/open/daylight.js';
 import { createMinimap } from './ui/minimap.js';
@@ -1456,7 +1457,7 @@ import './game/survival_and_photomode.js';
       }
 
       playerSpecKey = validKey;
-      playerVis = root.VehicleModels.buildVehicleVisuals(validKey, texFactory, { enableSpotlights: true });
+      playerVis = root.VehicleModels.buildVehicleVisuals(validKey, texFactory, {});
       playerVis.setXRay(xrayEnabled);
       if (playerVis.setHeadlights) playerVis.setHeadlights(headlightsOn);
       if (playerPaintHex !== null && playerVis.setPaintColor) playerVis.setPaintColor(playerPaintHex);
@@ -1511,6 +1512,43 @@ import './game/survival_and_photomode.js';
       return true;
     }
 
+    // ---- headlights on the road at night: the player's car, the AI and the traffic ----
+    let carLights = null;
+    const lightList = [], lightPool = [];
+    const groundAt = function (x, z) { return track.getGroundInfo ? track.getGroundInfo(x, z).height : track.sampleHeight(x, z); };
+    function lightFor(i, x, z, y, yaw, hl, beam) {
+      const o = lightPool[i] || (lightPool[i] = { x: 0, z: 0, y: 0, yaw: 0, hl: 0, beam: 1 });
+      o.x = x; o.z = z; o.y = y; o.yaw = yaw; o.hl = hl; o.beam = beam;
+      lightList.push(o);
+    }
+    function updateCarLights(atmoState) {
+      if (!track || !pipe.scene) return;
+      if (!carLights) carLights = createCarLights(pipe.scene);
+      const dayT = atmoState && atmoState.dayT != null ? atmoState.dayT : (headlightsOn ? 1 : 0);
+      const t = clamp((dayT - 0.4) / 0.5, 0, 1), night = t * t * (3 - 2 * t);
+      lightList.length = 0;
+      let n = 0;
+      if (night > 0.04) {
+        const fx = playerSim ? playerSim.pos.x : 0, fz = playerSim ? playerSim.pos.z : 0;
+        if (playerSim && headlightsOn) lightFor(n++, playerSim.pos.x, playerSim.pos.z, playerSim.pos.y, playerSim.yaw, (playerSim.spec && playerSim.spec.halfLength) || 2.2, playerVis && playerVis.beamLevel ? playerVis.beamLevel() : 1);
+        const ai = aiFleet ? aiFleet.getAISims() : [];
+        for (let i = 0; i < ai.length; i++) {
+          const s = ai[i];
+          if (headlightsOn && s && s.pos) lightFor(n++, s.pos.x, s.pos.z, s.pos.y, s.yaw, (s.spec && s.spec.halfLength) || 2.2, 1);
+        }
+        if (traffic) {
+          const tcs = traffic.cars();
+          for (let i = 0; i < tcs.length && n < 90; i++) {
+            const c = tcs[i];
+            if (Math.abs(c.x - fx) > 170 || Math.abs(c.z - fz) > 170) continue;
+            lightFor(n++, c.x, c.z, null, c.yaw, c.hz, 1);
+          }
+        }
+      }
+      if (traffic) traffic.setNight(night);
+      carLights.update(lightList, night, groundAt);
+    }
+
     // ---- taking a car off the street: walk up to one that has stopped and press F ----
     let streetSay = null; // what the driver shouts, shown for a moment
     let streetScare = null; // where people nearby were just frightened
@@ -1544,7 +1582,7 @@ import './game/survival_and_photomode.js';
         const c = traffic.take(t.id);
         if (!c) return false;
         specKey = VM.VEHICLE_SPECS[c.specKey] ? c.specKey : 'sedan90';
-        vis = VM.buildVehicleVisuals(specKey, texFactory, { enableSpotlights: true });
+        vis = VM.buildVehicleVisuals(specKey, texFactory, {});
         if (vis.setPaintColor) vis.setPaintColor(c.color);
         pipe.scene.add(vis.root);
         const y = track.sampleHeight(c.x, c.z) + 0.75;
@@ -3064,6 +3102,7 @@ import './game/survival_and_photomode.js';
           if (aiFleet && aiFleet.setHeadlights) aiFleet.setHeadlights(headlightsOn);
         }
       }
+      updateCarLights(atmoState);
       if (survivalPhotoMgr) {
         survivalPhotoMgr.updateJumpTracker(simDt, playerSim);
         survivalPhotoMgr.updateSurvival(simDt, playerSim, aiSims, function (wave) {

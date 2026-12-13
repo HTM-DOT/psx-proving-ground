@@ -2429,12 +2429,17 @@ import { clamp, lerp } from '../shared/math.js';
       }
     }
 
+    // the light the headlamps throw on the road ahead (0..1), drawn by the scene's car lights;
+    // the old volumetric cones read as a ghostly shade floating in front of the car, so they stay hidden
+    let beamLevel = 0;
     function setHeadlights(on) {
       headlightsOn = Boolean(on);
+      beamLevel = 0;
       for (let i = 0; i < headlights.length; i++) {
         const lr = lightRecords[i];
         const intact = !lr || !lr.shattered;
-        headlights[i].visible = headlightsOn && intact;
+        headlights[i].visible = false;
+        if (headlightsOn && intact) beamLevel += 0.5;
         if (headlightSpots[i]) {
           headlightSpots[i].intensity = (headlightsOn && intact) ? 2.4 : 0.0;
         }
@@ -3012,13 +3017,12 @@ import { clamp, lerp } from '../shared/math.js';
         const frontVals = [ls.hlL !== undefined ? ls.hlL : 1, ls.hlR !== undefined ? ls.hlR : 1];
         const rearVals = [ls.tlL !== undefined ? ls.tlL : 1, ls.tlR !== undefined ? ls.tlR : 1];
         const brakeBoost = (ls.brake || 0) > 0.15 ? 1.55 : 0.72;
+        beamLevel = 0;
         for (let i = 0; i < 2; i++) {
           const fv = frontVals[i];
           const beamOn = headlightsOn && fv > 0.05;
-          if (headlights[i]) {
-            headlights[i].visible = beamOn;
-            if (headlightMats[i]) headlightMats[i].opacity = 0.18 * fv;
-          }
+          if (beamOn) beamLevel += 0.5 * Math.min(1, fv);
+          if (headlights[i]) headlights[i].visible = false;
           if (headlightSpots[i]) {
             headlightSpots[i].intensity = beamOn ? (2.5 * fv) : 0.0;
           }
@@ -3319,6 +3323,7 @@ import { clamp, lerp } from '../shared/math.js';
       internals: internals,
       wheels: wheels,
       headlights: headlights,
+      beamLevel: function () { return beamLevel; },
       setHeadlights: setHeadlights,
       consumeVisualEvents: consumeVisualEvents,
       setTireBlown: setTireBlown,
