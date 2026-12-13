@@ -21,6 +21,18 @@ const R = 0.3; // body radius
 const RUN = 4.6;
 const DOOR_WALK = 0.9; // metres walked through a doorway, in or out, behind the opened door
 const SEP_CELL = 4; // 4x4 m spatial grid for O(N) pedestrian separation & social glances
+const CHAT_R2 = 1.7 * 1.7; // two people this close on a sidewalk may stop for a word
+const CHAT_CHANCE = 25; // percent of the pairs who meet that do (decided once per pair and day)
+const CHAT_COOL = 45; // seconds before someone stops to chat again
+const SAY_GAP = 2.5; // seconds between lines the player hears from the street
+const BUMP_LINES = ['WATCH IT!', 'HEY, EXCUSE YOU!', 'OI! LOOK WHERE YOU ARE GOING', 'SORRY... OH, IT WAS YOU', 'DO YOU MIND?'];
+const GREET_DAY = ['MORNING!', 'NICE DAY, HUH?', 'HELLO THERE', 'ALRIGHT?'];
+const GREET_NIGHT = ['EVENING!', 'NIGHT, NEIGHBOUR', 'LATE ONE, EH?'];
+const CHAT_LINES = ['...AND THEN THE BUS NEVER CAME', 'DID YOU HEAR ABOUT THE BAKERY?', 'SAME TIME TOMORROW?',
+  'MY CAR IS IN THE SHOP AGAIN', 'THEY ARE DIGGING UP THE ROAD AGAIN', 'HOW IS YOUR MOTHER DOING?', 'YOU WILL NEVER GUESS WHO I SAW'];
+const CHAT_RAIN = ['CAN YOU BELIEVE THIS RAIN?', 'FORGOT MY UMBRELLA AGAIN'];
+const CHAT_POLICE = ['DID YOU SEE ALL THOSE POLICE CARS?', 'SOMEBODY TOOK A CAR, I HEARD'];
+const pairHash = (i, j, day) => (Math.imul(i, 73856093) ^ Math.imul(j, 19349663) ^ Math.imul(day + 7, 83492791)) >>> 0;
 const STRAY_ID = 2e9; // ids for people who aren't living a resident's day (a driver the player pulled out)
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -50,7 +62,7 @@ export function createPedestrians(region, scene, opts = {}) {
   const drawPairs = [];
   const drawn = [];
   const sepGrid = new Map();
-  const poseMod = { sit: 0, headYaw: 0 };
+  const poseMod = { sit: 0, headYaw: 0, talk: 0, talkT: 0 };
 
   function schedule(res, day) {
     let e = schedules.get(res.id);
@@ -110,7 +122,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function spawn(res, s, k, walked) {
     const acts = s.acts, act = acts[k];
     const look = lookFor(res.look);
-    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null };
+    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false };
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
     const d = walked * res.speed;
@@ -190,6 +202,14 @@ export function createPedestrians(region, scene, opts = {}) {
 
   const events = [];
   let strays = 0;
+  let curWalker = null, curEnv = null, sayGap = 0, said = 0;
+  /** A line the player hears from the street. */
+  function say(text, x, z, kind) {
+    if (sayGap > 0) return false;
+    sayGap = SAY_GAP; said++;
+    events.push({ type: 'say', text, x, z, kind });
+    return true;
+  }
 
   /** Cars: dodge the ones heading for you, get knocked down by the ones that hit you, glance at nearby traffic. */
   function react(a, cars, env) {
@@ -243,7 +263,60 @@ export function createPedestrians(region, scene, opts = {}) {
       a.vx = sx * side * 5; a.vz = sz * side * 5; a.dodge = 0.45; a.panic = 5;
       if (a.mode === 'rest') a.restLeft = true;
     }
+    if (wantHead === 0 && curWalker && a.panic <= 0) {
+      // people look at you as you walk past them
+      const wdx = curWalker.x - a.x, wdz = curWalker.z - a.z;
+      if (wdx * wdx + wdz * wdz < 4.5 * 4.5) {
+        const ang = Math.atan2(-wdx, -wdz) - a.yaw, rel = Math.atan2(Math.sin(ang), Math.cos(ang));
+        if (Math.abs(rel) < 1.6) wantHead = Math.max(-0.9, Math.min(0.9, rel));
+      }
+    }
     a.headYaw += (wantHead - a.headYaw) * 0.2;
+  }
+
+  /** Stopped for a word (with someone they met, or turned to the player who bumped them). */
+  function stepChat(a, dt, cars, env) {
+    const b = a.chatWith;
+    a.chat -= dt;
+    if (a.panic > 0 || (b && (b.gone || b.down > 0 || b.panic > 0 || b.chatWith !== a || live.get(b.res.id) !== b))) a.chat = 0;
+    a.speed = Math.max(0, a.speed - dt * 6);
+    a.phase += dt * a.speed * 4.4;
+    const fx = b ? b.x : a.faceX, fz = b ? b.z : a.faceZ;
+    if (fx != null) {
+      let d = Math.atan2(-(fx - a.x), -(fz - a.z)) - a.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+      a.yaw += d * Math.min(1, dt * 5);
+    }
+    settle(a);
+    react(a, cars, env);
+    // a little nod and turn of the head as they talk
+    if (b && a.panic <= 0) a.headYaw = Math.sin(simTime * 2.1 + a.res.id) * 0.16;
+    // they take turns: one talks with their hands while the other listens
+    const turn = b && a.panic <= 0 && (Math.floor((simTime + ((a.res.id + b.res.id) % 7)) / 2.4) + (a.res.id < b.res.id ? 0 : 1)) % 2 === 0;
+    a.talk += ((turn ? 1 : 0) - a.talk) * Math.min(1, dt * 5);
+    if (turn && !a.heard && curWalker && Math.hypot(curWalker.x - a.x, curWalker.z - a.z) < 6) {
+      // you catch a bit of what they are saying as you go by
+      const lines = curEnv && curEnv.wanted > 0 ? CHAT_POLICE : curEnv && curEnv.rain ? CHAT_RAIN : CHAT_LINES;
+      if (say(lines[(a.res.id + b.res.id) % lines.length], a.x, a.z, 'chat')) a.heard = b.heard = true;
+    }
+    if (a.chat <= 0) { a.chat = 0; a.chatWith = null; a.chatCool = CHAT_COOL; a.talk = 0; }
+  }
+
+  /** The player on foot, right next to someone: bumped into them, or passing close enough to say hello. */
+  function meetPlayer(a, walker, minute) {
+    if (a.panic > 0 || a.down > 0) return;
+    const dx = a.x - walker.x, dz = a.z - walker.z, d = Math.hypot(dx, dz);
+    if (d < R + 0.45) {
+      if (a.sayCool > 0) return;
+      a.sayCool = 10;
+      // they stop, turn round to you and say something
+      a.chat = 1.6; a.chatWith = null; a.faceX = walker.x; a.faceZ = walker.z;
+      say(BUMP_LINES[(a.res.id + said) % BUMP_LINES.length], a.x, a.z, 'bump');
+    } else if (d < 2.4 && !a.greeted && !a.stray && a.res.id % 10 < 3) {
+      a.greeted = true;
+      const h = (minute % DAY) / 60, night = h < 6 || h >= 19;
+      const lines = night ? GREET_NIGHT : GREET_DAY;
+      say(lines[a.res.id % lines.length], a.x, a.z, 'greet');
+    }
   }
 
   /** Predictive lookahead steering around sidewalk furniture so agents curve smoothly instead of snagging. */
@@ -273,6 +346,8 @@ export function createPedestrians(region, scene, opts = {}) {
   function stepAgent(a, dt, minute, cars, walker, env) {
     a.dodge = Math.max(0, a.dodge - dt);
     a.panic = Math.max(0, a.panic - dt);
+    a.chatCool = Math.max(0, a.chatCool - dt);
+    a.sayCool = Math.max(0, a.sayCool - dt);
     const rain = !!(env && env.rain);
     if (a.down > 0) {
       a.down -= dt;
@@ -322,6 +397,7 @@ export function createPedestrians(region, scene, opts = {}) {
       return;
     }
     a.sit = Math.max(0, a.sit - dt * 3);
+    if (a.chat > 0) { stepChat(a, dt, cars, env); if (walker) meetPlayer(a, walker, minute); return; }
     const r = a.route;
     if (!r) { a.gone = true; return; }
     const here = routeAt(r, a.dist);
@@ -368,6 +444,7 @@ export function createPedestrians(region, scene, opts = {}) {
     if (walker) {
       const dx = a.x - walker.x, dz = a.z - walker.z, d = Math.hypot(dx, dz);
       if (d < R + 0.32 && d > 1e-4) { const pen = R + 0.32 - d; a.x += (dx / d) * pen; a.z += (dz / d) * pen; }
+      meetPlayer(a, walker, minute);
     }
     react(a, cars, env);
     const inDoor = act.stay === 'inside' ? act.place.door : null;
@@ -407,6 +484,14 @@ export function createPedestrians(region, scene, opts = {}) {
     }
   }
 
+  const canChat = (a) => a.mode === 'walk' && !a.stray && !a.onRoad && a.wait <= 0 && a.panic <= 0 && a.down <= 0
+    && a.dodge <= 0 && !(a.startle > 0) && a.chat <= 0 && a.chatCool <= 0 && a.dist > 3 && a.route && a.route.len - a.dist > 6;
+  function startChat(a, b) {
+    const t = 4 + (pairHash(b.res.id, a.res.id, 0) % 5);
+    a.chat = b.chat = t; a.chatWith = b; b.chatWith = a;
+    a.heard = b.heard = false;
+  }
+
   /** O(N) spatial-grid (4x4 m) separation & subtle social glances between nearby pedestrians. */
   function separate(list) {
     for (const cell of sepGrid.values()) cell.length = 0;
@@ -439,6 +524,9 @@ export function createPedestrians(region, scene, opts = {}) {
             const rel = Math.atan2(Math.sin(ang), Math.cos(ang));
             if (Math.abs(rel) < 0.9) a.headYaw = rel * 0.4;
           }
+          // two people who know each other stop for a word (the same pairs, day after day)
+          if (d2 < CHAT_R2 && a.res.id < b.res.id && canChat(a) && canChat(b)
+            && pairHash(a.res.id, b.res.id, a.s.day) % 100 < CHAT_CHANCE) startChat(a, b);
         }
       }
     }
@@ -530,6 +618,8 @@ export function createPedestrians(region, scene, opts = {}) {
         const amp = Math.min(1, (a.speed / 5.2) * 1.6);
         poseMod.sit = a.sit;
         poseMod.headYaw = a.headYaw || 0;
+        poseMod.talk = a.talk || 0;
+        poseMod.talkT = simTime + a.res.id;
         poseParts(a.speed > 0.05 ? a.phase : 0, amp, local, poseMod);
       }
       _q.setFromEuler(_e);
@@ -576,11 +666,13 @@ export function createPedestrians(region, scene, opts = {}) {
      * @param {{x:number,z:number,yaw:number,hw:number,hl:number,vx:number,vz:number,player?:boolean}[]} cars
      * @param {{x:number,z:number}|null} walker the player on foot
      * @param {{x:number,z:number}} [view] camera forward, to keep people from appearing in view
-     * @param {{horn?: {x:number,z:number}, crash?: {x:number,z:number}, rain?: boolean}} [env]
+     * @param {{horn?: {x:number,z:number}, crash?: {x:number,z:number}, rain?: boolean, wanted?: number}} [env]
+     * @returns {({type:'hit', speed:number, x:number, z:number, player:boolean}|{type:'say', text:string, x:number, z:number, kind:string})[]}
      */
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
       events.length = 0;
+      curWalker = walker || null; curEnv = env || null; sayGap = Math.max(0, sayGap - dt);
       evalTimer -= dt;
       if (evalTimer <= 0 || !filled) { evaluate(px, pz, minute, view ? view.x : 0, view ? view.z : 0); evalTimer = 0.5; }
       activeList.length = 0;
@@ -611,7 +703,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const id = STRAY_ID + (strays++ % 1000), p = o.route.pts[0];
       const res = { id, speed: 1.35, look: o.look, off: 0 };
       const s = { day: 0, acts: [{ place: {} }, { place: {}, stay: 'out', until: Infinity }], routes: {} };
-      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
+      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
       if (o.faceX != null) a.yaw = Math.atan2(-(o.faceX - p.x), -(o.faceZ - p.z));
       a.gy = ground.getGroundInfo(a.x, a.z).height;
       live.set(id, a);

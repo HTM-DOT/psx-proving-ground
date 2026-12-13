@@ -255,11 +255,13 @@ const _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion(), _p = ne
  * Local matrix of every part for an articulated pose with real knees, elbows and optional headYaw.
  * @param {number} phase walk cycle in radians @param {number} amp 0 standing … 1 running
  * @param {THREE.Matrix4[]} out one matrix per entry of PARTS
- * @param {{sit?: number, headYaw?: number}} [mod]
+ * @param {{sit?: number, headYaw?: number, talk?: number, talkT?: number}} [mod]
  */
 export function poseParts(phase, amp, out, mod) {
   const sit = (mod && mod.sit) || 0;
   const headYaw = (mod && mod.headYaw) || 0;
+  // talking: the right forearm comes up and moves with what they are saying
+  const talk = (mod && mod.talk) || 0, tt = (mod && mod.talkT) || 0;
   const sw = Math.sin(phase);
   const bob = Math.abs(Math.cos(phase)) * 0.042 * amp - sit * 0.44;
   const lean = 0.09 * amp * amp;
@@ -272,9 +274,9 @@ export function poseParts(phase, amp, out, mod) {
 
   // shoulders & elbows (elbow bends forward with positive angle)
   const shL = -sw * 0.48 * amp + sit * 0.32;
-  const shR = sw * 0.48 * amp + sit * 0.32;
+  const shR = sw * 0.48 * amp + sit * 0.32 + talk * (0.42 + 0.22 * Math.sin(tt * 3.1));
   const elbL = (0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65;
-  const elbR = (0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65;
+  const elbR = (0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65 + talk * (0.75 + 0.3 * Math.sin(tt * 4.7 + 1));
 
   const hipY = 0.94 + bob;
   const shY = 1.44 + bob;

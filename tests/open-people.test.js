@@ -100,6 +100,61 @@ describe('people on the street', () => {
   });
 });
 
+describe('people talking on the street', () => {
+  it('two people who meet on the sidewalk sometimes stop for a word, face each other, then carry on', () => {
+    const P = createPedestrians(region, null);
+    let pair = null;
+    for (let f = 0; f < 30 * 60 && !pair; f++) {
+      P.update(0, 30, 1 / 30, 9 * 60 + f / 120, [], null);
+      const a = P.people().find((p) => p.chat > 2 && p.chatWith);
+      if (a) pair = [a, a.chatWith];
+    }
+    expect(pair).toBeTruthy();
+    const [a, b] = pair;
+    expect(b.chatWith).toBe(a);
+    for (let f = 0; f < 45; f++) P.update(0, 30, 1 / 30, 9 * 60 + 15, [], null);
+    expect(a.speed).toBeLessThan(0.2);
+    expect(b.speed).toBeLessThan(0.2);
+    expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeLessThan(2);
+    const facing = (p, q) => { const d = Math.atan2(-(q.x - p.x), -(q.z - p.z)) - p.yaw; return Math.abs(Math.atan2(Math.sin(d), Math.cos(d))); };
+    expect(facing(a, b)).toBeLessThan(0.4);
+    expect(facing(b, a)).toBeLessThan(0.4);
+    expect(a.talk + b.talk).toBeGreaterThan(0.5); // one of them is talking with their hands
+    // walk up to them and you hear what they are saying
+    const me = { x: (a.x + b.x) / 2 + 2, z: (a.z + b.z) / 2 };
+    let heard = null;
+    for (let f = 0; f < 30 * 3 && !heard; f++) heard = P.update(0, 30, 1 / 30, 9 * 60 + 15, [], me).find((e) => e.type === 'say' && e.kind === 'chat');
+    expect(heard).toBeTruthy();
+    for (let f = 0; f < 30 * 10; f++) P.update(0, 30, 1 / 30, 9 * 60 + 15, [], null);
+    expect(a.chat).toBe(0);
+    expect(a.chatCool).toBeGreaterThan(0); // and won't stop again straight away
+    expect(a.speed > 0.5 || a.mode !== 'walk' || a.gone).toBe(true);
+  });
+
+  it('someone the player walks into stops, turns round and says something, but only once in a while', () => {
+    const P = createPedestrians(region, null);
+    P.update(0, 30, 1 / 30, 9 * 60, [], null);
+    const a = P.people().find((p) => p.mode === 'walk' && !p.onRoad && p.panic <= 0);
+    expect(a).toBeTruthy();
+    const me = { x: a.x - Math.sin(a.yaw) * 0.5, z: a.z - Math.cos(a.yaw) * 0.5 }; // right in front of them
+    const ev = P.update(0, 30, 1 / 30, 9 * 60, [], me);
+    const line = ev.find((e) => e.type === 'say' && e.kind === 'bump');
+    expect(line).toBeTruthy();
+    expect(line.text.length).toBeGreaterThan(3);
+    expect(a.chat).toBeGreaterThan(0);
+    for (let f = 0; f < 20; f++) expect(P.update(0, 30, 1 / 30, 9 * 60, [], me).some((e) => e.kind === 'bump')).toBe(false);
+  });
+
+  it('people turn their heads to look at the player walking past', () => {
+    const P = createPedestrians(region, null);
+    for (let f = 0; f < 30; f++) P.update(0, 30, 1 / 30, 9 * 60, [], null);
+    const a = P.people().find((p) => p.mode === 'walk' && !p.onRoad && p.panic <= 0 && p.chat <= 0 && p.speed > 0.8);
+    const right = { x: a.x - Math.sin(a.yaw) * 2.2 + Math.cos(a.yaw) * 1.8, z: a.z - Math.cos(a.yaw) * 2.2 - Math.sin(a.yaw) * 1.8 }; // ahead, off to their right
+    for (let f = 0; f < 8; f++) P.update(0, 30, 1 / 30, 9 * 60, [], right);
+    expect(Math.abs(a.headYaw)).toBeGreaterThan(0.4);
+  });
+});
+
 describe('people behind doors', () => {
   it('finds a family at home at night and the same people gone to work by mid-morning', () => {
     const P = createPedestrians(region, null);

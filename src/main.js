@@ -3080,10 +3080,16 @@ import './game/survival_and_photomode.js';
         }
         pipe.camera.getWorldDirection(_camFwd);
         const pev = people.update(focus.x, focus.z, simDt, gameMinute, wheels, onFoot.state.active && !interior ? onFoot.state.pos : null, { x: _camFwd.x, z: _camFwd.z },
-          { crash: streetScare, horn: streetHorn, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive) });
+          { crash: streetScare, horn: streetHorn, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive), wanted: wanted.level() });
         streetScare = null;
         streetHorn = null;
         for (let i = 0; i < pev.length; i++) {
+          if (pev[i].type === 'say') {
+            // a passer-by says something to you, or you overhear two people talking
+            const w = onFoot.state.pos;
+            if (!streetSay && Math.hypot(pev[i].x - w.x, pev[i].z - w.z) < 9) streetSay = { text: pev[i].text, t: 0 };
+            continue;
+          }
           if (!pev[i].player) continue;
           if (pev[i].type === 'hit') wanted.report('hit', pev[i].x, pev[i].z); // somebody always sees that
           camShake = Math.max(camShake, 0.25);
