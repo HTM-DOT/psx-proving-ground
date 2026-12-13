@@ -7,6 +7,7 @@ import { kbSteerStep, kbThrottleStep } from './input/keyboard.js';
 import { createTouchControls, isTouchDevice } from './input/touch.js';
 import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
+import { bailRoute } from './world/open/bailout.js';
 import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { skyAt } from './world/open/daylight.js';
 import { createMinimap } from './ui/minimap.js';
@@ -1506,7 +1507,74 @@ import './game/survival_and_photomode.js';
       const sim = new VP.VehicleSim(specKey, { spec: VM.VEHICLE_SPECS[specKey], visuals: vis, debrisManager: debrisManager, spawn: { x: car.x, y: y, z: car.z, yaw: car.yaw }, isTarget: true });
       sim.vel.x = -Math.sin(car.yaw) * car.speed;
       sim.vel.z = -Math.cos(car.yaw) * car.speed;
-      promoted.push({ sim: sim, vis: vis });
+      promoted.push({ sim: sim, vis: vis, specKey: specKey, color: car.color, car: car, driver: true });
+      return true;
+    }
+
+    // ---- taking a car off the street: walk up to one that has stopped and press F ----
+    let streetSay = null; // what the driver shouts, shown for a moment
+    let streetScare = null; // where people nearby were just frightened
+    const BAIL_LINES = ["HEY! THAT'S MY CAR!", 'WHAT ARE YOU DOING?! GET OUT!', 'STOP! THIEF!', 'NO NO NO, NOT AGAIN!', 'SOMEBODY CALL THE POLICE! MY CAR!'];
+    /** The car the player on foot can get into from where they stand: their own, a stopped traffic car, or a crashed one. */
+    function carWithinReach() {
+      const w = onFoot.state;
+      if (!w.active || w.down > 0 || interior) return null;
+      let best = null;
+      const consider = function (o, x, z, hl, speed) {
+        const d = Math.hypot(x - w.pos.x, z - w.pos.z);
+        if (d > hl + 1.6 || speed > 2.5) return;
+        if (!best || d < best.d) { o.d = d; best = o; }
+      };
+      if (playerSim) consider({ kind: 'mine' }, playerSim.pos.x, playerSim.pos.z, (playerSim.spec && playerSim.spec.halfLength) || 2.2, Math.hypot(playerSim.vel.x, playerSim.vel.z));
+      for (let i = 0; i < promoted.length; i++) {
+        const ps = promoted[i].sim, up = Math.abs(ps.roll || 0) < 0.9 && Math.abs(ps.pitch || 0) < 0.9;
+        if (up) consider({ kind: 'parked', entry: promoted[i] }, ps.pos.x, ps.pos.z, (ps.spec && ps.spec.halfLength) || 2.2, Math.hypot(ps.vel.x, ps.vel.z));
+      }
+      if (traffic) {
+        const tcs = traffic.cars();
+        for (let i = 0; i < tcs.length; i++) consider({ kind: 'traffic', id: tcs[i].id }, tcs[i].x, tcs[i].z, tcs[i].hz, tcs[i].speed);
+      }
+      return best;
+    }
+    /** Swap the player into another car; the one they came in stays where they left it. */
+    function takeCar(t) {
+      const VM = root.VehicleModels, VP = root.VehiclePhysics;
+      let sim, vis, specKey, color, driverAt = null;
+      if (t.kind === 'traffic') {
+        const c = traffic.take(t.id);
+        if (!c) return false;
+        specKey = VM.VEHICLE_SPECS[c.specKey] ? c.specKey : 'sedan90';
+        vis = VM.buildVehicleVisuals(specKey, texFactory, { enableSpotlights: true });
+        if (vis.setPaintColor) vis.setPaintColor(c.color);
+        pipe.scene.add(vis.root);
+        const y = track.sampleHeight(c.x, c.z) + 0.75;
+        sim = new VP.VehicleSim(specKey, { spec: VM.VEHICLE_SPECS[specKey], visuals: vis, debrisManager: debrisManager, spawn: { x: c.x, y: y, z: c.z, yaw: c.yaw } });
+        color = c.color; driverAt = c;
+      } else {
+        const e = t.entry;
+        promoted.splice(promoted.indexOf(e), 1);
+        sim = e.sim; vis = e.vis; specKey = e.specKey; color = e.color;
+        sim.isTarget = false;
+        if (e.driver && e.car) driverAt = { x: sim.pos.x, z: sim.pos.z, yaw: sim.yaw, hx: e.car.hx || 0.9, hz: e.car.hz || 2.2, edge: e.car.edge, id: e.car.id };
+      }
+      // the car you came in stays parked where you left it (until you are far away)
+      if (promoted.length >= PROMOTED_MAX) releasePromoted(promoted.shift());
+      promoted.push({ sim: playerSim, vis: playerVis, specKey: playerSpecKey, color: playerPaintHex, car: null, driver: false });
+      playerSim = sim; playerVis = vis; playerSpecKey = specKey;
+      playerPaintHex = color == null ? null : color;
+      if (vis.setXRay) vis.setXRay(xrayEnabled);
+      if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
+      if (vis.setThermalVision) vis.setThermalVision(thermalVisionEnabled);
+      if (audio && audio.setEngineProfile) audio.setEngineProfile(specKey);
+      applyAllTuning();
+      syncDrawer();
+      if (driverAt && people && people.addStray) {
+        // whoever was driving gets out, shouts at you, and runs off down the sidewalk
+        const route = bailRoute(track.region, driverAt);
+        people.addStray({ route: route, look: ((driverAt.id || 1) * 2654435761) >>> 0, faceX: sim.pos.x, faceZ: sim.pos.z, startle: 1.4 });
+        streetSay = { text: BAIL_LINES[(driverAt.id || 0) % BAIL_LINES.length], t: 0 };
+        streetScare = { x: sim.pos.x, z: sim.pos.z, r: 14 };
+      }
       return true;
     }
 
@@ -1751,10 +1819,12 @@ import './game/survival_and_photomode.js';
         if (onFoot.state.active) {
           const w = onFoot.state;
           if (interior) { if (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4) leaveDoor(); return; }
-          const carD = Math.hypot(playerSim.pos.x - w.pos.x, playerSim.pos.z - w.pos.z);
+          const reach = carWithinReach();
           const doorD = nearDoor ? Math.hypot(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
-          if (nearDoor && (doorD < carD - 1.5 || !onFoot.canEnter(playerSim))) { enterDoor(nearDoor); return; }
-          if (onFoot.canEnter(playerSim)) { leaveOnFoot(); flashFade(); }
+          if (nearDoor && (!reach || doorD < reach.d - 1.5)) { enterDoor(nearDoor); return; }
+          if (!reach) return;
+          if (reach.kind !== 'mine' && !takeCar(reach)) return;
+          leaveOnFoot(); flashFade();
           return;
         }
         const upright = Math.abs(playerSim.roll || 0) < 0.9 && Math.abs(playerSim.pitch || 0) < 0.9;
@@ -2885,7 +2955,9 @@ import './game/survival_and_photomode.js';
           }
         }
         pipe.camera.getWorldDirection(_camFwd);
-        const pev = people.update(focus.x, focus.z, simDt, gameMinute, wheels, onFoot.state.active && !interior ? onFoot.state.pos : null, { x: _camFwd.x, z: _camFwd.z });
+        const pev = people.update(focus.x, focus.z, simDt, gameMinute, wheels, onFoot.state.active && !interior ? onFoot.state.pos : null, { x: _camFwd.x, z: _camFwd.z },
+          { crash: streetScare, rain: !!(atmosphereMgr && atmosphereMgr.getState().rainActive) });
+        streetScare = null;
         for (let i = 0; i < pev.length; i++) {
           if (!pev[i].player) continue;
           camShake = Math.max(camShake, 0.25);
@@ -3018,6 +3090,9 @@ import './game/survival_and_photomode.js';
         } else if (wn && wn.attached) {
           statusBanner.style.display = 'block';
           statusBanner.textContent = 'WINCH HOOKED [H REEL IN | U RELEASE] | TENSION: ' + Math.round(wn.tension * 100) + '%';
+        } else if (streetSay) {
+          statusBanner.style.display = 'block';
+          statusBanner.textContent = '"' + streetSay.text + '"';
         } else {
           statusBanner.style.display = 'none';
         }
@@ -3096,13 +3171,16 @@ import './game/survival_and_photomode.js';
       else if (!(crashCamThermal && crashCamThermal.isCrashActive())) {
         updateCamera(clampedDt);
       }
+      if (streetSay) { streetSay.t += clampedDt; if (streetSay.t > 4) streetSay = null; }
       if (onFoot.state.active) {
         statusBanner.style.display = 'block';
         const w = onFoot.state;
+        const footReach = interior || nearDoor ? null : carWithinReach();
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
           : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
             : nearDoor ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
-              : (onFoot.canEnter(playerSim) ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK');
+              : footReach ? (footReach.kind === 'mine' ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : '[F] TAKE THIS CAR')
+                : 'ON FOOT | WASD WALK | [SHIFT] RUN | [Q/E] OR DRAG: LOOK';
       }
 
       if (cockpit && camIndex === 2) {

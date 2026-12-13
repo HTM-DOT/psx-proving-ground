@@ -72,7 +72,7 @@ function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
 
 /**
  * @param {any} region @param {any} scene THREE.Scene or null
- * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,speed:number,specKey:string,color:number}) => boolean,
+ * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,speed:number,specKey:string,color:number,edge?:number,hx?:number,hz?:number,id?:number}) => boolean,
  *   near?: {count: number, radius: number, build: (specKey: string) => any}}} opts
  *   near: the closest `count` cars within `radius` m are drawn with full vehicle models from a fixed pool
  */
@@ -346,7 +346,7 @@ export function createTraffic(region, scene, opts) {
       const c = cars[i];
       if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) { cars.splice(i, 1); continue; }
       if (touching(c, sims)) {
-        const ok = opts.onPromote({ x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, specKey: SHAPES[c.shape].specKey, color: c.color });
+        const ok = opts.onPromote({ x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, specKey: SHAPES[c.shape].specKey, color: c.color, edge: c.edgeId, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz, id: c.id });
         if (ok) cars.splice(i, 1);
       }
     }
@@ -354,8 +354,28 @@ export function createTraffic(region, scene, opts) {
     render();
   }
 
+  /**
+   * Take a car out of the traffic (the player is getting in): where it stood, what it was and
+   * which road it was on. Its model goes back to the pool.
+   */
+  function take(id) {
+    const i = cars.findIndex((c) => c.id === id);
+    if (i < 0) return null;
+    const c = cars[i], sh = SHAPES[c.shape];
+    cars.splice(i, 1);
+    nearSet.delete(c);
+    for (const list of pool) for (const p of list) {
+      if (p.car !== c) continue;
+      p.car = null; p.vis.root.visible = false;
+      if (p.vis.shadow) p.vis.shadow.visible = false;
+    }
+    render();
+    return { id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, specKey: sh.specKey, color: c.color, edge: c.edgeId, hx: sh.hx, hz: sh.hz };
+  }
+
   return {
     update,
+    take,
     cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz })),
     dispose() {
       cars.length = 0;
