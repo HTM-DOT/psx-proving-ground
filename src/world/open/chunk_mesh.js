@@ -179,17 +179,21 @@ function buildRoads(region, cx, cz, lod, mats, group) {
 const SIDING = [[0.97, 0.93, 0.82], [0.78, 0.87, 0.94], [0.8, 0.87, 0.72], [1.0, 1.0, 0.98], [1.0, 0.9, 0.62], [0.82, 0.82, 0.84], [0.9, 0.66, 0.56], [0.7, 0.8, 0.74]];
 const ROOFS = [[0.42, 0.42, 0.47], [0.62, 0.34, 0.25], [0.38, 0.29, 0.23], [0.3, 0.35, 0.42], [0.32, 0.37, 0.28]];
 const FOUNDATION = 0.35;
+const mul3 = (a, b) => [a[0] * b[0], a[1] * b[1], a[2] * b[2]];
+// main-street shop buildings: brick tints (red, tan, brown, grey) and their stone cornice
+const BRICK = [[1.0, 0.78, 0.7], [1.0, 0.95, 0.86], [0.8, 0.68, 0.6], [0.9, 0.88, 0.85], [0.95, 0.72, 0.6]];
 
 const KIND = {
   tower: { storey: 3.4, bay: 4 }, midrise: { storey: 3.2, bay: 4 }, house: { storey: 2.8, bay: 4 }, garage: { storey: 2.8, bay: 3.5 },
   warehouse: { storey: 4, bay: 4 }, barn: { storey: 3, bay: 3 }, shed: { storey: 3, bay: 3 }, station: { storey: 3, bay: 4 },
+  shop: { storey: 3.1, bay: 3.2 },
 };
 
 function buildStructures(region, cx, cz, lod, mats, group) {
   const chunk = region.lots.get(cx, cz);
   if (!chunk) return;
   const H = region.ground.sampleHeight;
-  const B = { glass: new Bucket(), office: new Bucket(), house: new Bucket(), siding: new Bucket(), metal: new Bucket(), wood: new Bucket(), concrete: new Bucket(), roof: new Bucket(), props: new Bucket(), gdoor: new Bucket(), drive: new Bucket() };
+  const B = { glass: new Bucket(), office: new Bucket(), house: new Bucket(), siding: new Bucket(), metal: new Bucket(), wood: new Bucket(), concrete: new Bucket(), roof: new Bucket(), props: new Bucket(), gdoor: new Bucket(), drive: new Bucket(), brick: new Bucket() };
   for (const b of chunk.buildings) {
     const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
     const cornerH = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => H(b.x + c * u * b.hx - s * v * b.hz, b.z + s * u * b.hx + c * v * b.hz));
@@ -220,11 +224,13 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       base = ground + FOUNDATION;
       col[0] = SIDING[b.pal || 0][0]; col[1] = SIDING[b.pal || 0][1]; col[2] = SIDING[b.pal || 0][2];
     }
+    if (b.kind === 'shop') { const t = BRICK[Math.floor(k * BRICK.length)]; col[0] = t[0]; col[1] = t[1]; col[2] = t[2]; }
     const top = family ? base + b.h : y1;
     let bucket = B.office;
     if (b.kind === 'tower') bucket = k < 0.6 ? B.glass : B.office;
     else if (b.kind === 'house') bucket = B.house;
     else if (b.kind === 'garage') bucket = B.siding;
+    else if (b.kind === 'shop') bucket = B.brick;
     else if (b.kind === 'warehouse') bucket = B.metal;
     else if (b.kind === 'barn' || b.kind === 'shed') bucket = B.wood;
     else if (b.kind === 'station') bucket = B.concrete;
@@ -238,7 +244,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       bucket.quad(i0, i1, i2, i3, (ax + bx) / 2 - b.x, 0, (az + bz) / 2 - b.z);
     }
     const pitched = family || b.kind === 'barn' || b.kind === 'shed';
-    const roofCol = b.kind === 'barn' ? [0.75, 0.3, 0.25] : family ? ROOFS[b.roof || 0] : [0.9, 0.9, 0.9];
+    const roofCol = b.kind === 'barn' ? [0.75, 0.3, 0.25] : family ? ROOFS[b.roof || 0] : b.kind === 'shop' ? [0.55, 0.55, 0.57] : [0.9, 0.9, 0.9];
     if (pitched) {
       const rise = Math.min(b.hx, b.hz) * (b.kind === 'garage' ? 0.45 : 0.62);
       const y1 = top;
@@ -274,6 +280,14 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     } else {
       const t = corners.map(([px, pz]) => B.roof.v(px, y1, pz, px / 8, pz / 8, roofCol));
       B.roof.quad(t[0], t[1], t[2], t[3], 0, 1, 0);
+      if (b.kind === 'shop') { // a stone cornice and a low parapet round the flat roof
+        B.concrete.box(b.x, b.z, y1 - 0.45, y1 - 0.1, b.hx + 0.22, b.hz + 0.22, b.yaw, [0.86, 0.83, 0.76], 1);
+        const pc = mul3(col, [0.72, 0.6, 0.52]), t = 0.14;
+        for (const sd of [-1, 1]) {
+          B.props.box(b.x - s * sd * (b.hz - t), b.z + c * sd * (b.hz - t), y1 - 0.1, y1 + 0.55, b.hx, t, b.yaw, pc, 0.5);
+          B.props.box(b.x + c * sd * (b.hx - t), b.z + s * sd * (b.hx - t), y1 - 0.1, y1 + 0.55, t, b.hz - 2 * t, b.yaw, pc, 0.5);
+        }
+      }
       if (b.kind === 'station') B.props.box(b.x + c * (b.hx + 5), b.z + s * (b.hx + 5), ground + 4.2, ground + 4.6, 5, b.hz + 2, b.yaw, [0.9, 0.3, 0.2]);
     }
   }
@@ -298,7 +312,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       }
     }
   }
-  const names = { glass: mats.glass, office: mats.office, house: mats.house, siding: mats.siding, metal: mats.metal, wood: mats.wood, concrete: mats.concrete, roof: mats.roof, props: mats.props, gdoor: mats.doorGarage, drive: mats.sidewalk };
+  const names = { glass: mats.glass, office: mats.office, house: mats.house, siding: mats.siding, brick: mats.brick, metal: mats.metal, wood: mats.wood, concrete: mats.concrete, roof: mats.roof, props: mats.props, gdoor: mats.doorGarage, drive: mats.sidewalk };
   const bgroup = new THREE.Group();
   bgroup.name = 'buildings';
   for (const [k, bucket] of Object.entries(B)) {

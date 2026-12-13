@@ -229,6 +229,7 @@ const FACADE = {
   'office-lit': { wall: '#a89a88', glass: '#34404c', frame: '#6e6458', lit: '#f0d890' },
   house: { wall: '#e4ded2', glass: '#3a4652', frame: '#f4f0e6', lit: '#fff4d0' },
   siding: { wall: '#e4ded2' },
+  brick: { wall: '#d2a284', glass: '#34404a', frame: '#efe8da', lit: '#ffeec0' },
   metal: { wall: '#9aa0a6' },
   wood: { wall: '#9a3a2a' },
 };
@@ -301,6 +302,23 @@ export function paintFacade(kind, size = 64) {
     if (kind === 'siding') return img; // plain clapboard (garages)
     windowAt(img, S(20), S(16), S(24), S(26), c, false, true);
     rect(img, S(14), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); rect(img, S(46), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); // shutters
+  } else if (kind === 'brick') { // main-street brick: running bond, a tall sash window with a stone lintel
+    const mortar = shade(wall, 1.32);
+    for (let j = 0; j < size; j += S(4)) {
+      rect(img, 0, j, size, 1, mortar, 0.7);
+      const off = (j / S(4)) % 2 ? S(4) : 0;
+      for (let x = off; x < size; x += S(8)) rect(img, x, j, 1, S(4), mortar, 0.6);
+      for (let x = off + 1; x < size; x += S(8)) { // brick-to-brick colour drift
+        const k = 0.88 + hashi(x, j, 53) * 0.22;
+        for (let y = j + 1; y < j + S(4) && y < size; y++) for (let i = 0; i < S(8) - 1 && x + i < size; i++) setPx(img, x + i, y, shade(wall, k), 0.35);
+      }
+    }
+    const wx = S(21), wy = S(14), ww = S(22), wh = S(30);
+    rect(img, wx - S(3), wy - S(5), ww + S(6), S(4), [222, 214, 196]); // lintel
+    rect(img, wx - S(3), wy - S(1), ww + S(6), 1, shade(wall, 0.6));
+    windowAt(img, wx, wy, ww, wh, c, false, false);
+    rect(img, wx, wy + (wh >> 1), ww, 1, rgb(c.frame)); // sash rail
+    rect(img, wx + (ww >> 1), wy, 1, wh, rgb(c.frame));
   } else if (kind === 'metal') { // corrugated sheet: 16 ridges, lit on one side
     for (let x = 0; x < size; x++) {
       const k = 0.82 + 0.3 * Math.sin((x / size) * Math.PI * 2 * 16);
@@ -599,6 +617,7 @@ export function createOpenMaterials(tf) {
     office: makeMat({ map: facade('office-lit'), ...vc }),
     house: makeMat({ map: facade('house'), ...vc }),
     siding: makeMat({ map: facade('siding'), ...vc }),
+    brick: makeMat({ map: facade('brick'), ...vc }),
     metal: makeMat({ map: facade('metal'), ...vc }),
     wood: makeMat({ map: facade('wood'), ...vc }),
     concrete: makeMat({ map: tf && tf.gridConcrete ? tf.gridConcrete : null, ...vc }),
