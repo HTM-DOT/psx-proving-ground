@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { PARTS, partGeometry, poseParts, lookFor, getCharacterTexture } from '../../game/character.js';
 import { walkRoute, routeAt, residentsNear, daySchedule, stateAt, obstacleGrid, CLOCK_RATE, DAY } from './people.js';
-import { streetscape, signalPhase } from './streetscape.js';
+import { streetscape, signalPhase, CURB } from './streetscape.js';
+import { ROAD_LIFT } from './bucket.js';
 
 // The people on the streets near the player. Every resident has a day (people.js); the few whose
 // day puts them outdoors near the player are brought to life here as walkers that follow their
@@ -17,6 +18,7 @@ const POP_IN = 70; // and only appear from nowhere farther than this (doors are 
 const DRAW = 110, MAX_DRAWN = 120, MAX_LIVE = 300;
 const R = 0.3; // body radius
 const RUN = 4.6;
+const DOOR_WALK = 0.9; // metres walked through a doorway, in or out, behind the opened door
 const SEP_CELL = 4; // 4x4 m spatial grid for O(N) pedestrian separation & social glances
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -38,6 +40,8 @@ export function createPedestrians(region, scene, opts = {}) {
   const obstacles = obstacleGrid(region);
   let candidates = [], candAt = null, evalTimer = 0, filled = false;
   let simTime = 0;
+  const openDoors = new Map(); // door id -> {d, t}: doors standing open while someone goes through
+  const openDoor = (d, t) => { const o = openDoors.get(d.id); if (o) o.t = Math.max(o.t, t); else openDoors.set(d.id, { d, t }); };
 
   // reusable scratch containers for zero-allocation hot loop
   const activeList = [];
@@ -89,7 +93,14 @@ export function createPedestrians(region, scene, opts = {}) {
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
     const d = walked * res.speed;
-    if (r && d < r.len) {
+    const from = acts[k - 1].place;
+    if (r && d < 0.6 && from.door) {
+      // just leaving: start behind the door and step out through it
+      const dr = from.door;
+      a.route = r; a.dist = 0; a.mode = 'door'; a.door = dr; a.doorOut = true; a.doorT = DOOR_WALK / 1.15;
+      a.x = dr.x - dr.nx * DOOR_WALK; a.z = dr.z - dr.nz * DOOR_WALK; a.yaw = Math.atan2(-dr.nx, -dr.nz); a.speed = 1.15;
+      openDoor(dr, a.doorT + 0.7);
+    } else if (r && d < r.len) {
       const p = routeAt(r, d);
       a.route = r; a.dist = d; a.x = p.x; a.z = p.z;
       const q = r.pts[Math.min(p.i, r.pts.length - 1)];
@@ -124,7 +135,7 @@ export function createPedestrians(region, scene, opts = {}) {
       if (!a) continue;
       const d = Math.hypot(a.x - px, a.z - pz);
       if (d > LIVE) continue;
-      const justOut = a.mode === 'walk' && a.dist < 1.2;
+      const justOut = (a.mode === 'walk' || a.mode === 'door') && a.dist < 1.2;
       const inFront = ((a.x - px) * camFx + (a.z - pz) * camFz) > -10;
       if (filled && !justOut && d < POP_IN && inFront) continue;
       live.set(res.id, a);
@@ -249,6 +260,18 @@ export function createPedestrians(region, scene, opts = {}) {
       if (a.down <= 0) { a.panic = 4; a.vx = a.vz = 0; }
       return;
     }
+    if (a.mode === 'door') {
+      // through a doorway: straight along the door's normal, out to the step or in out of sight
+      const dr = a.door, sg = a.doorOut ? 1 : -1;
+      a.x += dr.nx * sg * a.speed * dt; a.z += dr.nz * sg * a.speed * dt;
+      a.phase += dt * a.speed * 4.4;
+      a.doorT -= dt;
+      if (a.doorT <= 0) {
+        if (!a.doorOut) { a.gone = true; return; }
+        a.mode = 'walk'; a.door = null;
+      }
+      return;
+    }
     if (a.dodge > 0) { a.x += a.vx * dt; a.z += a.vz * dt; a.speed = 5; a.phase += dt * 11; react(a, cars, env); return; }
     const acts = a.s.acts, act = acts[a.k], m = minute - a.s.day * DAY;
     if (a.mode === 'rest') {
@@ -313,6 +336,19 @@ export function createPedestrians(region, scene, opts = {}) {
       if (d < R + 0.32 && d > 1e-4) { const pen = R + 0.32 - d; a.x += (dx / d) * pen; a.z += (dz / d) * pen; }
     }
     react(a, cars, env);
+    const inDoor = act.stay === 'inside' ? act.place.door : null;
+    if (inDoor) {
+      // the door opens as they come up to it; at the step they walk on in through it
+      const dd = Math.hypot(a.x - inDoor.x, a.z - inDoor.z);
+      if (dd < 2.2) openDoor(inDoor, 0.8);
+      if (dd < 0.55 || r.len - a.dist < 0.35) {
+        const t = (a.x - inDoor.x) * inDoor.nx + (a.z - inDoor.z) * inDoor.nz;
+        a.mode = 'door'; a.door = inDoor; a.doorOut = false; a.speed = Math.max(0.9, Math.min(1.4, a.speed));
+        a.doorT = (Math.max(0, t) + DOOR_WALK) / a.speed; a.yaw = Math.atan2(inDoor.nx, inDoor.nz);
+        openDoor(inDoor, a.doorT + 0.8);
+        return;
+      }
+    }
     if (r.len - a.dist < 0.35) {
       if (act.stay === 'inside') { a.gone = true; return; }
       a.mode = 'rest'; a.seat = seat(a.res, act.place);
@@ -393,6 +429,50 @@ export function createPedestrians(region, scene, opts = {}) {
   }
   const local = PARTS.map(() => new THREE.Matrix4());
 
+  // an open door is its doorway gone dark (by day) or lit from inside (at night), in front of the
+  // painted door, for as long as someone is passing through
+  const doorPool = [];
+  const doorMat = scene ? new THREE.MeshBasicMaterial({ color: 0x241e1a }) : null;
+  const doorGeo = scene ? new THREE.PlaneGeometry(1, 1) : null;
+  const doorShape = (d) => d.use === 'shop' ? { hw: 0.9, h: 2.5, out: 0.1, lift: ROAD_LIFT + CURB }
+    : d.building && d.building.kind === 'house' ? { hw: 0.5, h: 2.1, out: 0.12, lift: 0.35 }
+      : { hw: 0.9, h: 2.6, out: 0.09, lift: ROAD_LIFT + CURB };
+  function drawDoors(px, pz, dt, minute) {
+    let n = 0;
+    if (doorMat) {
+      // the light inside only shows once it is dark out: fade from a dark doorway to a warm one over dusk and dawn
+      const h = (((minute % DAY) + DAY) % DAY) / 60;
+      const k = Math.min(1, Math.max(0, (h - 19) / 1.5, (6.5 - h) / 1.5));
+      doorMat.color.setRGB(0.14 + (0.74 - 0.14) * k, 0.12 + (0.56 - 0.12) * k, 0.1 + (0.33 - 0.1) * k);
+    }
+    for (const [id, o] of openDoors) {
+      o.t -= dt;
+      if (o.t <= 0) { openDoors.delete(id); continue; }
+      if (!scene || n >= 12 || Math.hypot(o.d.x - px, o.d.z - pz) > DRAW) continue;
+      if (!doorPool[n]) { const mm = new THREE.Mesh(doorGeo, doorMat); mm.name = 'open-door'; scene.add(mm); doorPool.push(mm); }
+      const mesh = doorPool[n++], d = o.d, sh = o.sh || (o.sh = doorShape(d));
+      if (o.gy == null) o.gy = ground.getGroundInfo(d.x + d.nx * 0.6, d.z + d.nz * 0.6).height + sh.lift;
+      mesh.position.set(d.x + d.nx * sh.out, o.gy + sh.h / 2, d.z + d.nz * sh.out);
+      mesh.rotation.set(0, Math.atan2(d.nx, d.nz), 0);
+      mesh.scale.set(sh.hw * 2, sh.h, 1);
+      mesh.visible = true;
+    }
+    for (let k = n; k < doorPool.length; k++) doorPool[k].visible = false;
+  }
+
+  /** Height of a house's porch deck or step under someone near its front door, else 0. */
+  function porchLift(a) {
+    const acts = a.s.acts;
+    for (const p of [acts[a.k] && acts[a.k].place, a.k > 0 && acts[a.k - 1].place]) {
+      const d = p && p.door;
+      if (!d || !d.building || d.building.kind !== 'house') continue;
+      const dx = a.x - d.x, dz = a.z - d.z, t = dx * d.nx + dz * d.nz, u = Math.abs(dx * d.nz - dz * d.nx);
+      if (u > 1.3 || t < -1.2 || t > 2.0) continue;
+      return t < 1.5 ? 0.35 : 0.17;
+    }
+    return 0;
+  }
+
   function render(px, pz) {
     if (!meshes) return;
     drawPairs.length = 0;
@@ -412,7 +492,7 @@ export function createPedestrians(region, scene, opts = {}) {
         poseParts(0, 0, local);
       } else {
         _e.set(0, a.yaw, 0, 'YXZ');
-        _p.set(a.x, a.gy + (a.sit > 0.5 ? 0.04 : 0), a.z);
+        _p.set(a.x, a.gy + (a.sit > 0.5 ? 0.04 : 0) + porchLift(a), a.z);
         const amp = Math.min(1, (a.speed / 5.2) * 1.6);
         poseMod.sit = a.sit;
         poseMod.headYaw = a.headYaw || 0;
@@ -484,19 +564,25 @@ export function createPedestrians(region, scene, opts = {}) {
         if ((a.res.id + frame) % 3 === 0 || a.down > 0) { a.gy = ground.getGroundInfo(a.x, a.z).height; a.gyT = 1; }
       }
       render(px, pz);
+      drawDoors(px, pz, dt, minute);
       return events;
     },
     /** People standing or walking in the road, for traffic to stop for. */
     inRoad() { const out = []; for (const a of live.values()) if (a.onRoad || a.down > 0) out.push({ x: a.x, z: a.z }); return out; },
     people: () => [...live.values()],
     drawnCount: () => drawn.length,
-    reset() { live.clear(); filled = false; candAt = null; simTime = 0; },
+    /** Doors standing open right now (someone going through), for tests and the HUD. */
+    openDoors: () => [...openDoors.values()].map((o) => o.d),
+    reset() { openDoors.clear(); live.clear(); filled = false; candAt = null; simTime = 0; },
     dispose() {
       live.clear();
       if (meshes) {
         for (const m of meshes) { if (scene) scene.remove(m); m.dispose(); }
         if (bodyMat) bodyMat.dispose();
         if (shadowMat) shadowMat.dispose();
+        for (const m of doorPool) scene.remove(m);
+        if (doorMat) doorMat.dispose();
+        if (doorGeo) doorGeo.dispose();
       }
       meshes = null; bodyMat = null; shadowMat = null;
     },
