@@ -144,6 +144,20 @@ export function edgePoint(I, a, lat) {
   return { x: p0.x + (p1.x - p0.x) * t - tz * lat, z: p0.z + (p1.z - p0.z) * t + tx * lat, tx, tz };
 }
 
+/**
+ * The spot on the curb in front of a door, where someone waits for a car, with the street's
+ * direction there; null for a door with no street of its own or set far back from it.
+ * @param {any} L sidewalk layout @param {{x:number,z:number,edge:any,a?:number}} d
+ */
+export function curbPoint(L, d) {
+  const I = L && L.info.get(d.edge);
+  if (!I || d.a == null) return null;
+  const off = I.hw + 0.55;
+  const p = edgePoint(I, d.a, off), q = edgePoint(I, d.a, -off);
+  const c = Math.hypot(p.x - d.x, p.z - d.z) <= Math.hypot(q.x - d.x, q.z - d.z) ? p : q;
+  return Math.hypot(c.x - d.x, c.z - d.z) > 14 ? null : c;
+}
+
 /** Is (x, z) on a raised sidewalk? Used by the ground query so wheels and feet climb the curb. */
 export function makeCurbQuery(roads) {
   const L = sidewalkLayout(roads);

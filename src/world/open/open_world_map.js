@@ -1,4 +1,4 @@
-import { streetscape } from './streetscape.js';
+import { streetscape, curbPoint } from './streetscape.js';
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { makeRng } from './rng.js';
@@ -235,6 +235,8 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       for (let i = c0x; i <= c1x; i++) for (let j = c0z; j <= c1z; j++) for (const d of S.chunk(i, j).doors) if (Math.hypot(d.x - x, d.z - z) <= r) out.push(d);
       return out;
     },
+    /** The spot on the curb in front of a door, where someone waits for a car, and the street's direction there. */
+    curbFor(d) { return curbPoint(streetscape(region).layout, d); },
     dispose() {
       streamer.dispose();
       group.remove(sea);

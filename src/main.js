@@ -19,6 +19,7 @@ import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
 import { buildInterior, doorNear, seatOccupants, isOpen, opensAtText } from './world/open/interiors.js';
 import { keeperGreeting, keeperMore } from './game/shop_talk.js';
+import { pickHail, rideTargets, pickDestination, makeRide, payRide, rideLine, bumpLine, isBump, chatLine, LATE_LINE, HAIL_MIN, QUIT, WAIT } from './game/taxi.js';
 import { createWallet, offersWork, pickDropoff, makeJob, payFor, deliveredLine, fineFor, cashText, clockText, MAX_DROP, JOB_GAP, GIVE_UP } from './game/jobs.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
@@ -1768,13 +1769,14 @@ import './game/survival_and_photomode.js';
           streetSay = { text: 'THE CUSTOMER CALLED THE STORE AND CANCELLED. NO PAY.', t: 0, plain: true };
         }
       }
-      if (job && track && track.getGroundInfo) {
+      const mAt = job ? { x: job.to.x + job.to.nx * 1.1, z: job.to.z + job.to.nz * 1.1 } : fareMarkAt();
+      if (!mAt && marker) clearMarker();
+      if (mAt && track && track.getGroundInfo) {
         if (!marker) { marker = makeMarker(); pipe.scene.add(marker); }
-        const d = job.to, gy = track.getGroundInfo(d.x, d.z).height;
+        const mx = mAt.x, mz = mAt.z, gy = track.getGroundInfo(mx, mz).height;
         const cam = pipe.camera.position;
-        const far = Math.hypot(cam.x - d.x, cam.z - d.z);
+        const far = Math.hypot(cam.x - mx, cam.z - mz);
         const s = clamp(far / 40, 1, 6); // stays the same size on screen from across town
-        const mx = d.x + d.nx * 1.1, mz = d.z + d.nz * 1.1;
         marker.position.set(mx, gy, mz);
         marker.userData.spin.position.y = 2.4 + s * 1.2 + Math.sin(simClockSec * 3) * 0.15 * s;
         marker.userData.spin.scale.setScalar(s);
@@ -1827,8 +1829,181 @@ import './game/survival_and_photomode.js';
         const m = Math.round(Math.hypot(job.to.x - me.x, job.to.z - me.z) / 10) * 10;
         jt = job.item + ' · ' + (late ? 'LATE' : clockText(job.limit - job.t)) + ' · ' + m + 'M';
         if (late !== jobEl.classList.contains('late')) jobEl.classList.toggle('late', late);
+      } else if (on && fare) {
+        jt = fareHud();
+        const late = !!(fare.stage === 'ride' && fare.rideT > fare.ride.limit);
+        if (late !== jobEl.classList.contains('late')) jobEl.classList.toggle('late', late);
       }
       if (jt !== jobShown) { jobShown = jt; jobEl.style.display = jt ? 'block' : 'none'; jobEl.textContent = jt; }
+    }
+    // ---- fares: people on the sidewalk who wave your car down and pay for the ride ----
+    /** @type {any} the fare: coming out to the curb, waving, getting in, riding, or getting out and going */
+    let fare = null;
+    let fareCool = 25; // seconds of driving before someone waves you down
+    let lastCarSpeed = 0, faresDone = 0;
+    function carFwd() { return { x: -Math.sin(playerSim.yaw), z: -Math.cos(playerSim.yaw) }; }
+    function fareTarget(t) { if (minimap && !job) minimap.setTarget(t); }
+    function fareBody(F, x, z) {
+      if (F.body) return;
+      F.body = createCharacterMesh(walkerMakeMat, lookFor(F.look));
+      F.x = x; F.z = z;
+      pipe.scene.add(F.body.root);
+    }
+    function dropFareBody(F) { if (!F.body) return; pipe.scene.remove(F.body.root); F.body.dispose(); F.body = null; }
+    function endFare() {
+      if (!fare) return;
+      dropFareBody(fare);
+      fare = null;
+      if (!job) { clearMarker(); if (minimap) minimap.setTarget(null); }
+    }
+    /** Someone comes out of a door up ahead and waves; where they are going is settled now. */
+    function trySpawnFare() {
+      const p = playerSim.pos, f = carFwd();
+      const d = pickHail(track.doorsWithin(p.x + f.x * 70, p.z + f.z * 70, 50), p, f);
+      const curb = d && track.curbFor(d);
+      if (!curb || (curb.x - p.x) * f.x + (curb.z - p.z) * f.z < HAIL_MIN - 5) return false;
+      const k = (d.id * 131 + faresDone * 17 + Math.floor(gameMinute)) >>> 0;
+      let to = null, toCurb = null;
+      for (const t of rideTargets(d, k)) {
+        const c = pickDestination(track.doorsWithin(t.x, t.z, 90), d, t);
+        const cc = c && track.curbFor(c);
+        if (cc) { to = c; toCurb = cc; break; }
+      }
+      if (!to) return false;
+      const ride = makeRide(d, to, k, gameMinute);
+      fare = { stage: 'out', door: d, curb, to, toCurb, ride, look: 5000 + (k % 997), body: null, x: 0, z: 0, yaw: 0, t: 0, rideT: 0, bumps: 0, phase: 0, head: 0, aim: null, chat: 0, saidLate: false };
+      fareBody(fare, d.x + d.nx * 0.4, d.z + d.nz * 0.4);
+      fare.yaw = Math.atan2(-d.nx, -d.nz);
+      streetSay = { text: 'SOMEONE UP AHEAD IS WAVING FOR A RIDE', t: 0, plain: true };
+      fareTarget(curb);
+      return true;
+    }
+    /** Walk the fare toward a point; returns how far is left. */
+    function walkFare(F, tx, tz, dt, speed) {
+      const dx = tx - F.x, dz = tz - F.z, r = Math.hypot(dx, dz);
+      if (r < 0.05) return 0;
+      const s = Math.min(r, speed * dt);
+      F.x += (dx / r) * s; F.z += (dz / r) * s;
+      F.yaw = Math.atan2(-dx, -dz);
+      F.phase += s * 6;
+      return r - s;
+    }
+    /** The side of the car nearer to a point, a step out from the doors. */
+    function carSide(x, z) {
+      const p = playerSim.pos, rx = Math.cos(playerSim.yaw), rz = -Math.sin(playerSim.yaw);
+      const s = (x - p.x) * rx + (z - p.z) * rz >= 0 ? 1 : -1;
+      return { x: p.x + rx * 1.35 * s, z: p.z + rz * 1.35 * s };
+    }
+    /** The fare climbs out beside the car and heads for (tx, tz). */
+    function fareOut(F, tx, tz, via) {
+      const sd = carSide(via ? via.x : tx, via ? via.z : tz);
+      fareBody(F, sd.x, sd.z);
+      F.aim = { x: tx, z: tz };
+      F.via = via || null; // up onto the curb in front of the door first, so they use the gate
+      F.stage = 'leave'; F.t = 0;
+      if (!job) { clearMarker(); if (minimap) minimap.setTarget(null); }
+    }
+    function updateFares(dt) {
+      const spd = playerSim ? Math.hypot(playerSim.vel.x, playerSim.vel.z) : 0;
+      const bumped = !!playerSim && isBump(lastCarSpeed, spd, dt);
+      lastCarSpeed = spd;
+      const driving = !!(people && playerSim && !onFoot.state.active && !interior && track && track.doorsWithin && track.curbFor);
+      if (!fare) {
+        if (!driving || job || wanted.level()) return;
+        fareCool -= dt * (spd > 3 ? 1 : 0.3); // they wave at cars going by, not parked ones
+        if (fareCool <= 0) fareCool = trySpawnFare() ? 0 : 4;
+        return;
+      }
+      const F = fare, car = playerSim ? playerSim.pos : null;
+      F.t += dt;
+      let walking = 0, hail = 0, headTo = null;
+      if (F.stage === 'out') {
+        walking = 1.3;
+        if (walkFare(F, F.curb.x, F.curb.z, dt, walking) <= 0) { F.stage = 'wave'; F.t = 0; }
+      } else if (F.stage === 'wave') {
+        hail = 1;
+        if (car) { F.yaw = Math.atan2(-(car.x - F.x), -(car.z - F.z)); headTo = car; }
+        const dCar = car ? Math.hypot(car.x - F.x, car.z - F.z) : Infinity;
+        if (driving && spd < 1.6 && dCar < 9.5) { F.stage = 'board'; F.t = 0; }
+        else if (job || wanted.level() || dCar > 220 || (F.t > WAIT && dCar > 40)) {
+          // they give up on you and go back in
+          F.aim = { x: F.door.x, z: F.door.z }; F.stage = 'leave'; F.t = 0;
+          if (!job) { clearMarker(); if (minimap) minimap.setTarget(null); }
+        }
+      } else if (F.stage === 'board') {
+        const sd = carSide(F.x, F.z);
+        walking = 1.6;
+        const left = walkFare(F, sd.x, sd.z, dt, walking);
+        if (!driving || spd > 2.5) {
+          F.stage = 'wave'; F.t = 0;
+          streetSay = { text: 'HEY! WAIT FOR ME!', t: 0 };
+        } else if (left < 0.35) {
+          dropFareBody(F);
+          F.stage = 'ride'; F.rideT = 0;
+          streetSay = { text: F.ride.line, t: 0 };
+          fareTarget(F.toCurb);
+        }
+      } else if (F.stage === 'ride') {
+        F.rideT += dt;
+        if (bumped) { F.bumps++; streetSay = { text: bumpLine(F.bumps), t: 0 }; }
+        // they pass the time, and say so once you're late
+        else if (!F.saidLate && F.rideT > F.ride.limit) { F.saidLate = true; streetSay = { text: LATE_LINE, t: 0 }; }
+        else if (!streetSay && F.chat < 3 && F.rideT > 14 + F.chat * 35) streetSay = { text: chatLine(F.chat++, F.look, gameMinute), t: 0 };
+        const away = { x: F.toCurb.x, z: F.toCurb.z };
+        if (!playerSim) { endFare(); return; }
+        if (onFoot.state.active) {
+          // you got out mid-ride: they get out too and set off towards where they were going
+          streetSay = { text: "FINE, I'LL WALK. YOU'RE NOT GETTING A CENT.", t: 0 };
+          const p = playerSim.pos, gx = F.toCurb.x - p.x, gz = F.toCurb.z - p.z, gl = Math.hypot(gx, gz) || 1;
+          fareOut(F, p.x + (gx / gl) * 10, p.z + (gz / gl) * 10);
+        } else if (wanted.level() || F.rideT > F.ride.limit * QUIT) {
+          F.stage = 'bail';
+          streetSay = { text: wanted.level() ? 'THE POLICE? LET ME OUT OF HERE!' : "FORGET IT. LET ME OUT HERE, I'LL WALK.", t: 0 };
+        } else if (spd < 1.6 && Math.hypot(car.x - away.x, car.z - away.z) < 12) {
+          const pay = payRide(F.ride, F.rideT, F.bumps);
+          earn(pay);
+          faresDone++;
+          streetSay = { text: rideLine(F.ride, F.rideT, F.bumps), t: 0 };
+          fareOut(F, F.to.x + F.to.nx * 0.3, F.to.z + F.to.nz * 0.3, F.toCurb);
+        }
+      } else if (F.stage === 'bail') {
+        if (!playerSim) { endFare(); return; }
+        if (onFoot.state.active || spd < 2) {
+          const p = playerSim.pos, rx = Math.cos(playerSim.yaw), rz = -Math.sin(playerSim.yaw);
+          const sd = carSide(p.x + rx, p.z + rz);
+          fareOut(F, p.x + (sd.x - p.x) * 7, p.z + (sd.z - p.z) * 7);
+        }
+      } else if (F.stage === 'leave') {
+        walking = 1.4;
+        if (F.via && walkFare(F, F.via.x, F.via.z, dt, walking) <= 0.1) F.via = null;
+        const left = F.via ? 1 : walkFare(F, F.aim.x, F.aim.z, dt, walking);
+        if (left <= 0 || F.t > 20) { endFare(); fareCool = 30 + Math.random() * 45; return; }
+      }
+      if (F.body && track && track.getGroundInfo) {
+        const r = F.body.root;
+        r.position.set(F.x, track.getGroundInfo(F.x, F.z).height, F.z);
+        r.rotation.y = F.yaw;
+        if (headTo) {
+          const rel = wrapAngle(Math.atan2(-(headTo.x - F.x), -(headTo.z - F.z)) - F.yaw);
+          F.head += (clamp(rel, -1, 1) - F.head) * Math.min(1, dt * 4);
+        } else F.head *= Math.max(0, 1 - dt * 4);
+        F.body.pose(walking ? F.phase : 0, walking ? 0.3 : 0, { headYaw: F.head, hail, talkT: simClockSec });
+      }
+    }
+    /** Where the arrow goes for a fare: over them while they wave, at the curb you're taking them to. */
+    function fareMarkAt() {
+      if (!fare) return null;
+      if (fare.stage === 'wave' || fare.stage === 'out' || fare.stage === 'board') return { x: fare.curb.x, z: fare.curb.z };
+      if (fare.stage === 'ride') return { x: fare.toCurb.x, z: fare.toCurb.z };
+      return null;
+    }
+    function fareHud() {
+      if (!fare || !playerSim) return '';
+      const p = playerSim.pos;
+      if (fare.stage === 'out' || fare.stage === 'wave' || fare.stage === 'board') return 'FARE WAITING · ' + Math.round(Math.hypot(fare.curb.x - p.x, fare.curb.z - p.z) / 10) * 10 + 'M';
+      if (fare.stage !== 'ride') return '';
+      const late = fare.rideT > fare.ride.limit;
+      return fare.ride.name + ' · ' + (late ? 'LATE' : clockText(fare.ride.limit - fare.rideT)) + ' · ' + Math.round(Math.hypot(fare.toCurb.x - p.x, fare.toCurb.z - p.z) / 10) * 10 + 'M';
     }
     function restoreFleet() {
       if (!fleetBeforeWanted) return;
@@ -1958,6 +2133,7 @@ import './game/survival_and_photomode.js';
       if (minimap) { minimap.dispose(); minimap = null; }
       if (track && track.update && track.region) minimap = createMinimap(track.region, hudRoot, { touch: isTouchDevice(window) });
       if (minimap && job) minimap.setTarget(job.to);
+      else if (minimap) { const t = fareMarkAt(); if (t) minimap.setTarget(t); }
     }
 
     function rebuildTraffic() {
@@ -1978,6 +2154,7 @@ import './game/survival_and_photomode.js';
       leaveOnFoot();
       wanted.clear(); fleetBeforeWanted = null; updateWantedHud(); starsSeen = 0;
       endJob();
+      endFare();
       pendingMapId = newMapId;
       if (newMapId === currentMapId && track && !forceMapRebuild) { showLoading(false); return; }
       if (newMapId === 'cityCross' && !(worldRegion && worldRegion.seed === worldSeed)) {
@@ -3606,6 +3783,7 @@ import './game/survival_and_photomode.js';
         updateCamera(clampedDt);
       }
       if (streetSay) { streetSay.t += clampedDt; if (streetSay.t > 4) streetSay = null; }
+      updateFares(clampedDt);
       updateJobs(clampedDt);
       if (track && track.setMinute) track.setMinute(gameMinute);
       if (onFoot.state.active) {
@@ -3771,6 +3949,8 @@ import './game/survival_and_photomode.js';
       getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
       getStreetSay: function () { return streetSay ? streetSay.text : null; },
       getWanted: function () { return wanted; },
+      getFare: function () { return fare ? { stage: fare.stage, t: fare.t, rideT: fare.rideT, bumps: fare.bumps, ride: fare.ride, door: { id: fare.door.id, x: fare.door.x, z: fare.door.z }, curb: fare.curb, to: { id: fare.to.id, x: fare.to.x, z: fare.to.z, use: fare.to.use }, toCurb: fare.toCurb, x: fare.x, z: fare.z } : null; },
+      setFareCool: function (s) { fareCool = s; },
       switchMap: switchMap,
       applyWeather: applyWeather
     };
