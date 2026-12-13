@@ -107,12 +107,13 @@ const BUILDERS = {
     b.prism(0, 0, 0.45, 5.65, 0.11, 6, C.iron, { r1: 0.085, cap: false, uv: UV });
     // horizontal mast arm over the lane (-X)
     b.box(-1.35, 0, 5.35, 5.5, 1.4, 0.07, 0, C.iron);
-    // primary overhead signal head + secondary post-mounted head
+    // primary overhead signal head + secondary post-mounted head (lenses unlit; dynamic InstancedMesh lights the active lens)
+    const lensOff = [0.12, 0.12, 0.12];
     for (const [hx, y0] of [[-2.3, 4.35], [0, 3.1]]) {
       b.box(hx, 0.05, y0, y0 + 1.08, 0.22, 0.18, 0, C.dark);
-      b.box(hx, 0.24, y0 + 0.74, y0 + 0.98, 0.11, 0.02, 0, [1.4, 0.2, 0.15]); // red
-      b.box(hx, 0.24, y0 + 0.42, y0 + 0.66, 0.11, 0.02, 0, [1.4, 1.1, 0.2]);  // yellow
-      b.box(hx, 0.24, y0 + 0.1, y0 + 0.34, 0.11, 0.02, 0, [0.2, 1.35, 0.42]); // green
+      b.box(hx, 0.24, y0 + 0.74, y0 + 0.98, 0.11, 0.02, 0, lensOff); // red (unlit)
+      b.box(hx, 0.24, y0 + 0.42, y0 + 0.66, 0.11, 0.02, 0, lensOff); // yellow (unlit)
+      b.box(hx, 0.24, y0 + 0.1, y0 + 0.34, 0.11, 0.02, 0, lensOff);  // green (unlit)
     }
   },
   tree: (b) => tree(b, false),
@@ -139,8 +140,8 @@ const BUILDERS = {
     for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(sx * 0.2, sz * 0.17, 0, 0.18, 0.03, 0.03, 0, C.dark);
     b.box(0, 0, 0.18, 1.0, 0.25, 0.22, 0, C.blue, UV);
     b.prism(0, 0, 1.0, 1.0, 0.25, 6, C.blue, { cap: true, dome: 0.12 });
-    b.box(0, 0.225, 0.82, 0.86, 0.16, 0.005, 0, C.dark);
-    b.box(0, 0.222, 0.4, 0.64, 0.12, 0.005, 0, C.white);
+    b.box(0, 0.245, 0.82, 0.86, 0.16, 0.015, 0, C.dark);
+    b.box(0, 0.245, 0.4, 0.64, 0.12, 0.015, 0, C.white);
   },
   mailboxPost: (b) => {
     b.box(0, 0, 0, 1.0, 0.05, 0.05, 0, C.wood, UV);
@@ -150,7 +151,7 @@ const BUILDERS = {
   phone: (b) => {
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.box(sx * 0.42, sz * 0.42, 0, 2.3, 0.04, 0.04, 0, C.steel);
     b.box(0, 0, 2.15, 2.35, 0.46, 0.46, 0, [0.7, 0.72, 0.74], UV);
-    b.box(0, 0.47, 2.18, 2.32, 0.38, 0.005, 0, [0.9, 0.8, 0.25]); // lit header
+    b.box(0, 0.488, 2.18, 2.32, 0.38, 0.015, 0, [0.9, 0.8, 0.25]); // lit header
     for (const [x, z, hx, hz] of [[-0.43, 0, 0.005, 0.38], [0.43, 0, 0.005, 0.38], [0, -0.43, 0.38, 0.005]]) b.box(x, z, 0.25, 2.1, hx, hz, 0, C.glass);
     b.box(0, -0.38, 1.1, 1.5, 0.12, 0.05, 0, C.dark); // the phone
     b.box(0, 0, 0, 0.04, 0.46, 0.46, 0, C.concrete);
@@ -162,16 +163,16 @@ const BUILDERS = {
     b.box(0, -0.68, 0.15, 2.3, 1.8, 0.01, 0, C.glass); // back glass
     b.box(-1.85, 0, 0.15, 2.3, 0.01, 0.6, 0, C.glass);
     b.box(1.85, -0.1, 0.25, 2.25, 0.03, 0.5, 0, [0.95, 0.9, 0.82]); // ad panel frame
-    b.box(1.88, -0.1, 0.4, 2.1, 0.005, 0.42, 0, [0.85, 0.35, 0.25]);
-    b.box(1.82, -0.1, 0.4, 2.1, 0.005, 0.42, 0, [0.25, 0.45, 0.7]);
+    b.box(1.905, -0.1, 0.4, 2.1, 0.012, 0.42, 0, [0.85, 0.35, 0.25]);
+    b.box(1.795, -0.1, 0.4, 2.1, 0.012, 0.42, 0, [0.25, 0.45, 0.7]);
     b.box(0, -0.35, 0.42, 0.48, 1.3, 0.2, 0, C.wood, UV); // bench
     for (const sx of [-1, 1]) b.box(sx * 1.1, -0.35, 0, 0.42, 0.04, 0.15, 0, C.iron);
   },
   busSign: (b) => {
     b.prism(0, 0, 0, 2.8, 0.035, 5, C.steel, { cap: false });
     b.box(0, 0, 2.2, 2.75, 0.24, 0.02, 0, C.white);
-    b.box(0, 0.021, 2.5, 2.7, 0.2, 0.002, 0, [0.15, 0.45, 0.3]);
-    b.box(0, 0.021, 2.25, 2.45, 0.08, 0.002, 0, [0.15, 0.3, 0.55]);
+    b.box(0, 0.045, 2.5, 2.7, 0.2, 0.012, 0, [0.15, 0.45, 0.3]);
+    b.box(0, 0.045, 2.25, 2.45, 0.08, 0.012, 0, [0.15, 0.3, 0.55]);
   },
   stopSign: (b) => {
     b.prism(0, 0, 0, 2.05, 0.035, 5, C.steel, { cap: false });
@@ -180,8 +181,8 @@ const BUILDERS = {
       for (let k = 0; k <= 8; k++) { const a = (k / 8) * Math.PI * 2 + Math.PI / 8; ring.push(b.v(Math.cos(a) * r, 2.05 + Math.sin(a) * r, z, 0, 0, col)); }
       for (let k = 0; k < 8; k++) b.tri(c, ring[k], ring[k + 1], 0, 0, z > 0 ? 1 : -1);
     };
-    oct(0.33, 0.045, C.white); oct(0.29, 0.05, [0.78, 0.1, 0.08]); oct(0.33, 0.035, C.steel);
-    b.box(0, 0.052, 2.03, 2.07, 0.16, 0.001, 0, C.white); // the word, as a bar
+    oct(0.33, 0.05, C.white); oct(0.29, 0.08, [0.78, 0.1, 0.08]); oct(0.33, 0.02, C.steel);
+    b.box(0, 0.11, 2.03, 2.07, 0.16, 0.01, 0, C.white); // the word, as a bar
   },
   bench: (b) => {
     for (const sx of [-1, 1]) {
@@ -200,8 +201,8 @@ const BUILDERS = {
     const col = [[0.75, 0.15, 0.12], [0.15, 0.32, 0.62], [0.88, 0.7, 0.15], [0.85, 0.85, 0.82]][v || 0];
     b.box(0, 0, 0, 0.45, 0.06, 0.06, 0, C.iron);
     b.box(0, 0, 0.45, 1.0, 0.22, 0.2, 0, col, UV);
-    b.box(0, 0.2, 0.68, 0.92, 0.17, 0.005, 0, [0.78, 0.78, 0.74]); // paper behind the window
-    b.box(0, 0.205, 0.78, 0.8, 0.14, 0.003, 0, [0.2, 0.2, 0.2]);
+    b.box(0, 0.225, 0.68, 0.92, 0.17, 0.012, 0, [0.78, 0.78, 0.74]); // paper behind the window
+    b.box(0, 0.252, 0.78, 0.8, 0.14, 0.01, 0, [0.2, 0.2, 0.2]);
     b.box(0, 0, 1.0, 1.04, 0.23, 0.21, 0, mul(col, 0.8));
   },
   planter: (b, v) => {

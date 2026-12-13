@@ -1,6 +1,7 @@
 import { makeCurbQuery } from './streetscape.js';
+import { ROAD_LIFT } from './bucket.js';
 
-// Ground queries for the open world: terrain bent to the roads, surface type and grip.
+// Ground queries for the open world: terrain bent to the roads, house porches, surface type and grip.
 
 const CELL = 32;
 const MAX_BLEND = 30;
@@ -71,6 +72,40 @@ export function makeGround(terrain, roads, lots) {
     return rW > 0 ? base + (rY - base) * rW : base;
   }
 
+  /** Elevation (0, 0.17, or 0.35 m) for residential house front porches & steps (INT-02). */
+  function porchLiftAt(x, z) {
+    if (!lots || typeof lots.get !== 'function') return 0;
+    const sz = lots.size || 256;
+    const cx = Math.floor(x / sz), cz = Math.floor(z / sz);
+    const lx = x - cx * sz, lz = z - cz * sz;
+    const ox0 = lx < 14 ? -1 : 0, ox1 = lx > sz - 14 ? 1 : 0;
+    const oz0 = lz < 14 ? -1 : 0, oz1 = lz > sz - 14 ? 1 : 0;
+    let best = 0;
+    for (let dxC = ox0; dxC <= ox1; dxC++) {
+      for (let dzC = oz0; dzC <= oz1; dzC++) {
+        const ch = lots.get(cx + dxC, cz + dzC);
+        if (!ch || !ch.buildings || !ch.buildings.length) continue;
+        for (let i = 0; i < ch.buildings.length; i++) {
+          const b = ch.buildings[i];
+          if (b.kind !== 'house' || !b.f) continue;
+          const dx = x - b.x, dz = z - b.z;
+          const lim = b.hx + b.hz + 2.5;
+          if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
+          const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
+          const u = dx * c + dz * s;
+          const nx = -s * b.f, nz = c * b.f;
+          const out = dx * nx + dz * nz - b.hz;
+          if (Math.abs(u) <= 1.32 && out >= -0.08 && out <= 1.52) {
+            if (0.35 > best) best = 0.35;
+          } else if (Math.abs(u) <= 0.74 && out > 1.52 && out <= 2.04) {
+            if (0.17 > best) best = 0.17;
+          }
+        }
+      }
+    }
+    return best;
+  }
+
   function inField(x, z) {
     const c = lots.get(Math.floor(x / lots.size), Math.floor(z / lots.size));
     if (!c) return false;
@@ -97,16 +132,60 @@ export function makeGround(terrain, roads, lots) {
     return surfaceAfterRoad(x, z, base);
   }
 
+  function sampleSurfaceHeight(x, z) {
+    const base = terrain.sample(x, z);
+    roadAt(x, z, base);
+    const h = rW > 0 ? base + (rY - base) * rW : base;
+    const porch = porchLiftAt(x, z);
+    if (porch > 0) return h + porch;
+    if (!rSeg) return h;
+    if (rD <= rSeg.hw) return h + ROAD_LIFT;
+    const curb = rD <= rSeg.hw + 3.2 ? curbAt(x, z, false) : 0;
+    if (curb > 0) return h + ROAD_LIFT + curb;
+    const shoulder = rD - rSeg.hw;
+    if (shoulder < 0.35) return h + ROAD_LIFT * (1 - smooth(shoulder / 0.35));
+    return h;
+  }
+
   function getGroundInfo(x, z) {
-    const e = 0.5;
-    const hx0 = sampleHeight(x - e, z), hx1 = sampleHeight(x + e, z);
-    const hz0 = sampleHeight(x, z - e), hz1 = sampleHeight(x, z + e);
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
     const onRoad = !!(rSeg && rD <= rSeg.hw);
-    const surface = surfaceAfterRoad(x, z, base);
-    // the raised sidewalk: wheels and feet step up the curb (the terrain mesh itself stays low)
-    const height = (rW > 0 ? base + (rY - base) * rW : base) + (rSeg && !onRoad && rD <= rSeg.hw + 3.2 ? curbAt(x, z, onRoad) : 0);
+    let surface = surfaceAfterRoad(x, z, base);
+    const hBase = rW > 0 ? base + (rY - base) * rW : base;
+    let lift = 0;
+    let nearRoadOrCurb = false;
+    const porch = onRoad ? 0 : porchLiftAt(x, z);
+    if (porch > 0) {
+      lift = porch;
+      surface = 'concrete';
+      nearRoadOrCurb = true;
+    } else if (rSeg) {
+      if (onRoad) {
+        lift = ROAD_LIFT;
+        nearRoadOrCurb = (rSeg.hw - rD) < 0.8;
+      } else {
+        const curb = rD <= rSeg.hw + 3.2 ? curbAt(x, z, false) : 0;
+        if (curb > 0) {
+          lift = ROAD_LIFT + curb;
+          nearRoadOrCurb = true;
+        } else {
+          const shoulder = rD - rSeg.hw;
+          if (shoulder < 0.35) {
+            lift = ROAD_LIFT * (1 - smooth(shoulder / 0.35));
+            nearRoadOrCurb = true;
+          } else if (shoulder < 0.85) {
+            nearRoadOrCurb = true;
+          }
+        }
+      }
+    }
+    const height = hBase + lift;
+    // Use tighter 0.30 m stencil near curbs/shoulders/porches so the slope reflects in the normal
+    const e = nearRoadOrCurb ? 0.30 : 0.5;
+    const sampleFn = nearRoadOrCurb ? sampleSurfaceHeight : sampleHeight;
+    const hx0 = sampleFn(x - e, z), hx1 = sampleFn(x + e, z);
+    const hz0 = sampleFn(x, z - e), hz1 = sampleFn(x, z + e);
     const nx = hx0 - hx1, ny = 2 * e, nz = hz0 - hz1;
     const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
     return { height, normal: { x: nx / len, y: ny / len, z: nz / len }, surface, grip: GRIP[surface] };
@@ -126,5 +205,5 @@ export function makeGround(terrain, roads, lots) {
     return best;
   }
 
-  return { sampleHeight, sampleSurface, getGroundInfo, nearestRoadPoint, curbAt };
+  return { sampleHeight, sampleSurface, getGroundInfo, nearestRoadPoint, curbAt, porchLiftAt };
 }

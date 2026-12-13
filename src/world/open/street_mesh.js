@@ -77,8 +77,8 @@ function buildSidewalks(region, cx, cz, mats, group) {
       }
     }
   }
-  if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mats.sidewalk); m.name = 'sidewalks'; group.add(m); }
-  if (!paint.empty()) { const m = new THREE.Mesh(paint.geometry(), mats.paint); m.name = 'crossings'; group.add(m); }
+  if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mats.sidewalk); m.name = 'sidewalks'; m.receiveShadow = true; group.add(m); }
+  if (!paint.empty()) { const m = new THREE.Mesh(paint.geometry(), mats.paint); m.name = 'crossings'; m.receiveShadow = true; group.add(m); }
 }
 function mulc(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
 
@@ -87,7 +87,7 @@ function buildFronts(region, cx, cz, mats, group) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const doors = S.chunk(cx, cz).doors;
   if (!doors.length) return;
-  const store = new Bucket(), dShop = new Bucket(), dHouse = new Bucket(), dLobby = new Bucket(), awn = new Bucket(), trim = new Bucket(), walk = new Bucket(), lamps = new Bucket();
+  const store = new Bucket(), dShop = new Bucket(), dHouse = new Bucket(), dLobby = new Bucket(), dGarage = new Bucket(), awn = new Bucket(), trim = new Bucket(), walk = new Bucket(), lamps = new Bucket();
   const signs = [];
   for (const d of doors) {
     const b = d.building;
@@ -97,7 +97,8 @@ function buildFronts(region, cx, cz, mats, group) {
     const at = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
     const F = [nx, 0, nz];
     const house = b.kind === 'house';
-    const gy = H(d.x + nx * 0.6, d.z + nz * 0.6) + (house ? 0 : ROAD_LIFT + CURB);
+    const noCurb = house || d.use === 'station' || d.use === 'barn' || d.use === 'garage' || d.edge == null;
+    const gy = H(d.x + nx * 0.6, d.z + nz * 0.6) + (noCurb ? 0 : ROAD_LIFT + CURB);
     if (d.use === 'shop') {
       const T = SHOP_TYPES[d.shop.type];
       const w = b.hx - 0.3;
@@ -109,9 +110,9 @@ function buildFronts(region, cx, cz, mats, group) {
       }
       for (const sg of [-1, 1]) trim.box(fx + c * sg * (b.hx - 0.12) + nx * 0.1, fz + s * sg * (b.hx - 0.12) + nz * 0.1, gy - 0.3, gy + 4.3, 0.15, 0.12, b.yaw, [0.42, 0.38, 0.34], 0.5);
       trim.box(fx + nx * 0.1, fz + nz * 0.1, gy + 3.4, gy + 3.5, b.hx, 0.14, b.yaw, [0.36, 0.33, 0.3], 0.5);
-      dShop.face(at(d.u - 0.9, 0.07, gy), at(d.u + 0.9, 0.07, gy), at(d.u + 0.9, 0.07, gy + 2.5), at(d.u - 0.9, 0.07, gy + 2.5), F, WHITE);
-      // name board (its letters come from a per-chunk sign sheet)
-      signs.push({ d, quad: [at(-w + 0.3, 0.2, gy + 3.55), at(w - 0.3, 0.2, gy + 3.55), at(w - 0.3, 0.2, gy + 4.2), at(-w + 0.3, 0.2, gy + 4.2)], F, T });
+      dShop.face(at(d.u - 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy + 2.5), at(d.u - 0.9, 0.08, gy + 2.5), F, WHITE);
+      // name board (its letters come from a per-chunk sign sheet, >= 0.04 m proud of backing box)
+      signs.push({ d, quad: [at(-w + 0.3, 0.23, gy + 3.55), at(w - 0.3, 0.23, gy + 3.55), at(w - 0.3, 0.23, gy + 4.2), at(-w + 0.3, 0.23, gy + 4.2)], F, T });
       trim.box(fx + nx * 0.13, fz + nz * 0.13, gy + 3.5, gy + 4.25, w - 0.2, 0.06, b.yaw, [0.2, 0.2, 0.2]);
       const k = (Math.sin(b.x * 3.1 + b.z * 1.7) + 1) / 2;
       if (k < 0.72) { // striped awning over the windows
@@ -137,6 +138,15 @@ function buildFronts(region, cx, cz, mats, group) {
         for (const q of [p0, p1, p2, p3]) q[1] = H(q[0], q[2]) + 0.05;
         walk.face(p0, p1, p2, p3, [0, 1, 0], [0.6, 0.58, 0.55], 0.7, reach / SLAB);
       }
+    } else if (d.use === 'garage') {
+      // garage roll-up door is already built by chunk_mesh.js
+    } else if (d.use === 'station') {
+      dShop.face(at(-0.9, 0.08, gy), at(0.9, 0.08, gy), at(0.9, 0.08, gy + 2.5), at(-0.9, 0.08, gy + 2.5), F, WHITE);
+      trim.box(fx + nx * 0.6, fz + nz * 0.6, gy + 2.75, gy + 2.9, 1.5, 0.6, b.yaw, [0.85, 0.25, 0.2], 0.5);
+      lamps.box(fx + nx * 0.6, fz + nz * 0.6, gy + 2.7, gy + 2.75, 0.5, 0.25, b.yaw, [1.4, 1.35, 1.1]);
+    } else if (d.use === 'warehouse' || d.use === 'barn') {
+      dGarage.face(at(-1.1, 0.08, gy), at(1.1, 0.08, gy), at(1.1, 0.08, gy + 2.6), at(-1.1, 0.08, gy + 2.6), F, WHITE);
+      trim.box(fx + nx * 0.2, fz + nz * 0.2, gy + 2.65, gy + 2.8, 1.25, 0.22, b.yaw, d.use === 'barn' ? [0.42, 0.26, 0.16] : [0.32, 0.34, 0.36], 0.5);
     } else { // apartment or office lobby: double doors under a canopy
       dLobby.face(at(-0.9, 0.06, gy), at(0.9, 0.06, gy), at(0.9, 0.06, gy + 2.6), at(-0.9, 0.06, gy + 2.6), F, WHITE);
       trim.box(fx + nx * 0.8, fz + nz * 0.8, gy + 2.85, gy + 3.0, 1.6, 0.8, b.yaw, [0.3, 0.3, 0.32], 0.5);
@@ -144,9 +154,17 @@ function buildFronts(region, cx, cz, mats, group) {
       lamps.box(fx + nx * 0.8, fz + nz * 0.8, gy + 2.8, gy + 2.85, 0.5, 0.3, b.yaw, [1.4, 1.3, 1.0]);
     }
   }
-  const add = (B, mat, name) => { if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mat); m.name = name; group.add(m); } };
+  const add = (B, mat, name) => {
+    if (!B.empty()) {
+      const m = new THREE.Mesh(B.geometry(), mat);
+      m.name = name;
+      m.castShadow = (name === 'awnings' || name === 'front-trim');
+      m.receiveShadow = true;
+      group.add(m);
+    }
+  };
   add(store, mats.storefront, 'storefronts'); add(dShop, mats.doorShop, 'shop-doors'); add(dHouse, mats.doorHouse, 'house-doors');
-  add(dLobby, mats.doorLobby, 'lobby-doors'); add(awn, mats.awning, 'awnings'); add(trim, mats.street, 'front-trim');
+  add(dLobby, mats.doorLobby, 'lobby-doors'); add(dGarage, mats.doorGarage || mats.doorLobby, 'service-doors'); add(awn, mats.awning, 'awnings'); add(trim, mats.street, 'front-trim');
   add(walk, mats.sidewalk, 'garden-paths'); add(lamps, mats.lamp, 'porch-lights');
   // one sign sheet per chunk: each board samples its own 16 px row
   if (signs.length && typeof document !== 'undefined') {
@@ -228,7 +246,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     _q.setFromAxisAngle(_up, -(p.yaw || 0));
     const sc = tree ? p.s || 1 : 1;
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
-    const target = (kind === 'streetlight' || kind === 'trafficlight') ? ML : M;
+    const target = (kind === 'streetlight') ? ML : M;
     target.add(propGeometry(kind, p.v || 0), _m, tree ? GREENS[p.g || 0] : GREENS[0]);
   }
   if (lod === 0) {
@@ -240,8 +258,18 @@ function buildProps(region, cx, cz, lod, mats, group) {
       M.add(gTrim, _m, GREENS[0]);
     }
   }
-  if (!M.empty()) { const m = new THREE.Mesh(M.geometry(), mats.street); m.name = lod === 0 ? 'street-props' : 'street-trees'; group.add(m); }
-  if (!ML.empty()) { const m = new THREE.Mesh(ML.geometry(), mats.lamp || mats.street); m.name = 'street-lamps'; group.add(m); }
+  if (!M.empty()) {
+    const m = new THREE.Mesh(M.geometry(), mats.street);
+    m.name = lod === 0 ? 'street-props' : 'street-trees';
+    if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
+    group.add(m);
+  }
+  if (!ML.empty()) {
+    const m = new THREE.Mesh(ML.geometry(), mats.lamp || mats.street);
+    m.name = 'street-lamps';
+    if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
+    group.add(m);
+  }
 }
 
 /** Everything at street level for one chunk. */
@@ -251,6 +279,6 @@ export function buildStreetLevel(region, cx, cz, lod, mats, group) {
     buildSidewalks(region, cx, cz, mats, group);
     buildFronts(region, cx, cz, mats, group);
   }
-  // far chunks skip the furniture: at that range it is a few pixels and costs thousands of vertices
-  if (lod === 0) buildProps(region, cx, cz, lod, mats, group);
+  // buildProps keeps urban trees in LOD1 while skipping small street furniture
+  buildProps(region, cx, cz, lod, mats, group);
 }

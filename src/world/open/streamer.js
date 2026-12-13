@@ -7,7 +7,8 @@ import { ROAD_LIFT } from './bucket.js';
 
 const SIZE = 256;
 const HALF_CHUNKS = 18; // ±4500 m
-const COLLIDER_RADIUS = 300;
+const COLLIDER_RADIUS = 480;
+const FAR_QUERY_RADIUS = 56;
 const COLLIDER_REFILL = 48;
 const SOLID_PROPS = {
   container: { hx: 6, hz: 1.3, h: 2.8 },
@@ -23,9 +24,10 @@ const NOT_IN_THE_WAY = { manhole: 1, ac: 1 };
  * @param {{lod0Radius?: number, lod1Radius?: number, buildsPerUpdate?: number}} [opts]
  */
 export function createStreamer(region, parent, mats, opts = {}) {
-  const lod0 = opts.lod0Radius || 320;
-  const lod1 = opts.lod1Radius || 900;
-  const perUpdate = opts.buildsPerUpdate || 2;
+  const lod0 = opts.lod0Radius || 480;
+  const lod1 = opts.lod1Radius || 1580;
+  const perUpdate = opts.buildsPerUpdate || 3;
+  const LOD0_HYST = 48;
   const loaded = new Map(); // intKey -> {cx, cz, lod, group}
   const colliders = [];
   let lastFill = null;
@@ -35,6 +37,42 @@ export function createStreamer(region, parent, mats, opts = {}) {
   const entryPool = [];
   const todo = [];
   const dropKeys = [];
+  const farColliders = [];
+  const farPool = [];
+  function pushFar(cx, cz, cy, hy, hx, hz, yaw, solid, label) {
+    const idx = farColliders.length;
+    let obj = farPool[idx];
+    if (!obj) { obj = { cx: 0, cz: 0, cy: 0, hy: 0, hx: 0, hz: 0, yaw: 0, solid: true, label: '' }; farPool[idx] = obj; }
+    obj.cx = cx; obj.cz = cz; obj.cy = cy; obj.hy = hy; obj.hx = hx; obj.hz = hz; obj.yaw = yaw; obj.solid = solid; obj.label = label;
+    farColliders.push(obj);
+  }
+  function collidersNear(x, z) {
+    if (lastFill && Math.hypot(x - lastFill.x, z - lastFill.z) < COLLIDER_RADIUS - 36) return colliders;
+    farColliders.length = 0;
+    const cx0 = Math.floor((x - FAR_QUERY_RADIUS) / SIZE);
+    const cx1 = Math.floor((x + FAR_QUERY_RADIUS) / SIZE);
+    const cz0 = Math.floor((z - FAR_QUERY_RADIUS) / SIZE);
+    const cz1 = Math.floor((z + FAR_QUERY_RADIUS) / SIZE);
+    for (let cx = cx0; cx <= cx1; cx++) for (let cz = cz0; cz <= cz1; cz++) {
+      const c = region.lots.get(cx, cz);
+      if (!c) continue;
+      for (let i = 0; i < c.buildings.length; i++) {
+        const b = c.buildings[i];
+        if (Math.abs(b.x - x) > FAR_QUERY_RADIUS + b.hx + b.hz || Math.abs(b.z - z) > FAR_QUERY_RADIUS + b.hx + b.hz) continue;
+        const ground = H(b.x, b.z);
+        const base = ground - 2, top = ground + b.h + (b.kind === 'silo' ? 3 : 0);
+        pushFar(b.x, b.z, (base + top) / 2, (top - base) / 2, b.hx, b.hz, -b.yaw, true, b.kind);
+      }
+      for (let i = 0; i < c.props.length; i++) {
+        const p = c.props[i];
+        const sp = SOLID_PROPS[p.kind];
+        if (!sp || Math.abs(p.x - x) > FAR_QUERY_RADIUS || Math.abs(p.z - z) > FAR_QUERY_RADIUS) continue;
+        const ground = H(p.x, p.z);
+        pushFar(p.x, p.z, ground + sp.h / 2, sp.h / 2, sp.hx, sp.hz, -(p.yaw || 0), true, p.kind);
+      }
+    }
+    return farColliders;
+  }
 
   function refillColliders(x, z) {
     colliders.length = 0;
@@ -92,10 +130,14 @@ export function createStreamer(region, parent, mats, opts = {}) {
       if (d > lod1) continue;
       const ahead = d > 1 && (dx * fx + dz * fz) / d > 0.5;
       let e = entryPool[poolIdx];
-      if (!e) { e = { key: 0, cx: 0, cz: 0, lod: 0, score: 0 }; entryPool[poolIdx] = e; }
+      if (!e) { e = { key: 0, cx: 0, cz: 0, lod: 0, score: 0, dist: 0 }; entryPool[poolIdx] = e; }
       poolIdx++;
       const k = chunkKey(cx, cz);
-      e.key = k; e.cx = cx; e.cz = cz; e.lod = d < lod0 ? 0 : 1; e.score = d - (ahead ? 150 : 0);
+      const prev = loaded.get(k);
+      const nextLod = prev
+        ? (prev.lod === 0 ? (d < lod0 + LOD0_HYST ? 0 : 1) : (d < lod0 - LOD0_HYST ? 0 : 1))
+        : (d < lod0 ? 0 : 1);
+      e.key = k; e.cx = cx; e.cz = cz; e.lod = nextLod; e.dist = d; e.score = d - (ahead ? 150 : 0);
       wanted.set(k, e);
     }
     // drop chunks well outside the far ring
@@ -109,9 +151,17 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
     for (let i = 0; i < dropKeys.length; i++) loaded.delete(dropKeys[i]);
     todo.length = 0;
-    for (const w of wanted.values()) { const have = loaded.get(w.key); if (!have || have.lod !== w.lod) todo.push(w); }
+    let hasNearMissing = false;
+    for (const w of wanted.values()) {
+      const have = loaded.get(w.key);
+      if (!have || have.lod !== w.lod) {
+        todo.push(w);
+        if (!have && w.dist < 550) hasNearMissing = true;
+      }
+    }
     if (todo.length > 1) todo.sort((a, b) => a.score - b.score);
-    const limit = Math.min(perUpdate, todo.length);
+    const budget = hasNearMissing ? Math.max(perUpdate, 10) : perUpdate;
+    const limit = Math.min(budget, todo.length);
     for (let i = 0; i < limit; i++) {
       const w = todo[i];
       const group = buildChunk(region, w.cx, w.cz, w.lod, mats);
@@ -129,5 +179,5 @@ export function createStreamer(region, parent, mats, opts = {}) {
     lastFill = null;
   }
 
-  return { colliders, update, loadedCount: () => loaded.size, dispose };
+  return { colliders, collidersNear, update, loadedCount: () => loaded.size, dispose };
 }

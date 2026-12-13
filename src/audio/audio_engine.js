@@ -108,6 +108,7 @@ import { clamp } from '../shared/math.js';
       this.sirenGain = null;
       this.lastBrickMs = 0;
       this.lastSplashMs = 0;
+      this.lastHornMs = 0;
     }
 
     unlock() {
@@ -967,6 +968,46 @@ import { clamp } from '../shared/math.js';
       g.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.36);
+    }
+
+    playHorn(style) {
+      if (!this.unlocked || !this.ctx || this.muted) return;
+      const nowMs = performance.now ? performance.now() : Date.now();
+      if (nowMs - this.lastHornMs < 220) return;
+      this.lastHornMs = nowMs;
+      const t = this.ctx.currentTime;
+      const isHeavy = style === 'truck';
+      const f1 = isHeavy ? 185 : 400;
+      const f2 = isHeavy ? 233 : 500;
+      const dur = isHeavy ? 0.52 : 0.36;
+
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc2.type = isHeavy ? 'sawtooth' : 'square';
+      osc1.frequency.setValueAtTime(f1, t);
+      osc2.frequency.setValueAtTime(f2, t);
+
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = 'bandpass';
+      filt.frequency.setValueAtTime(isHeavy ? 680 : 1280, t);
+      filt.Q.setValueAtTime(1.4, t);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(isHeavy ? 0.24 : 0.19, t + 0.025);
+      g.gain.setValueAtTime(isHeavy ? 0.22 : 0.17, t + dur - 0.07);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+      osc1.connect(filt);
+      osc2.connect(filt);
+      filt.connect(g);
+      g.connect(this.compressor);
+
+      osc1.start(t);
+      osc2.start(t);
+      osc1.stop(t + dur + 0.02);
+      osc2.stop(t + dur + 0.02);
     }
   }
 

@@ -4,8 +4,8 @@ import * as THREE from 'three';
 // that follows the camera. Colors are re-derived from scene.fog every frame, so time of day,
 // rain and thermal vision tint the horizon the same way they tint the world.
 
-const RING_RADIUS = 200;   // inside the camera far plane (240)
-const DOME_RADIUS = 228;
+const RING_RADIUS = 200;   // base geometry radius; dynamically scaled to camera.far * 0.88
+const DOME_RADIUS = 228;   // base geometry radius; dynamically scaled to camera.far * 0.94
 // The ring is ~2400 screen pixels around at 480x360 but only ~120 tall, so 512 columns
 // stretched each texel ~4.6 px wide against ~2 px tall and every slope read as a staircase.
 // 1024x128 keeps the texels chunky, close to square and about one screen pixel tall.
@@ -134,6 +134,16 @@ function followCamera(mesh, yOffset) {
   };
 }
 
+function followHorizonRing(mesh, baseHeight) {
+  mesh.onBeforeRender = function (renderer, scene, camera) {
+    const scaleY = mesh.scale.y || 1;
+    // Anchor ring base near sea/basin level (y = 0), never floating up to camera.y - 9 at 200 m altitude
+    const baseY = Math.max(-24, Math.min(0, camera.position.y - 10));
+    mesh.position.set(camera.position.x, baseY + (baseHeight * scaleY) * 0.5, camera.position.z);
+    mesh.updateMatrixWorld();
+  };
+}
+
 export function createHorizon(scene) {
   const root = new THREE.Group();
   root.name = 'horizon';
@@ -157,11 +167,25 @@ export function createHorizon(scene) {
   const tmp = new THREE.Color();
   const hsl = { h: 0, s: 0, l: 0 };
   let lastFogHex = -1, lastHazeQ = -1, lastZenith = -1;
-  const clearFar = scene.fog ? scene.fog.far : 195;
+  let lastCameraFar = -1;
+  let curRingScale = 1;
+
+  function syncCameraFar(camera) {
+    if (!camera || !camera.far || camera.far === lastCameraFar) return;
+    lastCameraFar = camera.far;
+    const domeScale = (camera.far * 0.94) / DOME_RADIUS;
+    curRingScale = (camera.far * 0.88) / RING_RADIUS;
+    dome.scale.setScalar(domeScale);
+    for (let i = 0; i < rings.length; i++) {
+      rings[i].scale.setScalar(curRingScale);
+    }
+  }
 
   function haze() {
     // 0 on a clear day, towards 1 when weather pulls the fog in to ~60% of its clear distance
-    const clear = clearFar * (scene.userData.fogScale || 1);
+    const clear = (typeof scene.userData.baseFogFar === 'number')
+      ? scene.userData.baseFogFar
+      : (195 * (scene.userData.fogScale || 1));
     const far = scene.fog ? scene.fog.far : clear;
     return Math.min(1, Math.max(0, (clear - far) / (clear * 0.4)));
   }
@@ -214,8 +238,9 @@ export function createHorizon(scene) {
       ring.renderOrder = -10 + i;
       ring.frustumCulled = false;
       ring.userData.shade = layer.shade;
-      // base sits a little below the eye so the silhouette rises out of the ground haze
-      followCamera(ring, layer.height / 2 - 9);
+      ring.scale.setScalar(curRingScale);
+      // Anchor base to sea/basin level so high-altitude climbs never lift the horizon silhouette
+      followHorizonRing(ring, layer.height);
       root.add(ring);
       rings.push(ring);
     });
@@ -226,6 +251,7 @@ export function createHorizon(scene) {
   // recolor once per frame, piggybacking on the dome's render callback
   const follow = dome.onBeforeRender;
   dome.onBeforeRender = function (renderer, s, camera, geometry, material, group) {
+    syncCameraFar(camera);
     recolor();
     follow.call(this, renderer, s, camera, geometry, material, group);
   };

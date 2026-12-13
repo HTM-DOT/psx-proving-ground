@@ -77,6 +77,7 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
   g.setIndex(idx);
   const mesh = new THREE.Mesh(g, mats.terrain);
   mesh.name = 'terrain';
+  if (lod === 0) mesh.receiveShadow = true;
   group.add(mesh);
 
   // skirts hide cracks where a neighbour uses the other level of detail
@@ -103,7 +104,7 @@ function inChunk(x, z, cx, cz) { return Math.floor(x / SIZE) === cx && Math.floo
 function buildRoads(region, cx, cz, lod, mats, group) {
   const H = region.ground.sampleHeight;
   const paved = new Bucket(), avenue = new Bucket(), highway = new Bucket(), dirt = new Bucket(), junction = new Bucket();
-  const lift = lod === 0 ? ROAD_LIFT : 0.3;
+  const lift = lod === 0 ? ROAD_LIFT : ROAD_LIFT + 0.02;
   for (const e of region.roads.edges) {
     const pts = e.pts;
     // miter normals per polyline point
@@ -170,6 +171,7 @@ function buildRoads(region, cx, cz, lod, mats, group) {
     if (B.empty()) continue;
     const m = new THREE.Mesh(B.geometry(), mat);
     m.name = name;
+    if (lod === 0) m.receiveShadow = true;
     group.add(m);
   }
 }
@@ -213,13 +215,15 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     const spec = KIND[b.kind] || KIND.midrise;
     const family = b.kind === 'house' || b.kind === 'garage';
     let base = y0;
-    if (family) { // houses and garages stand on a low foundation; siding and windows start above it
-      const fc = [0.62, 0.6, 0.57];
-      B.concrete.box(b.x, b.z, y0, ground + FOUNDATION, b.hx + 0.06, b.hz + 0.06, b.yaw, fc, 1);
-      base = ground + FOUNDATION;
+    if (family) { // houses and garages stand on a low foundation in LOD0; LOD1 skips foundation geometry
+      if (lod === 0) {
+        const fc = [0.62, 0.6, 0.57];
+        B.concrete.box(b.x, b.z, y0, ground + FOUNDATION, b.hx + 0.06, b.hz + 0.06, b.yaw, fc, 1);
+        base = ground + FOUNDATION;
+      }
       col[0] = SIDING[b.pal || 0][0]; col[1] = SIDING[b.pal || 0][1]; col[2] = SIDING[b.pal || 0][2];
     }
-    const top = family ? base + b.h : y1;
+    const top = family ? ground + FOUNDATION + b.h : y1;
     let bucket = B.office;
     if (b.kind === 'tower') bucket = k < 0.6 ? B.glass : B.office;
     else if (b.kind === 'house') bucket = B.house;
@@ -256,19 +260,17 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         const g2 = bucket.v(b.x + ex, y1 + rise, b.z + ez, 0.5, 0.5, col);
         bucket.tri(g0, g1, g2, ex, 0, ez);
       }
-      if (b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
+      if (lod === 0 && b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
         const cu = b.hx * 0.62 * (k < 0.5 ? -1 : 1), cv = b.hz * 0.3;
         B.props.box(b.x + c * cu - s * cv, b.z + s * cu + c * cv, top + rise * 0.4, top + rise + 0.9, 0.32, 0.4, b.yaw, [0.62, 0.32, 0.24], 0.5);
       }
-      if (b.kind === 'garage') { // roll-up door and a concrete driveway out to the sidewalk
+      if (lod === 0 && b.kind === 'garage') { // roll-up door and a concrete driveway out to the sidewalk
         const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.08), fz = b.z + nz * (b.hz + 0.08);
         const P = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
         B.gdoor.face(P(-1.35, 0, ground), P(1.35, 0, ground), P(1.35, 0, ground + 2.2), P(-1.35, 0, ground + 2.2), [nx, 0, nz], WHITE);
-        if (lod === 0) {
-          const q = [P(-1.5, 0, 0), P(1.5, 0, 0), P(1.5, 5.6, 0), P(-1.5, 5.6, 0)];
-          for (const v of q) v[1] = H(v[0], v[2]) + 0.05;
-          B.drive.face(q[0], q[1], q[2], q[3], [0, 1, 0], [0.8, 0.79, 0.76], 1.5, 2.8);
-        }
+        const q = [P(-1.5, 0, 0), P(1.5, 0, 0), P(1.5, 5.6, 0), P(-1.5, 5.6, 0)];
+        for (const v of q) v[1] = H(v[0], v[2]) + 0.05;
+        B.drive.face(q[0], q[1], q[2], q[3], [0, 1, 0], [0.8, 0.79, 0.76], 1.5, 2.8);
       }
     } else {
       const t = corners.map(([px, pz]) => B.roof.v(px, y1, pz, px / 8, pz / 8, roofCol));
@@ -276,25 +278,27 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       if (b.kind === 'station') B.props.box(b.x + c * (b.hx + 5), b.z + s * (b.hx + 5), ground + 4.2, ground + 4.6, 5, b.hz + 2, b.yaw, [0.9, 0.3, 0.2]);
     }
   }
-  if (lod === 0) {
-    for (const p of chunk.props) {
-      const y = H(p.x, p.z);
-      const k = hash01(p.x, p.z);
-      if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
-      else if (p.kind === 'crane') {
-        const col = [1.2, 1.0, 0.25];
-        for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) B.metal.box(p.x + ox, p.z + oz, y, y + 26, 0.5, 0.5, 0, col);
-        B.metal.box(p.x + 6, p.z, y + 26, y + 28, 22, 1.2, 0, col);
-      } else if (p.kind === 'cone') B.props.box(p.x, p.z, y, y + 0.7, 0.2, 0.2, p.yaw, [1, 0.45, 0.1]);
-      else if (p.kind === 'barrel') B.props.box(p.x, p.z, y, y + 1.0, 0.35, 0.35, p.yaw, [0.25, 0.4, 0.65]);
-      else if (p.kind === 'sign') {
-        B.props.box(p.x, p.z, y - 0.5, y + 5.5, 0.12, 0.12, p.yaw, [0.6, 0.6, 0.62]);
-        const board = new THREE.Mesh(new THREE.PlaneGeometry(7, 1.8), mats.sign(p.label));
-        board.position.set(p.x, y + 5.2, p.z);
-        board.rotation.y = Math.atan2(-Math.cos(p.yaw), -Math.sin(p.yaw)); // faces oncoming traffic
-        board.name = 'sign';
-        group.add(board);
-      }
+  for (const p of chunk.props) {
+    const isLandmark = p.kind === 'crane' || p.kind === 'watertower' || p.kind === 'silo' || p.kind === 'chimney';
+    if (lod !== 0 && !isLandmark) continue;
+    const y = H(p.x, p.z);
+    const k = hash01(p.x, p.z);
+    if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
+    else if (p.kind === 'crane') {
+      const col = [1.2, 1.0, 0.25];
+      for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) B.metal.box(p.x + ox, p.z + oz, y, y + 26, 0.5, 0.5, 0, col);
+      B.metal.box(p.x + 6, p.z, y + 26, y + 28, 22, 1.2, 0, col);
+    } else if (p.kind === 'cone') B.props.box(p.x, p.z, y, y + 0.7, 0.2, 0.2, p.yaw, [1, 0.45, 0.1]);
+    else if (p.kind === 'barrel') B.props.box(p.x, p.z, y, y + 1.0, 0.35, 0.35, p.yaw, [0.25, 0.4, 0.65]);
+    else if (p.kind === 'sign') {
+      B.props.box(p.x, p.z, y - 0.5, y + 5.5, 0.12, 0.12, p.yaw, [0.6, 0.6, 0.62]);
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(7, 1.8), mats.sign(p.label));
+      board.position.set(p.x, y + 5.2, p.z);
+      board.rotation.y = Math.atan2(-Math.cos(p.yaw), -Math.sin(p.yaw)); // faces oncoming traffic
+      board.name = 'sign';
+      board.castShadow = true;
+      board.receiveShadow = true;
+      group.add(board);
     }
   }
   const names = { glass: mats.glass, office: mats.office, house: mats.house, siding: mats.siding, metal: mats.metal, wood: mats.wood, concrete: mats.concrete, roof: mats.roof, props: mats.props, gdoor: mats.doorGarage, drive: mats.sidewalk };
@@ -304,6 +308,10 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     if (bucket.empty()) continue;
     const m = new THREE.Mesh(bucket.geometry(), names[k]);
     m.name = 'b-' + k;
+    if (lod === 0) {
+      m.castShadow = (k !== 'drive');
+      m.receiveShadow = true;
+    }
     bgroup.add(m);
   }
   if (bgroup.children.length) group.add(bgroup);
@@ -354,6 +362,7 @@ function buildTrees(region, cx, cz, lod, mats, group) {
   const list = lod === 0 ? chunk.trees : chunk.trees.filter((_, i) => i % 2 === 0);
   const greens = [new THREE.Color(0.28, 0.45, 0.2), new THREE.Color(0.22, 0.38, 0.18), new THREE.Color(0.36, 0.48, 0.22)];
   const mesh = instanced(treeGeometry(lod), mats.foliage, list, region.ground.sampleHeight, 'trees', (t) => t.s, (t) => greens[Math.floor(hash01(t.x, t.z) * 3)]);
+  if (lod === 0) { mesh.castShadow = true; mesh.receiveShadow = true; }
   group.add(mesh);
 }
 

@@ -92,6 +92,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     });
     renderer.setPixelRatio(1);
     renderer.setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT, false);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     if (canvas && canvas.style) {
       canvas.style.imageRendering = 'pixelated';
@@ -102,24 +104,55 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(PALETTE.skyFog);
-    scene.fog = new THREE.Fog(PALETTE.skyFog, 48, 195);
+    scene.fog = new THREE.Fog(PALETTE.skyFog, 260, 680);
+    scene.userData.baseFogNear = 260;
+    scene.userData.baseFogFar = 680;
+    scene.userData.fogScale = 680 / 195;
+    scene.userData.sunOffset = { x: 78, y: 112, z: 52 };
 
-    const camera = new THREE.PerspectiveCamera(58, DEFAULT_WIDTH / DEFAULT_HEIGHT, 0.35, 240);
+    const camera = new THREE.PerspectiveCamera(58, DEFAULT_WIDTH / DEFAULT_HEIGHT, 0.35, 750);
     camera.position.set(0, 5.5, 72);
 
-    // Warm directional afternoon sun
-    const sunLight = new THREE.DirectionalLight(PALETTE.sunKey, 1.55);
+    // Warm directional afternoon sun with real PCFSoft shadow map
+    const sunLight = new THREE.DirectionalLight(PALETTE.sunKey, 0.98);
     sunLight.position.set(78, 112, 52);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 1024;
+    sunLight.shadow.mapSize.height = 1024;
+    sunLight.shadow.bias = -0.0008;
+    sunLight.shadow.normalBias = 0.04;
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 320;
+    sunLight.shadow.camera.left = -70;
+    sunLight.shadow.camera.right = 70;
+    sunLight.shadow.camera.top = 70;
+    sunLight.shadow.camera.bottom = -70;
+    sunLight.shadow.camera.updateProjectionMatrix();
     scene.add(sunLight);
+    scene.add(sunLight.target);
 
-    // Cool sky / warm earth hemisphere bounce
-    const hemiLight = new THREE.HemisphereLight(PALETTE.hemiSky, PALETTE.hemiGround, 0.88);
+    // Cool sky / warm earth hemisphere bounce (balanced to avoid blown-out facades)
+    const hemiLight = new THREE.HemisphereLight(PALETTE.hemiSky, PALETTE.hemiGround, 0.56);
     scene.add(hemiLight);
 
     // Subtle cool counter-fill so dark undersides remain readable in 5-bit color
-    const rimLight = new THREE.DirectionalLight(PALETTE.rimFill, 0.34);
+    const rimLight = new THREE.DirectionalLight(PALETTE.rimFill, 0.20);
     rimLight.position.set(-68, 44, -82);
     scene.add(rimLight);
+
+    function updateSunShadow(focusX, focusY, focusZ) {
+      // Snap in 2 m world steps to prevent shadow-edge swimming
+      const sx = Math.round((focusX || 0) * 0.5) * 2;
+      const sy = Math.round((focusY || 0) * 0.5) * 2;
+      const sz = Math.round((focusZ || 0) * 0.5) * 2;
+      const off = scene.userData.sunOffset;
+      const ox = off ? off.x : 78;
+      const oy = off ? off.y : 112;
+      const oz = off ? off.z : 52;
+      sunLight.target.position.set(sx, sy, sz);
+      sunLight.position.set(sx + ox, sy + oy, sz + oz);
+      sunLight.target.updateMatrixWorld();
+    }
 
     function setResolution(w, h) {
       const rw = Math.max(160, Math.round(w || DEFAULT_WIDTH));
@@ -136,6 +169,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       camera: camera,
       lights: { sun: sunLight, hemi: hemiLight, rim: rimLight },
       setResolution: setResolution,
+      updateSunShadow: updateSunShadow,
       setViewDistance: function (far, fogNear, fogFar) { applyViewDistance(camera, scene, far, fogNear, fogFar); }
     };
   }
@@ -146,6 +180,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     camera.far = far;
     camera.updateProjectionMatrix();
     if (scene.fog) { scene.fog.near = fogNear; scene.fog.far = fogFar; }
+    scene.userData.baseFogNear = fogNear;
+    scene.userData.baseFogFar = fogFar;
     scene.userData.fogScale = fogFar / 195;
   }
 

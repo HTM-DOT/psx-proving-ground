@@ -554,6 +554,27 @@ export function paintFloor(kind, size = 64) {
   return img;
 }
 
+/** Smooth weathered urban architectural concrete (no proving-ground crash-test crosshairs). */
+export function paintConcrete(size = 128) {
+  const img = newImg(size, size);
+  weathered(img, [154, 152, 146], 0.12, 0.07, 131);
+  // Subtle poured-concrete panel seams and form-tie dots
+  for (let y = 0; y < size; y += 32) {
+    rect(img, 0, y, size, 1, [112, 110, 106], 0.55);
+    rect(img, 0, y + 1, size, 1, [176, 174, 168], 0.28);
+  }
+  for (let x = 0; x < size; x += 64) {
+    rect(img, x, 0, 1, size, [114, 112, 108], 0.42);
+  }
+  for (let y = 16; y < size; y += 32) {
+    for (let x = 16; x < size; x += 32) {
+      rect(img, x, y, 2, 2, [104, 102, 98], 0.45);
+    }
+  }
+  applyDirectionalRelief(img, 0.22, 6, 3, 137);
+  return img;
+}
+
 /** Interior walls: plaster with a dado rail and skirting; vertex colour tints the paint. */
 export function paintWall(size = 64) {
   const img = newImg(size, size);
@@ -585,7 +606,7 @@ export function createOpenMaterials(tf) {
   const facade = (kind) => texFromImg(paintFacade(kind, 64), true);
   const propsTex = texFromImg(paintProps(64), true);
   const waterTex = texFromImg(paintWater(128), true);
-  if (waterTex) waterTex.repeat.set(48, 48);
+  if (waterTex) waterTex.repeat.set(140, 140);
   const mats = {
     terrain: makeMat({ map: texFromImg(paintGround(256), true), ...vc }),
     // the same asphalt (lanes, edge lines, wear) as the other maps' roads
@@ -593,7 +614,7 @@ export function createOpenMaterials(tf) {
     avenueRoad: makeMat({ map: texFromImg(paintMultiLaneAsphalt('avenue', 256), true), color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     highwayRoad: makeMat({ map: texFromImg(paintMultiLaneAsphalt('highway', 256), true), color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     // tinted to the road asphalt's average tone (~59 grey); 0x909094 left every crossing a dark patch
-    junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }),
+    junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
     dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     glass: makeMat({ map: facade('glass'), ...vc }),
     office: makeMat({ map: facade('office-lit'), ...vc }),
@@ -601,7 +622,7 @@ export function createOpenMaterials(tf) {
     siding: makeMat({ map: facade('siding'), ...vc }),
     metal: makeMat({ map: facade('metal'), ...vc }),
     wood: makeMat({ map: facade('wood'), ...vc }),
-    concrete: makeMat({ map: tf && tf.gridConcrete ? tf.gridConcrete : null, ...vc }),
+    concrete: makeMat({ map: texFromImg(paintConcrete(128), true), ...vc }),
     roof: makeMat({ map: texFromImg(paintRoof(128), true), ...vc }),
     props: makeMat({ map: propsTex, ...vc }),
     foliage: makeMat({ map: texFromImg(paintFoliage(64), true), ...vc, side: THREE.DoubleSide }),
@@ -609,7 +630,7 @@ export function createOpenMaterials(tf) {
     water: makeMat({ map: waterTex, color: 0xffffff, transparent: true, opacity: 0.86, depthWrite: false }),
   };
   mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
+  mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
   // atlas: repeats across (u) inside one shop type's row; rows never bleed into each other (no mipmaps)
   const shopTex = texFromImg(paintStorefrontAtlas(), true);
@@ -619,11 +640,12 @@ export function createOpenMaterials(tf) {
   mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
   mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 64, 64), false), ...vc });
   mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a });
-  mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc });
-  mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc });
-  mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet'), true), ...vc });
-  mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc });
-  mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8 });
+  mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet'), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.interiorProps = makeMat({ map: propsTex, ...vc, fog: false });
+  mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8, fog: false, side: THREE.DoubleSide });
   mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => makeMat(opts);
@@ -631,7 +653,7 @@ export function createOpenMaterials(tf) {
   mats.sign = (label) => {
     if (!signs.has(label)) {
       const map = tf && typeof tf.makeSignTexture === 'function' ? tf.makeSignTexture(label, '#1f5a34', '#f2f2ea', '#f2f2ea') : null;
-      signs.set(label, makeMat({ map, color: map ? 0xffffff : 0x2a6a3c }));
+      signs.set(label, makeMat({ map, color: map ? 0xffffff : 0x2a6a3c, side: THREE.DoubleSide }));
     }
     return signs.get(label);
   };

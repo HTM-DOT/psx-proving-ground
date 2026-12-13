@@ -240,7 +240,7 @@ export function residentsOf(door, seed) {
   const n = flats ? Math.max(5, Math.min(64, Math.round((b.hx * b.hz * 4 * floors) / 20 * (0.6 + rng() * 0.5)))) : 1 + Math.floor(rng() * 2.6);
   const out = [];
   for (let k = 0; k < n; k++) {
-    const id = door.id * 32 + k;
+    const id = door.id * 64 + k;
     out.push({ id, home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door }, role: ROLES[Math.floor(rng() * ROLES.length)], speed: 1.15 + rng() * 0.4, off: (rng() - 0.5) * 0.36, look: id });
   }
   return out;
@@ -325,12 +325,34 @@ export function stateAt(acts, m) {
   return { k: acts.length - 1, walked: Infinity };
 }
 
-/** Street furniture that people step around: circles {x, z, r}, per 8 m cell. */
+/** Street furniture, parked cars (OBB), and buildings (OBB) that people steer around & collide with, per 8 m cell. */
 export function obstacleGrid(region) {
   const S = streetscape(region), cells = new Map(), done = new Set();
-  const add = (x, z, r) => { const k = Math.floor(x / 8) + ',' + Math.floor(z / 8); if (!cells.has(k)) cells.set(k, []); cells.get(k).push({ x, z, r }); };
+  const lotSize = region.lots.size;
+  const cellKey = (gx, gz) => (gx + 8192) * 16384 + (gz + 8192);
+  const putCell = (gx, gz, obj) => {
+    const k = cellKey(gx, gz);
+    let arr = cells.get(k);
+    if (!arr) cells.set(k, (arr = []));
+    arr.push(obj);
+  };
+  const add = (x, z, r) => {
+    const obj = { x, z, r, isObb: false, _qStamp: 0 };
+    const gx0 = Math.floor((x - r) / 8), gx1 = Math.floor((x + r) / 8);
+    const gz0 = Math.floor((z - r) / 8), gz1 = Math.floor((z + r) / 8);
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
+  };
+  const addObb = (x, z, hx, hz, yaw) => {
+    const co = Math.cos(yaw), si = Math.sin(yaw);
+    const ax = Math.abs(co) * hx + Math.abs(si) * hz;
+    const az = Math.abs(si) * hx + Math.abs(co) * hz;
+    const obj = { x, z, hx, hz, yaw, co, si, r: Math.hypot(hx, hz), isObb: true, _qStamp: 0 };
+    const gx0 = Math.floor((x - ax) / 8), gx1 = Math.floor((x + ax) / 8);
+    const gz0 = Math.floor((z - az) / 8), gz1 = Math.floor((z + az) / 8);
+    for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
+  };
   function load(cx, cz) {
-    const k = cx + ',' + cz;
+    const k = (cx + 4096) * 8192 + (cz + 4096);
     if (done.has(k)) return;
     done.add(k);
     const ch = S.chunk(cx, cz);
@@ -346,15 +368,42 @@ export function obstacleGrid(region) {
         for (let q = 0; q < n; q++) { const u = (q / Math.max(1, n - 1) - 0.5) * 2 * (Math.max(sz.hx, sz.hz) - r); add(p.x + long[0] * u, p.z + long[1] * u, r); }
       }
     }
-    for (const c of ch.parked) add(c.x, c.z, 1.1);
+    // Parked cars as full OBBs matching streamer.js yaw convention
+    for (const c of ch.parked) addObb(c.x, c.z, 1.1, 2.3, c.yaw || 0);
     const lots = region.lots.get(cx, cz);
-    if (lots) for (const p of lots.props) if (p.kind === 'streetlight' || p.kind === 'trafficlight') add(p.x, p.z, 0.2);
+    if (lots) {
+      // Buildings as full OBBs matching streamer.js (-b.yaw) convention
+      for (const b of lots.buildings) addObb(b.x, b.z, b.hx, b.hz, -(b.yaw || 0));
+      for (const p of lots.props) if (p.kind === 'streetlight' || p.kind === 'trafficlight') add(p.x, p.z, 0.2);
+    }
   }
+  // Reusable zero-allocation scratch array + monotonic deduplication stamp for 3x3 cell queries
+  const nearOut = [];
+  let qStamp = 0;
   return {
     near(x, z) {
-      const cx = Math.floor(x / region.lots.size), cz = Math.floor(z / region.lots.size);
+      const cx = Math.floor(x / lotSize), cz = Math.floor(z / lotSize);
       load(cx, cz);
-      return cells.get(Math.floor(x / 8) + ',' + Math.floor(z / 8));
+      // Also ensure adjacent lot chunks are loaded when near a chunk boundary
+      const lx = x - cx * lotSize, lz = z - cz * lotSize;
+      if (lx < 24) load(cx - 1, cz); else if (lx > lotSize - 24) load(cx + 1, cz);
+      if (lz < 24) load(cx, cz - 1); else if (lz > lotSize - 24) load(cx, cz + 1);
+      const gx = Math.floor(x / 8), gz = Math.floor(z / 8);
+      qStamp++;
+      nearOut.length = 0;
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const cell = cells.get(cellKey(gx + ox, gz + oz));
+          if (!cell) continue;
+          for (let i = 0; i < cell.length; i++) {
+            const o = cell[i];
+            if (o._qStamp === qStamp) continue;
+            o._qStamp = qStamp;
+            nearOut.push(o);
+          }
+        }
+      }
+      return nearOut.length ? nearOut : null;
     },
   };
 }

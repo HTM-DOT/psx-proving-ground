@@ -253,9 +253,9 @@ export function generateLots(terrain, roads, seed, detail) {
       const yaw = Math.atan2(tz, tx);
       acc += len;
       if (!signed && acc - edgeStart > 60) {
-        const off = e.width / 2 + 3.0;
+        const off = e.width / 2 + 4.4;
         const sx = p.x + tz * off, sz = p.z - tx * off;
-        if (land(sx, sz) && clearOfRoads(ridx, { x: sx, z: sz, hx: 1.0, hz: 1.0, yaw }, 1.2)) {
+        if (land(sx, sz) && clearOfRoads(ridx, { x: sx, z: sz, hx: 1.4, hz: 1.4, yaw }, 1.2)) {
           chunk(sx, sz).props.push({ x: sx, z: sz, yaw, kind: 'sign', label: dest.name.toUpperCase() });
           signed = true;
         }

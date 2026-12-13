@@ -1314,8 +1314,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     }
 
     _resolveStaticColliders(track) {
-      if (!track || !track.colliders) return;
-      const colliders = track.colliders;
+      if (!track) return;
+      const colliders = (typeof track.collidersNear === 'function')
+        ? track.collidersNear(this.pos.x, this.pos.z)
+        : track.colliders;
+      if (!colliders) return;
       const s = this.spec;
       const minY = this.pos.y - s.halfHeight;
       const maxY = this.pos.y + s.halfHeight;

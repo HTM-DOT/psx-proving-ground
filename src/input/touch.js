@@ -1,7 +1,8 @@
 import { clamp } from '../shared/math.js';
 
-// On-screen controls for phones: drag on the left half to steer, pedals on the right,
-// icon buttons for camera / reset / x-ray. Created once from src/main.js; read every frame.
+// On-screen controls for phones: drag on the left half to steer (or 2D walk when on foot),
+// pedals on the right (or jump/interact when on foot), icon buttons for camera / reset / x-ray / door.
+// Created once from src/main.js; read every frame.
 
 /** Horizontal drag (px from where the finger landed) -> steer -1..1. */
 export function steerFromDrag(dx, range) {
@@ -19,6 +20,8 @@ const ICONS = {
   gas: '<path d="M12 4l7 9h-4v7H9v-7H5z"/>',
   brake: '<path d="M12 20l-7-9h4V4h6v7h4z"/>',
   hand: '<rect x="6" y="5" width="12" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2.4"/><text x="12" y="16" font-size="9" text-anchor="middle" font-family="monospace" font-weight="bold">P</text>',
+  jump: '<path d="M12 4l6 6h-4v6h-4v-6H6z"/><rect x="5" y="18" width="14" height="2.4"/>',
+  use: '<rect x="5" y="5" width="14" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><text x="12" y="16" font-size="10" text-anchor="middle" font-family="monospace" font-weight="bold">E</text>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="13" r="3.5"/>',
   reset: '<path d="M12 5a7 7 0 1 1-6.6 4.7" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M3 4l3 6 5-3z"/>',
   door: '<path d="M6 3h10v18H6z" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="13" cy="12" r="1.6"/><path d="M18 8l3 4-3 4"/>',
@@ -32,7 +35,7 @@ function capture(el, e) {
 }
 
 export function createTouchControls(actions, win = window) {
-  const input = { active: false, steer: 0, throttle: 0, brake: 0, handbrake: 0 };
+  const input = { active: false, steer: 0, moveY: 0, throttle: 0, brake: 0, handbrake: 0, jump: 0 };
   let root = null;
 
   function build() {
@@ -41,9 +44,11 @@ export function createTouchControls(actions, win = window) {
     root.id = 'psx-touch';
     root.innerHTML = `
       <div class="t-steer"><div class="t-knob"></div></div>
-      <button class="t-btn t-gas" aria-label="Accelerate">${svg('gas')}</button>
-      <button class="t-btn t-brake" aria-label="Brake / reverse">${svg('brake')}</button>
+      <button class="t-btn t-gas" aria-label="Accelerate / Walk forward">${svg('gas')}</button>
+      <button class="t-btn t-brake" aria-label="Brake / Walk back">${svg('brake')}</button>
       <button class="t-btn t-hand" aria-label="Handbrake">${svg('hand')}</button>
+      <button class="t-btn t-jump" aria-label="Jump">${svg('jump')}</button>
+      <button class="t-btn t-use" data-act="interact" aria-label="Interact">${svg('use')}</button>
       <div class="t-top">
         <button class="t-btn t-small" data-act="cycleCamera" aria-label="Camera">${svg('camera')}</button>
         <button class="t-btn t-small" data-act="toggleXRay" aria-label="X-ray">${svg('xray')}</button>
@@ -54,30 +59,34 @@ export function createTouchControls(actions, win = window) {
     document.body.classList.add('psx-touch');
     input.active = true;
 
-    // steering zone: the finger's landing point is the wheel centre
+    // steering / 2D walk zone: the finger's landing point is the stick centre
     const zone = root.querySelector('.t-steer');
     const knob = root.querySelector('.t-knob');
-    let steerId = null; let x0 = 0;
+    let steerId = null; let x0 = 0; let y0 = 0;
     const range = () => Math.max(60, win.innerWidth * 0.12);
     zone.addEventListener('pointerdown', (e) => {
-      steerId = e.pointerId; x0 = e.clientX; capture(zone, e);
+      steerId = e.pointerId; x0 = e.clientX; y0 = e.clientY; capture(zone, e);
       knob.style.left = e.clientX + 'px'; knob.style.top = e.clientY + 'px'; knob.classList.add('on');
     });
     zone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== steerId) return;
-      input.steer = steerFromDrag(e.clientX - x0, range());
-      knob.style.transform = `translate(-50%,-50%) translateX(${input.steer * range() * 0.5}px)`;
+      const r = range();
+      input.steer = steerFromDrag(e.clientX - x0, r);
+      const onFootMode = document.body.classList.contains('on-foot');
+      input.moveY = onFootMode ? -steerFromDrag(e.clientY - y0, r) : 0;
+      const ty = onFootMode ? (-input.moveY * r * 0.5) : 0;
+      knob.style.transform = `translate(-50%,-50%) translate(${input.steer * r * 0.5}px, ${ty}px)`;
     });
     const endSteer = (e) => {
       if (e.pointerId !== steerId) return;
-      steerId = null; input.steer = 0; knob.classList.remove('on'); knob.style.transform = '';
+      steerId = null; input.steer = 0; input.moveY = 0; knob.classList.remove('on'); knob.style.transform = '';
     };
     zone.addEventListener('pointerup', endSteer);
     zone.addEventListener('pointercancel', endSteer);
     zone.addEventListener('lostpointercapture', endSteer);
 
-    // held pedals
-    for (const [cls, key] of [['t-gas', 'throttle'], ['t-brake', 'brake'], ['t-hand', 'handbrake']]) {
+    // held pedals + jump button
+    for (const [cls, key] of [['t-gas', 'throttle'], ['t-brake', 'brake'], ['t-hand', 'handbrake'], ['t-jump', 'jump']]) {
       const b = root.querySelector('.' + cls);
       const on = (e) => { input[key] = 1; b.classList.add('down'); capture(b, e); };
       const off = () => { input[key] = 0; b.classList.remove('down'); };

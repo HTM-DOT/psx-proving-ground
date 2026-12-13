@@ -13,7 +13,21 @@ import { clamp } from '../shared/math.js';
 
   function getSpawnForIndex(track, idx) {
     if (track && track.spawns && Array.isArray(track.spawns.aiSpawns) && track.spawns.aiSpawns.length > 0) {
-      return track.spawns.aiSpawns[idx % track.spawns.aiSpawns.length];
+      const len = track.spawns.aiSpawns.length;
+      const baseSp = track.spawns.aiSpawns[idx % len];
+      const row = Math.floor(idx / len);
+      if (row === 0) return baseSp;
+      const yaw = baseSp.yaw != null ? baseSp.yaw : Math.PI;
+      const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+      const rx = -fz, rz = fx;
+      const back = row * 9.0;
+      const lat = (row % 2 === 1 ? 1 : -1) * 3.4;
+      const sx = baseSp.x - fx * back + rx * lat;
+      const sz = baseSp.z - fz * back + rz * lat;
+      const sy = (track && typeof track.getGroundInfo === 'function')
+        ? (track.getGroundInfo(sx, sz).height + 0.7)
+        : (baseSp.y || 0.75);
+      return { x: sx, y: sy, z: sz, yaw };
     }
     const base = (track && track.spawns && (track.spawns.targetParked || track.spawns.target))
       ? (track.spawns.targetParked || track.spawns.target)
@@ -28,21 +42,26 @@ import { clamp } from '../shared/math.js';
     };
   }
 
-  // Distinct AI fleet presets across the expanded 5-vehicle roster
+  // Distinct AI fleet presets across the full vehicle roster (up to 8 active AI cars)
   const AI_PRESETS = [
     { specKey: 'coupeGT', paintOverride: 'crashTest', name: 'TARGET 01' },
     { specKey: 'rally96', paintOverride: null, name: 'AI RALLY' },
     { specKey: 'pickup4x4', paintOverride: null, name: 'AI 4X4' },
-    { specKey: 'truckT65', paintOverride: null, name: 'AI CARGO' }
+    { specKey: 'truckT65', paintOverride: null, name: 'AI CARGO' },
+    { specKey: 'sedan90', paintOverride: null, name: 'AI SEDAN' },
+    { specKey: 'bus88', paintOverride: null, name: 'AI TRANSIT' },
+    { specKey: 'buggy04', paintOverride: null, name: 'AI BUGGY' },
+    { specKey: 'monster99', paintOverride: null, name: 'AI MONSTER' }
   ];
 
   const AI_MODES = ['IDLE', 'TRAFFIC', 'CHASE', 'POLICE', 'DERBY'];
 
-  // On maps with a road router (the open world), pursuers follow roads until they are close.
+  // On maps with a road router (the open world), pursuers follow roads until they are close & LOS is clear.
   function routeTarget(entry, track, tx, tz) {
     entry.routed = false;
     if (!track || !track.routeToward) return { x: tx, z: tz };
-    const goal = track.routeToward(entry, entry.sim.pos.x, entry.sim.pos.z, tx, tz);
+    const laneOff = entry.rightLaneOff || 2.6;
+    const goal = track.routeToward(entry, entry.sim.pos.x, entry.sim.pos.z, tx, tz, laneOff);
     entry.routed = goal.x !== tx || goal.z !== tz;
     return goal;
   }
@@ -138,11 +157,17 @@ import { clamp } from '../shared/math.js';
       });
       if (sim.setTuning) sim.setTuning(currentTuning);
 
-      const path = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
+      let ownPath = null;
+      if (track && typeof track.buildRoadPath === 'function') {
+        ownPath = track.buildRoadPath(spawnPos.x, spawnPos.z, idx + 1);
+      } else {
+        const sharedPath = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
+        ownPath = sharedPath.length ? sharedPath.slice() : [];
+      }
       let bestWp = 0;
       let bestD = Infinity;
-      for (let i = 0; i < path.length; i++) {
-        const d = Math.hypot(path[i].x - spawnPos.x, path[i].z - spawnPos.z);
+      for (let i = 0; i < ownPath.length; i++) {
+        const d = Math.hypot(ownPath[i].x - spawnPos.x, ownPath[i].z - spawnPos.z);
         if (d < bestD) {
           bestD = d;
           bestWp = i;
@@ -155,8 +180,12 @@ import { clamp } from '../shared/math.js';
         name: preset.name,
         visuals: visuals,
         sim: sim,
+        path: ownPath,
+        pathSeed: idx + 1,
         wpIdx: bestWp,
         laneOffset: (idx % 2 === 0 ? -1.8 : 1.8),
+        rightLaneOff: (idx % 2 === 0 ? 2.4 : 3.2),
+        reverseSign: (idx % 2 === 0 ? 1 : -1),
         stuckTimer: 0,
         reverseTimer: 0
       });
@@ -164,7 +193,7 @@ import { clamp } from '../shared/math.js';
 
     function rebuildFleet(track, count) {
       currentTrack = track;
-      desiredCount = clamp(count != null ? count : desiredCount, 0, 4);
+      desiredCount = clamp(count != null ? count : desiredCount, 0, 8);
       clearAll();
       for (let i = 0; i < desiredCount; i++) {
         spawnOne(i, track);
@@ -255,7 +284,10 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    function computeInputForAI(entry, dt, playerSim, allSims, track) {
+    const allSimsScratch = [];
+    const othersScratch = [];
+
+    function computeInputForAI(entry, dt, playerSim, allSims, track, walkers) {
       const sim = entry.sim;
       if (mode === 'IDLE') {
         return { throttle: 0, brake: 0.45, steer: 0, handbrake: 1 };
@@ -264,36 +296,145 @@ import { clamp } from '../shared/math.js';
       const spd = Math.hypot(sim.vel.x, sim.vel.z);
       if (entry.reverseTimer > 0) {
         entry.reverseTimer -= dt;
-        return { throttle: 0, brake: 0.9, steer: entry.laneOffset > 0 ? -0.8 : 0.8, handbrake: 0 };
-      }
-      if (spd < 1.0 && !sim.engineSeized) {
-        entry.stuckTimer += dt;
-        if (entry.stuckTimer > 2.2) {
-          entry.reverseTimer = 1.15;
-          entry.stuckTimer = 0;
-          return { throttle: 0, brake: 0.9, steer: 0.7, handbrake: 0 };
-        }
-      } else {
-        entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
+        return { throttle: 0, brake: 0.9, steer: 0.85 * (entry.reverseSign || 1), handbrake: 0 };
       }
 
       if (mode === 'TRAFFIC') {
-        const path = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
-        if (path.length === 0) {
+        let path = entry.path;
+        if ((!path || path.length === 0) && track) {
+          if (typeof track.buildRoadPath === 'function') {
+            entry.pathSeed = (entry.pathSeed || 1) + 7;
+            path = track.buildRoadPath(sim.pos.x, sim.pos.z, entry.pathSeed);
+            entry.path = path;
+            entry.wpIdx = 0;
+          } else {
+            const shared = (track.spawns && track.spawns.targetPath) || track.targetPath || [];
+            path = shared;
+          }
+        }
+        if (!path || path.length === 0) {
           return { throttle: 0.35, brake: 0, steer: 0.25, handbrake: 0 };
         }
-        const wp = path[entry.wpIdx % path.length];
-        const nav = computeSteerToward(sim, wp.x, wp.z);
-        if (nav.dist < 12.0) {
-          entry.wpIdx = (entry.wpIdx + 1) % path.length;
+        if (entry.wpIdx >= path.length) {
+          if (track && typeof track.buildRoadPath === 'function') {
+            entry.pathSeed = (entry.pathSeed || 1) + 13;
+            path = track.buildRoadPath(sim.pos.x, sim.pos.z, entry.pathSeed);
+            entry.path = path;
+            entry.wpIdx = 0;
+          } else {
+            entry.wpIdx = 0;
+          }
         }
-        const targetSpd = Math.abs(nav.err) > 0.65 ? 11 : 19;
+        const idx = entry.wpIdx % path.length;
+        const wp = path[idx];
+        // Compute road tangent and apply right-hand laneOffset
+        const prevWp = idx > 0 ? path[idx - 1] : wp;
+        const nextWp = idx + 1 < path.length ? path[idx + 1] : wp;
+        let segDx = nextWp.x - prevWp.x;
+        let segDz = nextWp.z - prevWp.z;
+        const segLen = Math.hypot(segDx, segDz);
+        let tx = wp.x, tz = wp.z;
+        if (segLen > 0.5 && track && typeof track.buildRoadPath === 'function') {
+          const sfx = segDx / segLen, sfz = segDz / segLen;
+          const rOff = entry.rightLaneOff || 2.6;
+          tx -= sfz * rOff;
+          tz += sfx * rOff;
+        }
+        const nav = computeSteerToward(sim, tx, tz);
+        if (nav.dist < 12.0) {
+          entry.wpIdx = entry.wpIdx + 1;
+        }
+
+        // Respect traffic lights (signalPhase) and IDM-brake behind player, other cars, and pedestrians
+        const fxCar = -Math.sin(sim.yaw || 0);
+        const fzCar = -Math.cos(sim.yaw || 0);
+        const myHL = (sim.spec && sim.spec.halfLength) ? sim.spec.halfLength : 2.3;
+        let bestGap = Infinity;
+        let leadSpd = 0;
+
+        if (track && typeof track.signalAhead === 'function') {
+          const sig = track.signalAhead(sim.pos.x, sim.pos.z, fxCar, fzCar);
+          if (sig) {
+            const stopDist = sig.dist - 10;
+            if (stopDist < bestGap) { bestGap = Math.max(0.1, stopDist); leadSpd = 0; }
+          }
+        }
+        for (let i = 0; i < allSims.length; i++) {
+          const o = allSims[i];
+          if (!o || o === sim || !o.pos) continue;
+          const dx = o.pos.x - sim.pos.x, dz = o.pos.z - sim.pos.z;
+          if (dx * dx + dz * dz > 40 * 40) continue;
+          const along = dx * fxCar + dz * fzCar;
+          if (along <= 0) continue;
+          const lat = Math.abs(dx * fzCar - dz * fxCar);
+          if (lat < 2.6) {
+            const oHL = (o.spec && o.spec.halfLength) ? o.spec.halfLength : 2.3;
+            const g = along - myHL - oHL;
+            if (g < bestGap) {
+              bestGap = g;
+              leadSpd = o.vel ? Math.max(0, o.vel.x * fxCar + o.vel.z * fzCar) : 0;
+            }
+          }
+        }
+        if (walkers) {
+          for (let i = 0; i < walkers.length; i++) {
+            const w = walkers[i];
+            if (!w) continue;
+            const dx = w.x - sim.pos.x, dz = w.z - sim.pos.z;
+            if (dx * dx + dz * dz > 34 * 34) continue;
+            const along = dx * fxCar + dz * fzCar;
+            if (along <= 0) continue;
+            const lat = Math.abs(dx * fzCar - dz * fxCar);
+            if (lat < 2.0) {
+              const g = along - myHL - 0.8;
+              if (g < bestGap) { bestGap = g; leadSpd = 0; }
+            }
+          }
+        }
+
+        let targetSpd = Math.abs(nav.err) > 0.65 ? 10.5 : 17.5;
+        let waitingForTraffic = false;
+        if (bestGap < Infinity) {
+          const safeGap = Math.max(0, bestGap - 2.5);
+          const idmSpd = safeGap <= 0.6 ? 0 : Math.min(targetSpd, Math.sqrt(2 * 4.5 * safeGap) + leadSpd * 0.5);
+          if (idmSpd < targetSpd) targetSpd = idmSpd;
+          if (bestGap < 8.0 && targetSpd < 1.5) waitingForTraffic = true;
+        }
+
+        if (!waitingForTraffic && spd < 1.0 && !sim.engineSeized) {
+          entry.stuckTimer += dt;
+          if (entry.stuckTimer > 2.2) {
+            entry.reverseSign = -(entry.reverseSign || 1);
+            entry.reverseTimer = 1.8;
+            entry.stuckTimer = 0;
+            return { throttle: 0, brake: 0.9, steer: 0.85 * entry.reverseSign, handbrake: 0 };
+          }
+        } else {
+          entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
+        }
+
+        if (targetSpd < 0.8 && spd < 1.4) {
+          return { throttle: 0, brake: 0, steer: nav.steer, handbrake: 1 };
+        }
+        const overspeed = spd - targetSpd;
         return {
-          throttle: spd < targetSpd ? 0.70 : 0.14,
-          brake: spd > targetSpd + 4 ? 0.35 : 0,
+          throttle: overspeed < 0 ? clamp((-overspeed) * 0.12 + 0.18, 0.12, 0.72) : 0,
+          brake: overspeed > 0.8 ? clamp(overspeed * 0.14, 0.15, 0.92) : 0,
           steer: nav.steer,
           handbrake: 0
         };
+      }
+
+      if (spd < 1.0 && !sim.engineSeized) {
+        entry.stuckTimer += dt;
+        if (entry.stuckTimer > 2.2) {
+          entry.reverseSign = -(entry.reverseSign || 1);
+          entry.reverseTimer = 1.8;
+          entry.stuckTimer = 0;
+          return { throttle: 0, brake: 0.9, steer: 0.85 * entry.reverseSign, handbrake: 0 };
+        }
+      } else {
+        entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
       }
 
       if (mode === 'CHASE') {
@@ -369,22 +510,28 @@ import { clamp } from '../shared/math.js';
       };
     }
 
-    function stepAll(dt, playerSim, track) {
-      const allSims = [playerSim];
+    function stepAll(dt, playerSim, track, extraSims, walkers) {
+      allSimsScratch.length = 0;
+      if (playerSim) allSimsScratch.push(playerSim);
       for (let i = 0; i < vehicles.length; i++) {
-        allSims.push(vehicles[i].sim);
+        allSimsScratch.push(vehicles[i].sim);
+      }
+      if (extraSims) {
+        for (let i = 0; i < extraSims.length; i++) {
+          if (extraSims[i]) allSimsScratch.push(extraSims[i]);
+        }
       }
 
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
         entry.routed = false; // set again by routeTarget when this frame follows roads
-        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSims, track));
-        // Pass all other vehicles so VehicleSim resolves N-vs-N car-to-car collisions cleanly
-        const others = [];
-        for (let j = 0; j < allSims.length; j++) {
-          if (allSims[j] !== entry.sim) others.push(allSims[j]);
+        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers));
+        // Pass all other vehicles (player + other AI + promoted traffic) for symmetric N-vs-N collisions
+        othersScratch.length = 0;
+        for (let j = 0; j < allSimsScratch.length; j++) {
+          if (allSimsScratch[j] !== entry.sim) othersScratch.push(allSimsScratch[j]);
         }
-        entry.sim.step(dt, inp, track, others);
+        entry.sim.step(dt, inp, track, othersScratch);
       }
     }
 

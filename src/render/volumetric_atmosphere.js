@@ -151,6 +151,13 @@ import { clamp, lerp } from '../shared/math.js';
       if (scene) scene.add(group);
     }
 
+    let indoorMode = false;
+    function setIndoorMode(on) {
+      indoorMode = !!on;
+      if (group) group.visible = !indoorMode;
+      if (rainGroup && indoorMode) rainGroup.visible = false;
+    }
+
     const state = {
       timeMode: 'day', // 'day' | 'sunset' | 'night' | 'auto'
       cycleT: 0.0,     // 0=day, 0.33=sunset, 0.66=night
@@ -184,28 +191,28 @@ import { clamp, lerp } from '../shared/math.js';
 
       for (let i = 0; i < 24; i++) {
         const cluster = new THREE.Group();
-        const cx = (rnd() - 0.5) * 320;
-        const cy = 44 + rnd() * 26;
-        const cz = (rnd() - 0.5) * 320;
+        const cx = (rnd() - 0.5) * 1040;
+        const cy = 240 + rnd() * 80;
+        const cz = (rnd() - 0.5) * 1040;
         cluster.position.set(cx, cy, cz);
 
         // 5-7 volumetric 3D puffs per cumulus cloud for true parallax & silhouette
         const puffCount = 5 + (i % 3);
         const puffs = [];
         for (let p = 0; p < puffCount; p++) {
-          const w = 18 + rnd() * 18;
-          const h = 11 + rnd() * 9;
+          const w = 44 + rnd() * 42;
+          const h = 24 + rnd() * 20;
           const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), cloudMat);
           mesh.position.set(
-            (rnd() - 0.5) * 24,
-            (rnd() - 0.35) * 6.5,
-            (rnd() - 0.5) * 16
+            (rnd() - 0.5) * 54,
+            (rnd() - 0.35) * 13,
+            (rnd() - 0.5) * 38
           );
           cluster.add(mesh);
           puffs.push(mesh);
         }
         cloudGroup.add(cluster);
-        cloudClusters.push({ group: cluster, puffs: puffs, speedX: 1.4 + rnd() * 2.2, speedZ: 0.3 + rnd() * 0.7 });
+        cloudClusters.push({ group: cluster, puffs: puffs, speedX: 1.8 + rnd() * 2.4, speedZ: 0.4 + rnd() * 0.8 });
       }
       group.add(cloudGroup);
     }
@@ -237,7 +244,7 @@ import { clamp, lerp } from '../shared/math.js';
         });
         rainMats.push({ mat: mat, tex: tex, speed: 2.8 + i * 0.8 });
         const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 12, 1, true), mat);
-        cyl.position.y = heights[i] * 0.42;
+        cyl.position.y = 0;
         rainGroup.add(cyl);
       }
       group.add(rainGroup);
@@ -259,50 +266,9 @@ import { clamp, lerp } from '../shared/math.js';
     }
     let sprayCursor = 0;
 
-    // --- 3. Persistent Ground Skidmarks & Oil/Coolant Stain Decals (Item 20) ---
-    const DECAL_CAP = 140;
-    const decals = [];
-    let decalCursor = 0;
-    const skidMat = (typeof THREE !== 'undefined')
-      ? new THREE.MeshBasicMaterial({ color: 0x16171a, transparent: true, opacity: 0.58, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 })
-      : null;
-    const oilMat = (typeof THREE !== 'undefined')
-      ? new THREE.MeshBasicMaterial({ color: 0x14181e, transparent: true, opacity: 0.68, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12 })
-      : null;
-
-    if (group && skidMat) {
-      const skidGeo = new THREE.PlaneGeometry(0.32, 1.15);
-      for (let i = 0; i < DECAL_CAP; i++) {
-        const m = new THREE.Mesh(skidGeo, skidMat);
-        m.rotation.x = -Math.PI * 0.5;
-        m.visible = false;
-        group.add(m);
-        decals.push({ mesh: m, active: false });
-      }
-    }
-
-    function addSkidDecal(x, y, z, yaw, isOil) {
-      if (decals.length === 0) return;
-      const d = decals[decalCursor];
-      decalCursor = (decalCursor + 1) % DECAL_CAP;
-      d.active = true;
-      d.mesh.material = isOil ? oilMat : skidMat;
-      d.mesh.position.set(x, y + 0.105, z);
-      d.mesh.rotation.set(-Math.PI * 0.5, 0, yaw || 0);
-      if (isOil) {
-        d.mesh.scale.set(2.4, 1.1, 1.0);
-      } else {
-        d.mesh.scale.set(1.0, 1.0, 1.0);
-      }
-      d.mesh.visible = true;
-    }
-
+    // --- 3. Skidmarks & Oil Stains are owned exclusively by realism_fx.js (VIS-02) ---
     function clearDecals() {
-      for (let i = 0; i < decals.length; i++) {
-        decals[i].active = false;
-        decals[i].mesh.visible = false;
-      }
-      decalCursor = 0;
+      // No-op retained for API compatibility with main.js
     }
 
     function setTimeMode(mode) {
@@ -320,24 +286,54 @@ import { clamp, lerp } from '../shared/math.js';
     const _cSky = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
     const _cSun = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
     const _cCloud = (typeof THREE !== 'undefined') ? new THREE.Color() : null;
-    let decalTimer = 0;
 
     function applySkyPalette(dayT, rainK) {
       if (!scene || !_cSky) return;
+      const presetActive = Boolean(scene.userData.weatherPreset) && state.timeMode !== 'auto';
+
+      // When an explicit sandbox_weather.js preset is active, preserve its sky/fog/lights
+      // and only tint clouds (plus gentle rain darkening if volumetric rain is toggled on).
+      if (presetActive) {
+        if (cloudMat) {
+          let cloudR = 1.0, cloudG = 0.99, cloudB = 0.97;
+          if (scene.userData.weatherPreset === 'sunset') {
+            cloudR = 1.0; cloudG = 0.72; cloudB = 0.54;
+          } else if (scene.userData.weatherPreset === 'night') {
+            cloudR = 0.24; cloudG = 0.28; cloudB = 0.42;
+          } else if (scene.userData.weatherPreset === 'fog') {
+            cloudR = 0.74; cloudG = 0.78; cloudB = 0.82;
+          }
+          if (rainK > 0.01) {
+            cloudR = lerp(cloudR, 0.44, rainK * 0.75);
+            cloudG = lerp(cloudG, 0.48, rainK * 0.75);
+            cloudB = lerp(cloudB, 0.54, rainK * 0.75);
+          }
+          _cCloud.setRGB(cloudR, cloudG, cloudB);
+          cloudMat.color.copy(_cCloud);
+          cloudMat.opacity = 0.80 + rainK * 0.14;
+        }
+        if (scene.fog && typeof scene.userData.weatherFogNear === 'number' && typeof scene.userData.weatherFogFar === 'number') {
+          scene.fog.near = lerp(scene.userData.weatherFogNear, scene.userData.weatherFogNear * 0.65, rainK);
+          scene.fog.far = lerp(scene.userData.weatherFogFar, scene.userData.weatherFogFar * 0.72, rainK);
+        }
+        state.isDark = dayT >= 0.42 || scene.userData.weatherPreset === 'night';
+        return;
+      }
+
       // dayT: 0 = bright afternoon day, 0.5 = golden sunset, 1.0 = moonlit night
       let skyR, skyG, skyB, sunR, sunG, sunB, sunInt, sunY, cloudR, cloudG, cloudB;
       if (dayT <= 0.5) {
         const k = dayT * 2.0;
         skyR = lerp(0.62, 0.84, k); skyG = lerp(0.70, 0.46, k); skyB = lerp(0.77, 0.34, k);
         sunR = lerp(1.00, 1.00, k); sunG = lerp(0.90, 0.56, k); sunB = lerp(0.75, 0.28, k);
-        sunInt = lerp(1.55, 1.22, k);
+        sunInt = lerp(0.98, 0.84, k);
         sunY = lerp(112, 26, k);
         cloudR = lerp(1.00, 1.00, k); cloudG = lerp(0.99, 0.72, k); cloudB = lerp(0.97, 0.54, k);
       } else {
         const k = (dayT - 0.5) * 2.0;
         skyR = lerp(0.84, 0.08, k); skyG = lerp(0.46, 0.11, k); skyB = lerp(0.34, 0.19, k);
         sunR = lerp(1.00, 0.46, k); sunG = lerp(0.56, 0.58, k); sunB = lerp(0.28, 0.84, k);
-        sunInt = lerp(1.22, 0.44, k);
+        sunInt = lerp(0.84, 0.38, k);
         sunY = lerp(26, 68, k);
         cloudR = lerp(1.00, 0.24, k); cloudG = lerp(0.72, 0.28, k); cloudB = lerp(0.54, 0.42, k);
       }
@@ -357,18 +353,21 @@ import { clamp, lerp } from '../shared/math.js';
       if (scene.background && scene.background.copy) scene.background.copy(_cSky);
       if (scene.fog) {
         scene.fog.color.copy(_cSky);
-        const fogK = scene.userData.fogScale || 1; // longer view on the open world
-        scene.fog.near = lerp(48, 22, rainK * 0.8 + (dayT > 0.7 ? 0.25 : 0)) * fogK;
-        scene.fog.far = lerp(195, 118, rainK * 0.75 + (dayT > 0.7 ? 0.2 : 0)) * fogK;
+        const fogK = scene.userData.fogScale || 1;
+        const baseNear = typeof scene.userData.baseFogNear === 'number' ? scene.userData.baseFogNear : (48 * fogK);
+        const baseFar = typeof scene.userData.baseFogFar === 'number' ? scene.userData.baseFogFar : (195 * fogK);
+        scene.fog.near = lerp(baseNear, baseNear * 0.48, rainK * 0.8 + (dayT > 0.7 ? 0.25 : 0));
+        scene.fog.far = lerp(baseFar, baseFar * 0.60, rainK * 0.75 + (dayT > 0.7 ? 0.2 : 0));
       }
       if (lights && lights.sun) {
         _cSun.setRGB(sunR, sunG, sunB);
         lights.sun.color.copy(_cSun);
         lights.sun.intensity = sunInt;
-        lights.sun.position.y = sunY;
+        if (scene.userData.sunOffset) scene.userData.sunOffset.y = sunY;
+        else lights.sun.position.y = sunY;
       }
       if (lights && lights.hemi) {
-        lights.hemi.intensity = lerp(0.88, 0.34, clamp((dayT - 0.35) / 0.65, 0, 1)) * (1 - rainK * 0.25);
+        lights.hemi.intensity = lerp(0.56, 0.26, clamp((dayT - 0.35) / 0.65, 0, 1)) * (1 - rainK * 0.25);
       }
       if (cloudMat) {
         _cCloud.setRGB(cloudR, cloudG, cloudB);
@@ -393,16 +392,30 @@ import { clamp, lerp } from '../shared/math.js';
         state.cycleT = (state.cycleT + stepDt / 48.0) % 2.0;
         dayT = state.cycleT <= 1.0 ? state.cycleT : (2.0 - state.cycleT);
       }
+      if (indoorMode) {
+        if (group) group.visible = false;
+        if (rainGroup) rainGroup.visible = false;
+        return state;
+      }
+      if (group) group.visible = true;
       applySkyPalette(dayT, state.rainIntensity);
 
-      // Drift volumetric 3D clouds & orient lobes softly toward camera
+      // Drift volumetric 3D clouds & wrap toroidally around camera (radius ±520 m)
       const windBoost = 1.0 + state.rainIntensity * 2.2;
+      const camX = camera ? camera.position.x : (playerSim ? playerSim.pos.x : 0);
+      const camZ = camera ? camera.position.z : (playerSim ? playerSim.pos.z : 0);
+      const CLOUD_R = 520;
+      const CLOUD_SPAN = 1040;
       for (let i = 0; i < cloudClusters.length; i++) {
         const cl = cloudClusters[i];
         cl.group.position.x += cl.speedX * windBoost * stepDt;
         cl.group.position.z += cl.speedZ * windBoost * stepDt;
-        if (cl.group.position.x > 170) cl.group.position.x -= 340;
-        if (cl.group.position.z > 170) cl.group.position.z -= 340;
+        const dx = cl.group.position.x - camX;
+        if (dx > CLOUD_R) cl.group.position.x -= Math.ceil((dx - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
+        else if (dx < -CLOUD_R) cl.group.position.x += Math.ceil((-CLOUD_R - dx) / CLOUD_SPAN) * CLOUD_SPAN;
+        const dz = cl.group.position.z - camZ;
+        if (dz > CLOUD_R) cl.group.position.z -= Math.ceil((dz - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
+        else if (dz < -CLOUD_R) cl.group.position.z += Math.ceil((-CLOUD_R - dz) / CLOUD_SPAN) * CLOUD_SPAN;
         if (camera) {
           for (let p = 0; p < cl.puffs.length; p++) {
             cl.puffs[p].lookAt(camera.position);
@@ -410,14 +423,15 @@ import { clamp, lerp } from '../shared/math.js';
         }
       }
 
-      // Update volumetric 3D rain curtains around player
+      // Update volumetric 3D rain curtains around camera/player including altitude Y
       if (rainGroup) {
         const showRain = state.rainIntensity > 0.03;
         rainGroup.visible = showRain;
         if (showRain) {
           const cx = playerSim ? playerSim.pos.x : (camera ? camera.position.x : 0);
+          const cy = camera ? camera.position.y : (playerSim ? playerSim.pos.y : 0);
           const cz = playerSim ? playerSim.pos.z : (camera ? camera.position.z : 0);
-          rainGroup.position.set(cx, 0, cz);
+          rainGroup.position.set(cx, cy, cz);
           for (let i = 0; i < rainMats.length; i++) {
             const rm = rainMats[i];
             if (rm.tex) {
@@ -466,25 +480,7 @@ import { clamp, lerp } from '../shared/math.js';
         }
       }
 
-      // Persistent skidmarks & oil/fuel stains on ground
-      decalTimer += stepDt;
-      if (playerSim && decalTimer >= 0.055) {
-        decalTimer = 0;
-        const spd = Math.hypot(playerSim.vel.x, playerSim.vel.z);
-        if (spd > 2.2 && playerSim.wheelSkid && playerSim.wheelWorldPos) {
-          for (let wi = 0; wi < 4; wi++) {
-            if (playerSim.wheelGrounded[wi] && playerSim.wheelSkid[wi] > 0.30) {
-              const wp = playerSim.wheelWorldPos[wi];
-              addSkidDecal(wp.x, wp.y, wp.z, playerSim.yaw, false);
-            }
-          }
-        }
-        if ((playerSim.oilLeak > 0.28 || playerSim.fuelLeak > 0.28) && Math.random() < 0.45) {
-          const gy = (track && typeof track.getGroundInfo === 'function')
-            ? track.getGroundInfo(playerSim.pos.x, playerSim.pos.z).height : 0;
-          addSkidDecal(playerSim.pos.x, gy, playerSim.pos.z, playerSim.yaw, true);
-        }
-      }
+      // Skidmarks & oil stains handled exclusively by realism_fx.js (VIS-02)
 
       return state;
     }
@@ -492,6 +488,7 @@ import { clamp, lerp } from '../shared/math.js';
     return {
       setTimeMode: setTimeMode,
       setRainActive: setRainActive,
+      setIndoorMode: setIndoorMode,
       clearDecals: clearDecals,
       update: update,
       getState: function () { return state; }

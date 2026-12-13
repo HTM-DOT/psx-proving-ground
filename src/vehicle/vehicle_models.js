@@ -2223,6 +2223,23 @@ import { clamp, lerp } from '../shared/math.js';
     createLampPanel('taillightL', 'RL', -hw * 0.58, lampYRear, zTail + 0.01, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
     createLampPanel('taillightR', 'RR', hw * 0.58, lampYRear, zTail + 0.01, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
 
+    // White reverse light lenses inboard of the taillights (lit when ls.reverse > 0.5)
+    const reverseLightMats = [];
+    for (let side = -1; side <= 1; side += 2) {
+      const revMat = trackExteriorMat(makePSX({
+        color: 0xd8dde4,
+        emissive: 0xffffff,
+        emissiveIntensity: 0.0,
+        usePhong: true,
+        shininess: 60
+      }), false);
+      const revLens = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.03), revMat);
+      revLens.position.set(side * hw * 0.33, lampYRear, zTail + 0.025);
+      revLens.name = side < 0 ? 'reverseLightL' : 'reverseLightR';
+      chassisGroup.add(revLens);
+      reverseLightMats.push(revMat);
+    }
+
     // Front Grille (zone 'FC')
     const grilleMat = trackExteriorMat(makePSX({
       map: tf.radiatorFin || null,
@@ -2424,6 +2441,7 @@ import { clamp, lerp } from '../shared/math.js';
           ax: (Math.random() - 0.5) * 5.2,
           ay: (Math.random() - 0.5) * 4.8,
           az: (Math.random() - 0.5) * 5.2,
+          baseGroundY: Math.max(0, root.position.y - 0.55),
           life: 24.0
         };
       }
@@ -2993,7 +3011,10 @@ import { clamp, lerp } from '../shared/math.js';
         sd.group.rotation.x += sd.ax * stepDt;
         sd.group.rotation.y += sd.ay * stepDt;
         sd.group.rotation.z += sd.az * stepDt;
-        const floorY = 0.42;
+        const sampledGroundY = (typeof s.groundSampler === 'function')
+          ? s.groundSampler(sd.group.position.x, sd.group.position.z)
+          : (typeof s.groundY === 'number' && Number.isFinite(s.groundY) ? s.groundY : (sd.baseGroundY !== undefined ? sd.baseGroundY : 0));
+        const floorY = Math.max(0.42, sampledGroundY + 0.42);
         if (sd.group.position.y < floorY) {
           sd.group.position.y = floorY;
           sd.vy = Math.abs(sd.vy) * 0.26;
@@ -3006,14 +3027,14 @@ import { clamp, lerp } from '../shared/math.js';
         if (sd.life <= 0) clearSplitRearDebris();
       }
 
-      // Per-lamp destructible short-circuit flicker & brake-light modulation
+      // Per-lamp destructible short-circuit flicker, brake-light & reverse-light modulation
       if (s.lightStates) {
         const ls = s.lightStates;
-        const frontVals = [ls.hlL !== undefined ? ls.hlL : 1, ls.hlR !== undefined ? ls.hlR : 1];
-        const rearVals = [ls.tlL !== undefined ? ls.tlL : 1, ls.tlR !== undefined ? ls.tlR : 1];
         const brakeBoost = (ls.brake || 0) > 0.15 ? 1.55 : 0.72;
+        const reverseOn = (ls.reverse || 0) > 0.5;
         for (let i = 0; i < 2; i++) {
-          const fv = frontVals[i];
+          const fv = i === 0 ? (ls.hlL !== undefined ? ls.hlL : 1) : (ls.hlR !== undefined ? ls.hlR : 1);
+          const rv = i === 0 ? (ls.tlL !== undefined ? ls.tlL : 1) : (ls.tlR !== undefined ? ls.tlR : 1);
           const beamOn = headlightsOn && fv > 0.05;
           if (headlights[i]) {
             headlights[i].visible = beamOn;
@@ -3028,8 +3049,11 @@ import { clamp, lerp } from '../shared/math.js';
           }
           const lrRear = lightRecords[i + 2];
           if (lrRear && lrRear.mat) {
-            const rv = rearVals[i];
             lrRear.mat.emissiveIntensity = rv > 0.05 ? (brakeBoost * rv) : 0.0;
+          }
+          if (reverseLightMats[i]) {
+            const revIntact = !lrRear || !lrRear.shattered;
+            reverseLightMats[i].emissiveIntensity = (reverseOn && revIntact && rv > 0.05) ? (1.85 * rv) : 0.0;
           }
         }
       }

@@ -473,3 +473,57 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   color: #f0ead6; font: bold 13px "Courier New", monospace; letter-spacing: 2px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000;
 }
 @media (pointer: coarse) { #psx-clock { top: 206px; right: 8px; width: 90px; font-size: 11px; } }
+
+/* ---- compact PSX HUD default (HUD-01: <= 15% viewport coverage) ---- */
+.hud-compact-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.hud-mini-btn {
+  padding: 4px 8px;
+  background: #1e242b;
+  color: #f0ead6;
+  border: 2px solid #8a95a2;
+  border-right-color: #2b323b;
+  border-bottom-color: #101318;
+  border-radius: 2px;
+  outline: 1px solid #090b0d;
+  box-shadow: 2px 2px 0 #090b0d;
+  font-family: "Courier New", Consolas, monospace;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 #000;
+}
+.hud-mini-btn:hover { filter: brightness(1.16); }
+.hud-mini-btn:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 #090b0d; }
+.hud-mini-btn.active {
+  background: #463210;
+  color: #ffe28a;
+  border-color: #f5b832;
+  border-right-color: #8c5c10;
+  border-bottom-color: #5a3808;
+}
+body:not(.psx-hud-full) .hud-tl > canvas { display: none; }
+body:not(.psx-hud-full):not(.psx-sandbox-open) .hud-tile-grid { display: none; }
+body:not(.psx-hud-full) .hud-tr { display: none; }
+body:not(.psx-hud-full) .hud-br { display: none; }
+body:not(.psx-hud-full):not(.psx-warn-active) .hud-bl { display: none; }
+body:not(.psx-hud-full) .hud-tc { transform: translateX(-50%) scale(0.82); transform-origin: top center; }
+body:not(.psx-hud-full) #psx-minimap { top: 10px; right: 12px; width: 128px; height: 128px; }
+body:not(.psx-hud-full) #psx-clock { top: 144px; right: 12px; width: 128px; font-size: 11px; }
+body:not(.psx-hud-full).psx-sandbox-open .sb-drawer { top: 162px; }
+body:not(.psx-hud-full) .sb-drawer { top: 42px; }
+
+/* ---- on-foot mobile touch layout (FOOT-04) ---- */
+#psx-touch .t-jump, #psx-touch .t-use { display: none; }
+body.on-foot #psx-touch .t-hand { display: none; }
+body.on-foot #psx-touch .t-jump { display: grid; right: 122px; bottom: 130px; width: 84px; height: 64px; border-radius: 4px; }
+body.on-foot #psx-touch .t-use { display: grid; right: 18px; bottom: 166px; width: 92px; height: 52px; border-radius: 4px; }
+
+body.psx-hud-full .sb-drawer { top: 226px; }
+
+body.on-foot .hud-tc, body.on-foot .hud-tr, body.on-foot .hud-br, body.on-foot .hud-bl { display: none !important; }

@@ -13,11 +13,13 @@ const C = {
   white: [0.92, 0.9, 0.86], counter: [0.55, 0.36, 0.22], darkWood: [0.36, 0.24, 0.16], metal: [0.62, 0.64, 0.66],
   darkMetal: [0.3, 0.31, 0.33], red: [0.72, 0.2, 0.16], vinyl: [0.62, 0.16, 0.14], black: [0.12, 0.12, 0.13],
   green: [0.3, 0.5, 0.3], cream: [0.9, 0.84, 0.7], blue: [0.24, 0.36, 0.56], sofa: [0.42, 0.5, 0.36],
+  hay: [0.78, 0.66, 0.32], crate: [0.64, 0.48, 0.28], oil: [0.18, 0.42, 0.66], amber: [0.88, 0.62, 0.18],
 };
 const WALL_TINT = {
   diner: [1.0, 0.92, 0.86], grocery: [0.92, 1.0, 0.94], pharmacy: [0.94, 0.98, 1.0], laundry: [0.9, 0.96, 1.0],
   hardware: [1.0, 0.96, 0.86], barber: [0.86, 0.94, 1.0], bar: [0.62, 0.5, 0.46], video: [0.74, 0.7, 0.9],
   books: [0.96, 0.9, 0.8], cafe: [1.0, 0.94, 0.84], home: [0.96, 0.92, 0.84], lobby: [0.9, 0.9, 0.88],
+  station: [0.94, 0.96, 0.92], warehouse: [0.78, 0.8, 0.82], barn: [0.68, 0.5, 0.36], garage: [0.8, 0.82, 0.8],
 };
 const GOODS = {
   grocery: [[0.85, 0.2, 0.15], [0.95, 0.8, 0.2], [0.3, 0.6, 0.25], [0.9, 0.9, 0.85], [0.9, 0.5, 0.15]],
@@ -25,6 +27,20 @@ const GOODS = {
   hardware: [[0.85, 0.5, 0.1], [0.35, 0.35, 0.38], [0.7, 0.15, 0.1], [0.2, 0.35, 0.6], [0.8, 0.75, 0.3]],
   video: [[0.12, 0.12, 0.14], [0.8, 0.2, 0.2], [0.2, 0.3, 0.7], [0.9, 0.8, 0.2]],
   books: [[0.55, 0.15, 0.12], [0.18, 0.3, 0.5], [0.25, 0.45, 0.25], [0.8, 0.7, 0.5], [0.3, 0.2, 0.15]],
+  station: [[0.9, 0.2, 0.16], [0.2, 0.5, 0.85], [0.95, 0.8, 0.18], [0.25, 0.65, 0.3], [0.92, 0.92, 0.9]],
+};
+
+const KEEPER_META = {
+  station: { role: 'ATTENDANT', service: 'repair', line: 'ATTENDANT: TANK TOPPED & ENGINE SERVICED.' },
+  garage: { role: 'MECHANIC', service: 'repair', line: 'MECHANIC: CHASSIS TUNED & RADIATOR PATCHED.' },
+  warehouse: { role: 'FOREMAN', service: 'repair', line: 'FOREMAN: SPARE PARTS FITTED. GOOD TO ROLL.' },
+  barn: { role: 'FARMHAND', service: 'chat', line: 'FARMHAND: WATCH THE DIRT ROADS AFTER RAIN.' },
+  diner: { role: 'COOK', service: 'chat', line: 'COOK: FRESH COFFEE ON THE COUNTER.' },
+  cafe: { role: 'BARISTA', service: 'chat', line: 'BARISTA: QUIET DAY OUT ON THE AVENUE.' },
+  bar: { role: 'BARTENDER', service: 'chat', line: 'BARTENDER: LONG DRIVE? STAY DRY IN HERE.' },
+  barber: { role: 'BARBER', service: 'chat', line: 'BARBER: TAKE A SEAT, NO WAIT TODAY.' },
+  lobby: { role: 'RECEPTION', service: 'chat', line: 'RECEPTION: ALL FLOORS CLEAR TODAY.' },
+  default: { role: 'CLERK', service: 'chat', line: 'CLERK: WELCOME IN. TAKE A LOOK AROUND.' },
 };
 
 /**
@@ -34,9 +50,21 @@ const GOODS = {
  */
 export function buildInterior(door, mats, groundY) {
   const b = door.building, rng = makeRng((door.id * 2654435761) >>> 0);
-  const kind = door.use === 'shop' ? door.shop.type : door.use === 'home' && b.kind === 'house' ? 'home' : 'lobby';
-  const W = Math.max(3, Math.min(7.5, b.hx - 0.4)), D = Math.max(3.2, Math.min(7, b.hz - 0.4));
-  const H = kind === 'lobby' ? 3.6 : 3.0;
+  const kind = door.use === 'shop' ? door.shop.type
+    : door.use === 'station' ? 'station'
+      : door.use === 'warehouse' ? 'warehouse'
+        : door.use === 'barn' ? 'barn'
+          : door.use === 'garage' ? 'garage'
+            : door.use === 'home' && b.kind === 'house' ? 'home'
+              : 'lobby';
+  const isLarge = kind === 'warehouse' || kind === 'barn';
+  const W = kind === 'garage'
+    ? Math.max(2.6, Math.min(4.2, (b.hx || 2.8) + 0.8))
+    : Math.max(3.2, Math.min(isLarge ? 8.5 : 7.5, (b.hx || 5) - 0.4));
+  const D = kind === 'garage'
+    ? Math.max(3.4, Math.min(5.2, (b.hz || 3.4) + 0.6))
+    : Math.max(3.2, Math.min(isLarge ? 7.8 : 7.0, (b.hz || 5) - 0.4));
+  const H = isLarge ? 4.2 : kind === 'lobby' || kind === 'station' ? 3.5 : 3.0;
   const floorY = groundY - POCKET_DEPTH;
   const group = new THREE.Group();
   group.name = 'interior';
@@ -50,35 +78,45 @@ export function buildInterior(door, mats, groundY) {
 
   const floor = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), dr = new Bucket();
   const colliders = [];
-  const solid = (x, z, hx, hz, h) => {
+  const solid = (x, z, hx, hz, h, label = 'furniture') => {
     const p = toWorld(x, z);
-    colliders.push({ cx: p.x, cz: p.z, cy: floorY + h / 2, hy: h / 2, hx, hz, yaw, solid: true, label: 'furniture' }); // the group's turn: local x lies along (cos yaw, -sin yaw)
+    colliders.push({ cx: p.x, cz: p.z, cy: floorY + h / 2, hy: h / 2, hx, hz, yaw, solid: true, label });
   };
   const box = (x, z, y0, y1, hx, hz, col, block = true) => { stuff.box(x, z, y0, y1, hx, hz, 0, col); if (block) solid(x, z, hx, hz, y1); };
 
-  // shell: floor, ceiling, four walls facing in
-  const fm = kind === 'home' ? 'wood' : kind === 'lobby' || kind === 'bar' || kind === 'video' ? 'carpet' : 'tile';
-  // the sun still lights a pocket room from above: floors and walls are toned down to read as indoors
-  floor.face([-W, 0, -D], [W, 0, -D], [W, 0, D], [-W, 0, D], [0, 1, 0], [0.64, 0.62, 0.58], W / 1.5, D / 1.5);
-  glow.face([-W, H, -D], [W, H, -D], [W, H, D], [-W, H, D], [0, -1, 0], [0.42, 0.42, 0.4]); // ceiling, lit by its own lamps
-  const tint = (WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.82);
+  // shell: floor, ceiling, four walls facing in (closed box, zero sky leak)
+  const fm = (kind === 'home' || kind === 'barn') ? 'wood'
+    : (kind === 'lobby' || kind === 'bar' || kind === 'video') ? 'carpet'
+      : 'tile';
+  floor.face([-W, 0, -D], [W, 0, -D], [W, 0, D], [-W, 0, D], [0, 1, 0], [0.76, 0.74, 0.7], W / 1.5, D / 1.5);
+  glow.face([-W, H, -D], [W, H, -D], [W, H, D], [-W, H, D], [0, -1, 0], [0.46, 0.45, 0.42]); // ceiling
+  const tint = (WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.88);
   const wall = (a, b2, n) => walls.face([a[0], 0, a[1]], [b2[0], 0, b2[1]], [b2[0], H, b2[1]], [a[0], H, a[1]], n, tint, Math.hypot(b2[0] - a[0], b2[1] - a[1]) / 2.4, H / 2.4);
   wall([-W, -D], [W, -D], [0, 0, 1]);
   wall([-W, D], [W, D], [0, 0, -1]);
   wall([-W, -D], [-W, D], [1, 0, 0]);
   wall([W, -D], [W, D], [-1, 0, 0]);
-  for (const [x, z, hx, hz] of [[0, -D - 0.2, W, 0.2], [0, D + 0.2, W, 0.2], [-W - 0.2, 0, 0.2, D], [W + 0.2, 0, 0.2, D]]) solid(x, z, hx, hz, H);
-  // ceiling lights and, in shops, the shop windows either side of the door
-  for (let x = -W + 2; x <= W - 2; x += 4) for (let z = -D + 2; z <= D - 2; z += 4) glow.face([x - 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z + 0.25], [x - 0.5, H - 0.02, z + 0.25], [0, -1, 0], [1, 1, 0.95]);
-  if (kind !== 'home') for (const sg of [-1, 1]) {
-    const x0 = sg * 1.4, x1 = sg * (W - 0.4);
-    if (Math.abs(x1) - Math.abs(x0) > 0.8) glow.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [0.42, 0.52, 0.6]);
-  } else for (const sg of [-1, 1]) {
-    const x0 = sg * 1.8, x1 = sg * 3.0;
-    if (W > 3.4) glow.face([x0, 1.0, D - 0.02], [x1, 1.0, D - 0.02], [x1, 2.2, D - 0.02], [x0, 2.2, D - 0.02], [0, 0, -1], [0.45, 0.54, 0.62]);
+  for (const [x, z, hx, hz] of [[0, -D - 0.2, W, 0.2], [0, D + 0.2, W, 0.2], [-W - 0.2, 0, 0.2, D], [W + 0.2, 0, 0.2, D]]) solid(x, z, hx, hz, H, 'wall');
+
+  // ceiling light fixtures
+  for (let x = -W + 2; x <= W - 2; x += 4) for (let z = -D + 2; z <= D - 2; z += 4) {
+    glow.face([x - 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z + 0.25], [x - 0.5, H - 0.02, z + 0.25], [0, -1, 0], [1, 0.98, 0.9]);
   }
+  if (kind !== 'home' && kind !== 'warehouse' && kind !== 'barn' && kind !== 'garage') {
+    for (const sg of [-1, 1]) {
+      const x0 = sg * 1.4, x1 = sg * (W - 0.4);
+      if (Math.abs(x1) - Math.abs(x0) > 0.8) glow.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [0.42, 0.52, 0.6]);
+    }
+  } else if (kind === 'home') {
+    for (const sg of [-1, 1]) {
+      const x0 = sg * 1.8, x1 = sg * 3.0;
+      if (W > 3.4) glow.face([x0, 1.0, D - 0.02], [x1, 1.0, D - 0.02], [x1, 2.2, D - 0.02], [x0, 2.2, D - 0.02], [0, 0, -1], [0.45, 0.54, 0.62]);
+    }
+  }
+
   // the way out
-  const dw = kind === 'home' ? 0.5 : kind === 'lobby' ? 0.9 : 0.9, dh = kind === 'home' ? 2.1 : kind === 'lobby' ? 2.6 : 2.5;
+  const dw = kind === 'home' ? 0.5 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 1.1 : 0.9;
+  const dh = kind === 'home' ? 2.1 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 2.6 : 2.5;
   dr.face([dw, 0, D - 0.03], [-dw, 0, D - 0.03], [-dw, dh, D - 0.03], [dw, dh, D - 0.03], [0, 0, -1], [1, 1, 1]);
   stuff.box(0, D - 0.4, 0.002, 0.012, dw + 0.3, 0.4, 0, [0.3, 0.26, 0.22]); // doormat
 
@@ -108,9 +146,9 @@ export function buildInterior(door, mats, groundY) {
   const table = (x, z, r, top) => { stuff.prism(x, z, 0, 0.72, 0.06, 6, C.darkMetal); stuff.prism(x, z, 0.72, 0.76, r, 8, top || C.white); solid(x, z, r * 0.8, r * 0.8, 0.76); };
 
   if (goods) {
-    // a counter by the door with the till, aisles of shelving down the room
+    // a counter by the door with the till, aisles of shelving down the room (shops & service stations)
     const cx = -W + 1.3, cz = D - 2.0;
-    box(cx, cz, 0, 1.0, 0.9, 0.45, C.counter);
+    box(cx, cz, 0, 1.0, 0.9, 0.45, kind === 'station' ? C.red : C.counter);
     stuff.box(cx, cz, 1.0, 1.25, 0.25, 0.2, 0, C.darkMetal);
     glow.face([cx - 0.18, 1.12, cz + 0.205], [cx + 0.18, 1.12, cz + 0.205], [cx + 0.18, 1.22, cz + 0.205], [cx - 0.18, 1.22, cz + 0.205], [0, 0, 1], [0.4, 1, 0.5]);
     keeper = { x: cx - 0.2, z: cz - 0.9, yaw: Math.PI, look: door.id * 3 + 1 };
@@ -121,10 +159,70 @@ export function buildInterior(door, mats, groundY) {
       shelfRow(x, -0.8, 0.32, Math.max(0.8, D * 0.5), 1.75, false);
     }
     shelfRow(0, -D + 0.4, W - 0.6, 0.3, 2.1, true);
-    if (kind === 'grocery') for (let z = -D + 1.6; z < D - 2.6; z += 1.3) { // fridges down the right wall
+    if (kind === 'grocery' || kind === 'station') for (let z = -D + 1.6; z < D - 2.6; z += 1.3) { // fridges down the right wall
       box(W - 0.45, z, 0, 2.0, 0.42, 0.6, C.white);
       glow.face([W - 0.88, 0.2, z - 0.55], [W - 0.88, 0.2, z + 0.55], [W - 0.88, 1.85, z + 0.55], [W - 0.88, 1.85, z - 0.55], [-1, 0, 0], [0.7, 0.9, 1]);
     }
+    if (kind === 'station') {
+      // tire rack & oil drums near back-left corner
+      for (let t = 0; t < 3; t++) stuff.prism(-W + 0.65, -D + 1.4 + t * 0.85, 0, 0.72, 0.32, 8, C.black);
+      solid(-W + 0.65, -D + 2.25, 0.4, 1.2, 0.75);
+    }
+  } else if (kind === 'warehouse') {
+    // industrial storage warehouse: pallet racks, wooden crates, oil drums, foreman desk
+    const deskX = -W + 1.4, deskZ = D - 2.1;
+    box(deskX, deskZ, 0, 0.85, 0.85, 0.45, C.darkMetal);
+    glow.face([deskX - 0.22, 0.95, deskZ + 0.1], [deskX + 0.22, 0.95, deskZ + 0.1], [deskX + 0.22, 1.25, deskZ + 0.1], [deskX - 0.22, 1.25, deskZ + 0.1], [0, 0, 1], [0.35, 0.9, 0.6]);
+    keeper = { x: deskX - 0.15, z: deskZ - 0.85, yaw: Math.PI, look: door.id * 3 + 2 };
+    // back cargo racks
+    for (let x = -W + 1.6; x <= W - 1.6; x += 2.8) {
+      box(x, -D + 0.75, 0, 2.8, 1.1, 0.55, C.darkMetal);
+      stuff.box(x - 0.4, -D + 0.75, 0.1, 1.1, 0.45, 0.45, 0, C.crate);
+      stuff.box(x + 0.45, -D + 0.75, 1.4, 2.3, 0.45, 0.45, 0, C.crate);
+    }
+    // central crate stacks (keep spawn at x=0, z=D-1.1 clear)
+    for (const sx of [-W + 1.4, W - 1.5]) {
+      for (let z = -D + 2.8; z < D - 2.8; z += 2.2) {
+        box(sx, z, 0, 1.05, 0.55, 0.55, C.crate);
+        if (rng() < 0.65) stuff.box(sx + 0.05, z, 1.05, 1.9, 0.46, 0.46, 0, C.crate);
+      }
+    }
+    // oil drums along right front wall
+    for (let k = 0; k < 3; k++) {
+      const dz = D - 2.2 - k * 0.9;
+      if (dz > -D + 1.2) {
+        stuff.prism(W - 0.7, dz, 0, 0.95, 0.3, 8, k === 1 ? C.red : C.oil);
+        solid(W - 0.7, dz, 0.32, 0.32, 0.95);
+      }
+    }
+  } else if (kind === 'barn') {
+    // rural barn: timber support columns, hay bales, feed bins, workbench & farmhand
+    for (const sx of [-W + 1.6, W - 1.6]) {
+      for (let z = -D + 1.8; z <= D - 2.4; z += 3.0) {
+        box(sx, z, 0, H, 0.16, 0.16, C.darkWood);
+      }
+    }
+    // hay bales stacked left & back
+    for (let z = -D + 1.2; z < D - 2.6; z += 1.6) {
+      box(-W + 0.75, z, 0, 0.75, 0.55, 0.65, C.hay);
+      if (rng() < 0.7) stuff.box(-W + 0.75, z, 0.75, 1.45, 0.5, 0.6, 0, C.hay);
+    }
+    box(0, -D + 0.85, 0, 0.9, Math.min(2.6, W - 2.2), 0.6, C.hay);
+    // workbench & feed bin on the right
+    box(W - 0.75, -D + 2.2, 0, 0.9, 0.5, 1.2, C.darkWood);
+    stuff.box(W - 0.75, -D + 2.2, 0.9, 1.15, 0.3, 0.5, 0, C.red); // toolbox
+    keeper = { x: W - 1.8, z: -D + 2.2, yaw: -Math.PI / 2, look: door.id * 3 + 3 };
+  } else if (kind === 'garage') {
+    // residential / service garage: back workbench, tool chest, tire stack, oil cans, mechanic
+    box(0, -D + 0.55, 0, 0.92, Math.min(2.0, W - 0.6), 0.42, C.darkWood);
+    stuff.box(-0.6, -D + 0.55, 0.92, 1.25, 0.32, 0.22, 0, C.red); // toolbox
+    box(-W + 0.5, -D + 1.6, 0, 1.5, 0.35, 0.5, C.red); // rolling tool cabinet
+    // spare tire stack on right
+    for (let t = 0; t < 3; t++) stuff.prism(W - 0.55, -D + 1.5, t * 0.26, (t + 1) * 0.26, 0.34, 8, C.black);
+    solid(W - 0.55, -D + 1.5, 0.36, 0.36, 0.8);
+    // wall shelf on right
+    box(W - 0.38, 0.2, 0, 1.6, 0.28, 0.85, C.darkMetal);
+    keeper = { x: -0.2, z: -D + 1.45, yaw: Math.PI, look: door.id * 3 + 4 };
   } else if (kind === 'diner' || kind === 'cafe' || kind === 'bar') {
     // the counter along the back with stools, tables in the front
     const cz = -D + 1.5;
@@ -195,23 +293,44 @@ export function buildInterior(door, mats, groundY) {
     box(0, 1.2, 0, 0.45, 1.0, 0.25, C.darkWood);
   }
 
+  // Solid collider around the keeper so the player cannot walk through them (INT-03)
+  if (keeper) {
+    solid(keeper.x, keeper.z, 0.36, 0.36, 1.75, 'keeper');
+  }
+
   const add = (B, mat, name) => { if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mat); m.name = name; group.add(m); } };
   add(floor, fm === 'wood' ? mats.floorWood : fm === 'carpet' ? mats.floorCarpet : mats.floorTile, 'floor');
   add(walls, mats.wall, 'walls');
-  add(stuff, mats.props, 'furniture');
+  add(stuff, mats.interiorProps || mats.props, 'furniture');
   add(glow, mats.glow, 'lights');
-  add(dr, kind === 'home' ? mats.doorHouse : kind === 'lobby' ? mats.doorLobby : mats.doorShop, 'exit-door');
+  const doorMat = kind === 'home' ? mats.doorHouse
+    : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? (mats.doorGarage || mats.doorLobby)
+      : kind === 'lobby' ? mats.doorLobby
+        : mats.doorShop;
+  add(dr, doorMat, 'exit-door');
 
-  const kw = keeper ? { ...toWorld(keeper.x, keeper.z), yaw: keeper.yaw + yaw, look: keeper.look } : null;
+  // Dedicated warm interior lighting so rooms are well-lit day or night (INT-01)
+  const ambLight = new THREE.AmbientLight(0xfff4e2, 0.50);
+  ambLight.name = 'interior-ambient';
+  group.add(ambLight);
+  const ceilLight = new THREE.PointLight(0xfff1d6, 1.05, isLarge ? 30 : 22);
+  ceilLight.position.set(0, H - 0.35, 0);
+  ceilLight.name = 'interior-point';
+  group.add(ceilLight);
+
+  const km = KEEPER_META[kind] || KEEPER_META.default;
+  const kw = keeper
+    ? { ...toWorld(keeper.x, keeper.z), yaw: keeper.yaw + yaw, look: keeper.look, role: km.role, service: km.service, line: km.line }
+    : null;
   const spawn = { ...toWorld(0, D - 1.1), yaw: yaw }; // facing into the room (-local Z)
   const exit = toWorld(0, D - 0.3);
-  // cameras in the two front corners, high up, like a fixed security view
+  // cameras in the two front corners (kept for compatibility/tests)
   const cams = [toWorld(-W + 0.9, D - 0.8), toWorld(W - 0.9, D - 0.8)];
   return {
     kind, group, colliders, floorY, spawn, exit, keeper: kw, label: door.label || '',
     cameras: cams.map((c) => ({ x: c.x, y: floorY + H - 0.3, z: c.z })),
     centre: { x: ox, z: oz }, size: { W, D, H }, yaw,
-    getGroundInfo: () => ({ height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: 'tarmac', grip: 1 }),
+    getGroundInfo: () => ({ height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: 'tarmac', grip: 1, indoor: true }),
     dispose() { group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh) m.geometry.dispose(); }); },
   };
 }

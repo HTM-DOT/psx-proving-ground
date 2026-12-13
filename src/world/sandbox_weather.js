@@ -13,11 +13,11 @@ import { registry } from '../registry.js';
       fogNear: 52,
       fogFar: 225,
       sunColor: 0xfff0d4,
-      sunIntensity: 1.25,
+      sunIntensity: 0.98,
       sunPos: [65, 95, 45],
       hemiSky: 0x9ab4cc,
       hemiGround: 0x4b443a,
-      hemiIntensity: 0.72,
+      hemiIntensity: 0.56,
       headlights: false,
       rain: false,
       gripScale: 1.0,
@@ -31,11 +31,11 @@ import { registry } from '../registry.js';
       fogNear: 44,
       fogFar: 205,
       sunColor: 0xff9a52,
-      sunIntensity: 1.38,
+      sunIntensity: 1.05,
       sunPos: [-110, 28, -55],
       hemiSky: 0xd98a64,
       hemiGround: 0x35252e,
-      hemiIntensity: 0.65,
+      hemiIntensity: 0.50,
       headlights: true,
       rain: false,
       gripScale: 1.0,
@@ -44,16 +44,16 @@ import { registry } from '../registry.js';
     night: {
       id: 'night',
       label: 'NIGHT',
-      sky: 0x111827,
-      fogColor: 0x131b2b,
+      sky: 0x0b101d,
+      fogColor: 0x0e1526,
       fogNear: 24,
       fogFar: 138,
-      sunColor: 0x7a96c8,
-      sunIntensity: 0.55,
+      sunColor: 0x5c78ad,
+      sunIntensity: 0.24,
       sunPos: [-45, 75, 60],
-      hemiSky: 0x263552,
-      hemiGround: 0x101318,
-      hemiIntensity: 0.42,
+      hemiSky: 0x202d46,
+      hemiGround: 0x181d26,
+      hemiIntensity: 0.34,
       headlights: true,
       rain: false,
       gripScale: 0.98,
@@ -139,13 +139,27 @@ import { registry } from '../registry.js';
       const p = WEATHER_PRESETS[weatherId] || WEATHER_PRESETS.day;
       current = p;
       if (scene) {
-        scene.background = new THREE.Color(p.sky);
+        if (scene.background && scene.background.setHex) scene.background.setHex(p.sky);
+        else scene.background = new THREE.Color(p.sky);
+        scene.userData.weatherPreset = p.id;
         if (scene.fog) {
           scene.fog.color.setHex(p.fogColor);
-          const f = scaledFog(p, scene.userData.fogScale || 1);
-          scene.fog.near = f.near;
-          scene.fog.far = f.far;
+          let near, far;
+          if (typeof scene.userData.baseFogNear === 'number' && typeof scene.userData.baseFogFar === 'number') {
+            near = scene.userData.baseFogNear * (p.fogNear / WEATHER_PRESETS.day.fogNear);
+            far = scene.userData.baseFogFar * (p.fogFar / WEATHER_PRESETS.day.fogFar);
+          } else {
+            const f = scaledFog(p, scene.userData.fogScale || 1);
+            near = f.near;
+            far = f.far;
+          }
+          scene.fog.near = near;
+          scene.fog.far = far;
+          scene.userData.weatherFogNear = near;
+          scene.userData.weatherFogFar = far;
         }
+        if (!scene.userData.sunOffset) scene.userData.sunOffset = { x: p.sunPos[0], y: p.sunPos[1], z: p.sunPos[2] };
+        else { scene.userData.sunOffset.x = p.sunPos[0]; scene.userData.sunOffset.y = p.sunPos[1]; scene.userData.sunOffset.z = p.sunPos[2]; }
       }
       if (lights && lights.sun) {
         lights.sun.color.setHex(p.sunColor);
@@ -157,12 +171,18 @@ import { registry } from '../registry.js';
         lights.hemi.groundColor.setHex(p.hemiGround);
         lights.hemi.intensity = p.hemiIntensity;
       }
-      rainCanvas.style.display = p.rain ? 'block' : 'none';
+      rainCanvas.style.display = (p.rain && !indoorMode) ? 'block' : 'none';
       return p;
     }
 
+    let indoorMode = false;
+    function setIndoorMode(on) {
+      indoorMode = !!on;
+      rainCanvas.style.display = (current.rain && !indoorMode) ? 'block' : 'none';
+    }
+
     function update(dt, speedKmh) {
-      if (!current.rain) return;
+      if (!current.rain || indoorMode) return;
       rctx.clearRect(0, 0, RW, RH);
       rctx.strokeStyle = 'rgba(195, 218, 238, 0.52)';
       rctx.lineWidth = 1;
@@ -189,6 +209,7 @@ import { registry } from '../registry.js';
       PRESETS: WEATHER_PRESETS,
       apply: apply,
       update: update,
+      setIndoorMode: setIndoorMode,
       getCurrent: function () { return current; }
     };
   }
@@ -317,7 +338,9 @@ import { registry } from '../registry.js';
       { label: '1 AI', value: 1 },
       { label: '2 AI', value: 2 },
       { label: '3 AI', value: 3 },
-      { label: '4 AI', value: 4 }
+      { label: '4 AI', value: 4 },
+      { label: '6 AI', value: 6 },
+      { label: '8 AI', value: 8 }
     ], function (v) { if (callbacks.onSelectAICount) callbacks.onSelectAICount(v); });
 
     addSection('AI MODE', 'aiMode', [

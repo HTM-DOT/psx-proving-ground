@@ -165,10 +165,12 @@ export function makeCurbQuery(roads) {
       }
     }
   }
+  const CURB_RAMP = 0.30; // 30 cm chamfered smoothstep ramp (eliminates discontinuous curb impact spike)
   return function curbAt(x, z, roadHit) {
     if (roadHit) return 0;
     const list = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
     if (!list) return 0;
+    let best = 0;
     for (let n = 0; n < list.length; n++) {
       const g = list[n];
       let t = ((x - g.ax) * g.dx + (z - g.az) * g.dz) / g.L2;
@@ -179,9 +181,13 @@ export function makeCurbQuery(roads) {
       const s = lat > 0 ? 1 : -1;
       const a = g.I.cum[g.i - 1] + t * g.L;
       if (a < g.I.trim.a[s] || a > g.I.len - g.I.trim.b[s]) continue;
-      return CURB;
+      const distIn = d - g.I.hw;
+      if (distIn >= CURB_RAMP) return CURB;
+      const k = distIn / CURB_RAMP;
+      const h = CURB * (k * k * (3 - 2 * k));
+      if (h > best) best = h;
     }
-    return 0;
+    return best;
   };
 }
 
@@ -207,7 +213,9 @@ const NAMES = ['ROSA', 'MILLER', 'KING', 'SUNNY', 'BLUE MOON', 'CORNER', 'GOLDEN
  * Deterministic from the building and the region seed.
  */
 export function buildingUse(b, seed) {
-  if (b.e == null || !b.f) return null;
+  const freeStanding = b.kind === 'station' || b.kind === 'barn';
+  if (!freeStanding && (b.e == null || !b.f)) return null;
+  const face = b.f || 1;
   const k = hash2i(Math.round(b.x * 4), Math.round(b.z * 4), seed ^ 0x5ee7) / 4294967296;
   const k2 = hash2i(Math.round(b.z * 4), Math.round(b.x * 4), seed ^ 0x1d00) / 4294967296;
   let use = null;
@@ -215,6 +223,10 @@ export function buildingUse(b, seed) {
   else if (b.kind === 'shop') use = k < 0.86 ? 'shop' : 'home';
   else if (b.kind === 'midrise') use = k < 0.55 ? 'shop' : 'home';
   else if (b.kind === 'tower') use = k < 0.3 ? 'shop' : k < 0.7 ? 'offices' : 'home';
+  else if (b.kind === 'station') use = 'station';
+  else if (b.kind === 'warehouse') use = 'warehouse';
+  else if (b.kind === 'barn') use = 'barn';
+  else if (b.kind === 'garage') use = 'garage';
   if (!use) return null;
   let shop = null;
   if (use === 'shop') {
@@ -224,14 +236,23 @@ export function buildingUse(b, seed) {
     const word = T.words[Math.floor(hash01(b.z, b.x, seed ^ 0x9a4) * T.words.length)];
     shop = { type, name: (nm.length < 6 && hash01(b.x, b.z, 77) < 0.5 ? nm + "'S " : nm + ' ') + word };
   }
-  // door along the street front: shops off-centre, homes centred, towers in the middle
+  // door along the street front: shops off-centre, homes/industrial centred
   const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
   const span = Math.max(0, b.hx - 1.6);
   const u = use === 'shop' ? (hash01(b.x, b.z, seed ^ 0x77) - 0.5) * 1.4 * span : 0;
-  const v = b.f * b.hz;
-  const nx = -s * b.f, nz = c * b.f; // outward normal of the front face
-  const door = { x: b.x + c * u - s * v, z: b.z + s * u + c * v, nx, nz, u, w: use === 'shop' || b.kind === 'tower' ? 1.8 : 1.0 };
-  return { use, shop, door, label: shop ? shop.name : use === 'offices' ? 'OFFICES' : use === 'home' ? (b.kind === 'house' ? 'HOUSE' : 'APARTMENTS') : '' };
+  const v = face * b.hz;
+  const nx = -s * face, nz = c * face; // outward normal of the front face
+  const w = (use === 'warehouse' || use === 'barn' || use === 'garage') ? 2.2 : (use === 'shop' || use === 'station' || b.kind === 'tower') ? 1.8 : 1.0;
+  const door = { x: b.x + c * u - s * v, z: b.z + s * u + c * v, nx, nz, u, w };
+  const label = shop ? shop.name
+    : use === 'station' ? 'SERVICE STATION'
+    : use === 'warehouse' ? 'WAREHOUSE'
+    : use === 'barn' ? 'BARN'
+    : use === 'garage' ? 'GARAGE'
+    : use === 'offices' ? 'OFFICES'
+    : use === 'home' ? (b.kind === 'house' ? 'HOUSE' : 'APARTMENTS')
+    : '';
+  return { use, shop, door, label };
 }
 
 // ---- street furniture ---------------------------------------------------------------------------
@@ -328,8 +349,9 @@ export function streetscape(region) {
     }
     if (gu != null && rng() < 0.55) { // the family car on the driveway, nose to the garage
       const p = at(gu, 3.1);
-      if (free(p.x, p.z, 1.6)) {
-        bucket(p.x, p.z).parked.push({ x: p.x, z: p.z, yaw: Math.atan2(d.nx, d.nz) + (rng() - 0.5) * 0.06, shape: rng() < 0.6 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });
+      const carYaw = Math.atan2(d.nx, d.nz) + (rng() - 0.5) * 0.06;
+      if (free(p.x, p.z, 1.6) && !hitsBuilding(p.x, p.z, 0.9) && clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.92, hz: 2.3, yaw: carYaw }, 0.1)) {
+        bucket(p.x, p.z).parked.push({ x: p.x, z: p.z, yaw: carYaw, shape: rng() < 0.6 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });
         take(p.x, p.z, 2.0);
       }
     }
@@ -395,10 +417,19 @@ export function streetscape(region) {
     take(x, z, sz.r != null ? sz.r : Math.hypot(sz.hx, sz.hz) * 0.8);
     return p;
   }
-  const tryPut = (kind, x, z, yaw, r, extra) => (free(x, z, r) ? put(kind, x, z, yaw, extra) : null);
+  const tryPut = (kind, x, z, yaw, r, extra) => {
+    if (!free(x, z, r)) return null;
+    if (kind !== 'manhole') {
+      const hr = Math.min(r, 0.35);
+      if (hitsBuilding(x, z, hr)) return null;
+      if (!clearOfRoads(ridx, { x, z, hx: hr, hz: hr, yaw: yaw || 0 }, 0.05)) return null;
+    }
+    return put(kind, x, z, yaw, extra);
+  };
 
   // signalized intersections: one traffic light per incoming approach on the right-hand sidewalk corner
   const signalNodes = new Set();
+  const trafficLights = [];
   for (const [id, list] of L.atNode) {
     const n = roads.nodes[id];
     if (!n || list.length < 4) continue;
@@ -414,7 +445,8 @@ export function streetscape(region) {
       if (!e || !clearOfRoads(ridx, { x: c.x, z: c.z, hx: 0.22, hz: 0.22, yaw: 0 }, 0.25)) continue;
       const [dx, dz] = L.outDir(e, id);
       const yaw = Math.atan2(-dx, dz); // local +Z faces oncoming traffic; mast arm (-X) overhangs the lane
-      tryPut('trafficlight', c.x, c.z, yaw, 0.55, { nodeId: id });
+      const tl = tryPut('trafficlight', c.x, c.z, yaw, 0.55, { nodeId: id, adx: -dx, adz: -dz });
+      if (tl) trafficLights.push(tl);
     }
   }
 
@@ -518,7 +550,7 @@ export function streetscape(region) {
             if (rng() < 0.18) run = !run;
             if (!run || Math.abs(a - busA) < 9) continue;
             const p = P(a + (rng() - 0.5) * 0.6, I.hw - 1.35 + rng() * 0.1);
-            if (!free(p.x, p.z, 1.8)) continue;
+            if (!free(p.x, p.z, 1.8) || hitsBuilding(p.x, p.z, 0.95)) continue;
             const yaw = Math.atan2(-p.tx * s, -p.tz * s) + (rng() - 0.5) * 0.05; // facing its lane's travel
             bucket(p.x, p.z).parked.push({ x: p.x, z: p.z, yaw, shape: rng() < 0.72 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });
             take(p.x, p.z, 2.0);
@@ -577,6 +609,7 @@ export function streetscape(region) {
     doors: allDoors,
     layout: L,
     signalNodes,
+    trafficLights,
   };
   streetCache.set(region, out);
   return out;
