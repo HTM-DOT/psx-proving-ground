@@ -245,6 +245,10 @@ export const PROP_SIZE = {
   bench: { hx: 0.9, hz: 0.3 }, bin: { r: 0.32 }, newsbox: { r: 0.3 }, planter: { r: 0.45, solid: true, h: 0.7 }, board: { r: 0.3 },
   table: { r: 0.9 }, crates: { r: 0.6 }, bags: { r: 0.5 }, bikeRack: { hx: 0.9, hz: 0.2 }, wheelieBin: { r: 0.35 },
   ac: { r: 0.3 }, manhole: { r: 0.4 }, lawnTree: { r: 0.4, solid: true, h: 7 }, parked: { hx: 0.92, hz: 2.3, solid: true, h: 1.5 },
+  // yards
+  picket: { hx: 1.0, hz: 0.06, solid: true, h: 1.0 }, hedge: { hx: 1.0, hz: 0.4, solid: true, h: 1.1 }, lowWall: { hx: 1.0, hz: 0.2, solid: true, h: 0.7 },
+  shrub: { r: 0.5 }, flowerbed: { hx: 1.0, hz: 0.32 }, shed: { hx: 1.3, hz: 1.1, solid: true, h: 2.2 }, swing: { hx: 1.5, hz: 0.6, solid: true, h: 2.2 },
+  bbq: { r: 0.3 }, clothesline: { hx: 2.0, hz: 0.45 },
 };
 
 const streetCache = new WeakMap();
@@ -277,6 +281,80 @@ export function streetscape(region) {
     return true;
   }
   function take(x, z, r) { const k = okey(x, z); if (!occ.has(k)) occ.set(k, []); occ.get(k).push({ x, z, r }); }
+
+  // every building in a 32 m grid, so garden things never end up inside a neighbour's house
+  const bgrid = new Map();
+  for (const key of lots.keys()) {
+    for (const b of lots.get(...key.split(',').map(Number)).buildings) {
+      const r = Math.hypot(b.hx, b.hz);
+      for (let i = Math.floor((b.x - r) / 32); i <= Math.floor((b.x + r) / 32); i++) for (let j = Math.floor((b.z - r) / 32); j <= Math.floor((b.z + r) / 32); j++) {
+        const k = i + ',' + j; if (!bgrid.has(k)) bgrid.set(k, []); bgrid.get(k).push(b);
+      }
+    }
+  }
+  function hitsBuilding(x, z, r) {
+    const list = bgrid.get(Math.floor(x / 32) + ',' + Math.floor(z / 32));
+    if (list) for (const b of list) {
+      const c = Math.cos(b.yaw), s = Math.sin(b.yaw), dx = x - b.x, dz = z - b.z;
+      if (Math.abs(c * dx + s * dz) < b.hx + r && Math.abs(-s * dx + c * dz) < b.hz + r) return true;
+    }
+    return false;
+  }
+
+  /**
+   * A family house's yard: a fence, hedge or low wall behind the sidewalk with a gate at the path
+   * and a gap at the driveway, a car on some driveways, shrubs and flowers along the house, and
+   * a shed, swing, grill or washing line out the back.
+   */
+  function yard(d, I, rng) {
+    const b = d.building, hc = Math.cos(b.yaw), hs = Math.sin(b.yaw);
+    const at = (u, out) => ({ x: b.x + hc * u + d.nx * (b.hz + out), z: b.z + hs * u + d.nz * (b.hz + out) });
+    const yaw = b.f > 0 ? b.yaw : b.yaw + Math.PI; // local +Z of a yard prop faces the street
+    const fenceOut = d.lat - (I.hw + I.sw + 0.45);
+    const style = hash01(b.x, b.z, seed ^ 0xfe9);
+    const kind = style < 0.34 ? 'picket' : style < 0.62 ? 'hedge' : style < 0.76 ? 'lowWall' : null;
+    const gu = b.garage ? b.garage * (b.hx + 0.1 + 1.75) : null;
+    const gaps = [[-0.95, 0.95]];
+    if (gu != null) gaps.push([gu - 1.75, gu + 1.75]);
+    if (kind && fenceOut > 1.5) {
+      const left = -(b.hx + 2.4) - (b.garage === -1 ? 3.6 : 0), right = b.hx + 2.4 + (b.garage === 1 ? 3.6 : 0);
+      const v = Math.floor(hash01(b.z, b.x, seed ^ 0xfea) * 3);
+      for (let u = left; u + 2 <= right + 0.01; u += 2) {
+        if (gaps.some(([g0, g1]) => u < g1 && u + 2 > g0)) continue;
+        const p = at(u + 1, fenceOut);
+        if (hitsBuilding(p.x, p.z, 0.3) || !clearOfRoads(ridx, { x: p.x, z: p.z, hx: 1.0, hz: 0.3, yaw: b.yaw }, 0.1)) continue;
+        tryPut(kind, p.x, p.z, yaw, 0.3, { v });
+      }
+    }
+    if (gu != null && rng() < 0.55) { // the family car on the driveway, nose to the garage
+      const p = at(gu, 3.1);
+      if (free(p.x, p.z, 1.6)) {
+        bucket(p.x, p.z).parked.push({ x: p.x, z: p.z, yaw: Math.atan2(d.nx, d.nz) + (rng() - 0.5) * 0.06, shape: rng() < 0.6 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });
+        take(p.x, p.z, 2.0);
+      }
+    }
+    // planting along the front of the house, clear of the porch
+    for (let u = -b.hx + 1.1; u <= b.hx - 1.1; u += 2.1 + rng() * 0.6) {
+      if (Math.abs(u) < 1.9) continue;
+      const p = at(u, 0.55);
+      if (rng() < 0.45) tryPut('flowerbed', p.x, p.z, yaw, 0.2, { v: Math.floor(rng() * 4) });
+      else tryPut('shrub', p.x, p.z, rng() * 6, 0.3, { v: Math.floor(rng() * 4) });
+    }
+    // out the back
+    const back = (u, out) => ({ x: b.x + hc * u - d.nx * (b.hz + out), z: b.z + hs * u - d.nz * (b.hz + out) });
+    const things = [
+      { k: 'shed', chance: 0.45, r: 1.6, u: () => (rng() < 0.5 ? -1 : 1) * (b.hx - 1.2), out: 4.2 },
+      { k: 'swing', chance: 0.3, r: 1.7, u: () => (rng() - 0.5) * b.hx, out: 6.0 },
+      { k: 'clothesline', chance: 0.3, r: 1.4, u: () => (rng() - 0.5) * b.hx, out: 3.4 },
+      { k: 'bbq', chance: 0.35, r: 0.5, u: () => (rng() < 0.5 ? -1 : 1) * 1.8, out: 1.4 },
+    ];
+    for (const { k, chance, r, u, out } of things) {
+      if (rng() > chance) continue;
+      const p = back(u(), out + rng() * 0.8);
+      if (hitsBuilding(p.x, p.z, r) || !clearOfRoads(ridx, { x: p.x, z: p.z, hx: r, hz: r, yaw: 0 }, 0.5)) continue;
+      tryPut(k, p.x, p.z, yaw + (k === 'bbq' ? rng() * 6 : 0), r, { v: Math.floor(rng() * 3) });
+    }
+  }
 
   // doors first so street furniture leaves doorways and curb paths clear
   const doorsByEdge = new Map();
@@ -455,6 +533,7 @@ export function streetscape(region) {
           if (rng() < 0.45) { const p = P(d.a - 2.2 + rng() * 0.6, I.hw + 0.62); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.3, hz: 0.3, yaw: 0 }, 0.1)) tryPut('wheelieBin', p.x, p.z, yRoad + (rng() - 0.5) * 0.4, 0.35, { v: Math.floor(rng() * 3) }); }
           if (rng() < 0.65) { const p = P(d.a + (rng() < 0.5 ? -3.2 : 3.2), I.hw + I.sw + 0.4 + 1.6 + rng() * 1.6); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.4, hz: 0.4, yaw: 0 }, 0.2)) tryPut('lawnTree', p.x, p.z, rng() * 6, 1.5, { s: 0.8 + rng() * 0.4, g: Math.floor(rng() * 3) }); }
         }
+        for (const d of doors) if (d.building.kind === 'house') yard(d, I, rng);
         if (a1 - a0 > 40 && rng() < 0.6) { const a = a0 + 4 + rng() * (a1 - a0 - 8); const p = P(a, I.hw + 0.4); if (clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.25, hz: 0.25, yaw: 0 }, 0.15)) tryPut('hydrant', p.x, p.z, rng() * 6, 1.5); }
       }
     }

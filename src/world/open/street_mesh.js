@@ -122,16 +122,18 @@ function buildFronts(region, cx, cz, mats, group) {
         for (const sg of [-1, 1]) awn.face(at(au + sg * aw, 0.05, gy + 3.15), at(au + sg * aw, 1.5, gy + 2.6), at(au + sg * aw, 1.5, gy + 2.3), at(au + sg * aw, 0.05, gy + 2.6), [c * sg, 0, s * sg], col, 0.5, 0.5);
       }
     } else if (house) {
-      dHouse.face(at(-0.5, 0.05, gy), at(0.5, 0.05, gy), at(0.5, 0.05, gy + 2.1), at(-0.5, 0.05, gy + 2.1), F, WHITE);
-      trim.box(fx + nx * 0.45, fz + nz * 0.45, gy - 0.1, gy + 0.18, 0.9, 0.45, b.yaw, [0.62, 0.6, 0.56], 0.5); // step
-      trim.box(fx + nx * 0.55, fz + nz * 0.55, gy + 2.35, gy + 2.45, 1.0, 0.55, b.yaw, [0.85, 0.83, 0.78], 0.5); // porch roof
-      for (const sg of [-1, 1]) trim.box(fx + c * sg * 0.85 + nx * 1.0, fz + s * sg * 0.85 + nz * 1.0, gy, gy + 2.35, 0.05, 0.05, b.yaw, [0.9, 0.9, 0.86]);
-      lamps.box(fx + c * 0.7 + nx * 0.08, fz + s * 0.7 + nz * 0.08, gy + 1.8, gy + 2.0, 0.06, 0.06, b.yaw, [1.5, 1.35, 0.9]);
+      const fy = gy + 0.35; // the house stands on a 35 cm foundation: a porch deck and two steps up to the door
+      dHouse.face(at(-0.5, 0.09, fy), at(0.5, 0.09, fy), at(0.5, 0.09, fy + 2.1), at(-0.5, 0.09, fy + 2.1), F, WHITE);
+      trim.box(fx + nx * 0.75, fz + nz * 0.75, gy - 0.1, fy, 1.3, 0.75, b.yaw, [0.66, 0.64, 0.6], 0.5); // porch deck
+      trim.box(fx + nx * 1.75, fz + nz * 1.75, gy - 0.1, gy + 0.17, 0.7, 0.25, b.yaw, [0.62, 0.6, 0.56], 0.5); // step
+      trim.box(fx + nx * 0.8, fz + nz * 0.8, fy + 2.4, fy + 2.5, 1.45, 0.85, b.yaw, [0.85, 0.83, 0.78], 0.5); // porch roof
+      for (const sg of [-1, 1]) trim.box(fx + c * sg * 1.25 + nx * 1.45, fz + s * sg * 1.25 + nz * 1.45, fy, fy + 2.4, 0.06, 0.06, b.yaw, [0.94, 0.94, 0.9]);
+      lamps.box(fx + c * 0.75 + nx * 0.12, fz + s * 0.75 + nz * 0.12, fy + 1.8, fy + 2.0, 0.06, 0.06, b.yaw, [1.5, 1.35, 0.9]);
       // a path across the yard to the sidewalk
       const L = S.layout.info.get(d.edge);
       const reach = L ? d.lat - (L.hw + L.sw) : 4;
       if (reach > 0.5) {
-        const p0 = at(-0.55, 0.9, 0), p1 = at(0.55, 0.9, 0), p2 = at(0.55, reach + 0.1, 0), p3 = at(-0.55, reach + 0.1, 0);
+        const p0 = at(-0.55, 1.95, 0), p1 = at(0.55, 1.95, 0), p2 = at(0.55, reach + 0.1, 0), p3 = at(-0.55, reach + 0.1, 0);
         for (const q of [p0, p1, p2, p3]) q[1] = H(q[0], q[2]) + 0.05;
         walk.face(p0, p1, p2, p3, [0, 1, 0], [0.6, 0.58, 0.55], 0.7, reach / SLAB);
       }

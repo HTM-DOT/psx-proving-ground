@@ -38,7 +38,7 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
           if (p.kind === 'streetlight') streetLamps++;
           if (p.kind === 'trafficlight') trafficLights++;
           if (p.kind === 'streetlight' || p.kind === 'trafficlight' || p.kind === 'stopSign' || p.kind === 'hydrant' || p.kind === 'shelter') {
-            if (!clearOfRoads(ridx, p.x, p.z, 0.15, 0.15, 0, 0.05)) onRoadStreet++;
+            if (!clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.15, hz: 0.15, yaw: 0 }, 0.05)) onRoadStreet++;
           }
         }
       }
@@ -48,12 +48,12 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
         const [cx, cz] = key.split(',').map(Number);
         const ch = region.lots.get(cx, cz);
         for (const p of ch.props) {
-          if (p.kind === 'fence' || p.kind === 'sign' || p.kind === 'cone' || p.kind === 'barrel') {
-            if (!clearOfRoads(ridx, p.x, p.z, 0.15, 0.15, 0, 0.05)) onRoadLots++;
+          if (p.kind === 'sign' || p.kind === 'cone' || p.kind === 'barrel') {
+            if (!clearOfRoads(ridx, { x: p.x, z: p.z, hx: 0.15, hz: 0.15, yaw: 0 }, 0.05)) onRoadLots++;
           }
         }
         for (const s of ch.sites) {
-          if (!clearOfRoads(ridx, s.x, s.z, s.radius * 0.4, s.radius * 0.4, 0, 0.5)) badSites++;
+          if (!clearOfRoads(ridx, { x: s.x, z: s.z, hx: s.radius * 0.4, hz: s.radius * 0.4, yaw: 0 }, 0.5)) badSites++;
         }
       }
 
@@ -99,10 +99,6 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
       const [cx, cz] = key.split(',').map(Number);
       const ch = region.lots.get(cx, cz);
       for (const p of ch.props) {
-        if (!foundFence && p.kind === 'fence') {
-          st.update(p.x, p.z, 0);
-          if (st.colliders.some((c) => c.solid && c.label === 'fence')) foundFence = true;
-        }
         if (!foundCrane && p.kind === 'crane') {
           st.update(p.x, p.z, 0);
           if (st.colliders.some((c) => c.solid && c.label === 'crane')) foundCrane = true;
@@ -110,6 +106,15 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
         if (foundFence && foundCrane) break;
       }
       if (foundFence && foundCrane) break;
+    }
+    // garden fences, hedges and walls in front of family houses stop cars and people
+    const S = streetscape(region);
+    for (const key of region.lots.keys()) {
+      const [cx, cz] = key.split(',').map(Number);
+      const p = S.chunk(cx, cz).props.find((q) => q.kind === 'picket' || q.kind === 'hedge' || q.kind === 'lowWall');
+      if (!p) continue;
+      st.update(p.x, p.z, 0);
+      if (st.colliders.some((c) => c.solid && c.label === p.kind && Math.hypot(c.cx - p.x, c.cz - p.z) < 0.01)) { foundFence = true; break; }
     }
     expect(foundFence).toBe(true);
     expect(foundCrane).toBe(true);

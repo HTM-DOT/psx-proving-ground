@@ -127,6 +127,17 @@ export function generateLots(terrain, roads, seed, detail) {
     chunk(bestX, bestZ).sites.push(s);
   }
 
+  /** A family house: a wide bungalow or a two-storey, its siding and roof colours, maybe a garage. */
+  function houseSpec(step) {
+    const two = rng() < 0.55;
+    return {
+      kind: 'house', step, storeys: two ? 2 : 1,
+      hx: two ? 4.6 + rng() * 1.6 : 5.6 + rng() * 1.6, hz: two ? 4.3 + rng() * 1.0 : 4.4 + rng() * 1.0,
+      h: two ? 5.7 : 3.1, pal: Math.floor(rng() * 8), roof: Math.floor(rng() * 5), chimney: rng() < 0.35,
+      garage: rng() < 0.6 ? (rng() < 0.5 ? -1 : 1) : 0,
+    };
+  }
+
   // gadget sites first so buildings leave them open and sites never land on roads
   const cAng = rng() * Math.PI * 2;
   addSite('plaza', metro.x + 58, metro.z + 58, 26);
@@ -153,8 +164,7 @@ export function generateLots(terrain, roads, seed, detail) {
         let spec = null;
         if (isMetroRoad && r < 600) spec = { kind: 'tower', hx: 11 + rng() * 8, hz: 11 + rng() * 8, h: 48 + rng() * 80, step: 42 };
         else if (isMetroRoad && r < 1050) spec = { kind: 'midrise', hx: 8.5 + rng() * 6, hz: 8 + rng() * 6, h: 14 + rng() * 22, step: 32 };
-        else if (isMetroRoad && r < 1400) spec = { kind: 'house', hx: 6 + rng() * 2.5, hz: 5.5 + rng() * 2, h: 6 + rng() * 3.2, step: 26 };
-        else if (village && e.kind === 'street') spec = { kind: 'house', hx: 6 + rng() * 2.5, hz: 5.5 + rng() * 2, h: 6 + rng() * 3.2, step: 28 };
+        else if ((isMetroRoad && r < 1400) || (village && e.kind === 'street')) spec = houseSpec(isMetroRoad && r < 1400 ? 26 : 28);
         else if (inPort || inInd) spec = { kind: 'warehouse', hx: 16 + rng() * 14, hz: 11 + rng() * 9, h: 9 + rng() * 6, step: 54 };
         if (!spec) { t += 40; continue; }
         for (const side of [-1, 1]) {
@@ -162,13 +172,12 @@ export function generateLots(terrain, roads, seed, detail) {
           const off = e.width / 2 + (spec.kind === 'house' ? 7.5 : 3) + spec.hz;
           // e: the edge it fronts; f: which local-z face looks at that road (its street front)
           const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind, e: e.id, f: -side };
-          if (tryBuilding(b) && spec.kind === 'house') {
-            // front fence just behind the residential sidewalk, verified clear of cross streets
-            const fo = e.width / 2 + 2.4;
-            const fx = mx - tz * fo * side, fz = mz + tx * fo * side;
-            if (clearOfRoads(ridx, { x: fx, z: fz, hx: 4.5, hz: 0.25, yaw }, 0.8)) {
-              chunk(fx, fz).props.push({ x: fx, z: fz, yaw, kind: 'fence' });
-            }
+          if (spec.kind === 'house') Object.assign(b, { storeys: spec.storeys, pal: spec.pal, roof: spec.roof, chimney: spec.chimney });
+          if (tryBuilding(b) && spec.kind === 'house' && spec.garage) {
+            // an attached single garage beside the house, its door flush with the house front
+            const gs = spec.garage, gu = gs * (spec.hx + 0.1 + 1.75), goff = off - spec.hz + 3.0;
+            const g = { x: mx + tx * gu - tz * goff * side, z: mz + tz * gu + tx * goff * side, hx: 1.75, hz: 3.0, yaw, h: 2.6, kind: 'garage', e: e.id, f: -side, pal: spec.pal, roof: spec.roof };
+            if (tryBuilding(g, 1.2, 0.3)) b.garage = gs; // which side (along the house's x axis) it stands on
           }
         }
         t += spec.step;

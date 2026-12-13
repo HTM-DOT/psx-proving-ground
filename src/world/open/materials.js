@@ -227,7 +227,8 @@ const FACADE = {
   glass: { wall: '#2a3440', glass: '#5d7f9c', frame: '#1a1f26', lit: '#f2e4a8' },
   office: { wall: '#a89a88', glass: '#34404c', frame: '#6e6458', lit: '#f0d890' },
   'office-lit': { wall: '#a89a88', glass: '#34404c', frame: '#6e6458', lit: '#f0d890' },
-  house: { wall: '#d8cdb4', glass: '#3a4652', frame: '#f4f0e6', lit: '#fff4d0' },
+  house: { wall: '#e4ded2', glass: '#3a4652', frame: '#f4f0e6', lit: '#fff4d0' },
+  siding: { wall: '#e4ded2' },
   metal: { wall: '#9aa0a6' },
   wood: { wall: '#9a3a2a' },
 };
@@ -292,11 +293,12 @@ export function paintFacade(kind, size = 64) {
         rect(img, x0 + (half >> 1), y0 + S(6), 1, half - S(15), rgb(c.frame));
       }
     }
-  } else if (kind === 'house') {
+  } else if (kind === 'house' || kind === 'siding') {
     for (let j = 0; j < size; j += S(6)) {
       rect(img, 0, j, size, 1, shade(wall, 0.84)); // siding board shadow
       rect(img, 0, j + 1, size, 1, shade(wall, 1.08), 0.5); // lit lip
     }
+    if (kind === 'siding') return img; // plain clapboard (garages)
     windowAt(img, S(20), S(16), S(24), S(26), c, false, true);
     rect(img, S(14), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); rect(img, S(46), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); // shutters
   } else if (kind === 'metal') { // corrugated sheet: 16 ridges, lit on one side
@@ -481,6 +483,17 @@ export function paintStorefrontAtlas() {
 /** Doors at 32×64: glass shop door, wooden house door, apartment lobby door. */
 export function paintDoor(kind, w = 32, h = 64) {
   const img = newImg(w, h);
+  if (kind === 'garage') { // sectional roll-up door: four ribbed panels and a row of small windows
+    weathered(img, [226, 224, 216], 0.1, 0.08, 83);
+    for (let p = 0; p < 4; p++) {
+      const y0 = Math.floor((p * h) / 4);
+      rect(img, 0, y0, w, 1, [150, 148, 142]); rect(img, 0, y0 + 1, w, 1, [248, 246, 240]);
+      for (let x = 2; x < w; x += 8) { rect(img, x, y0 + 3, 6, Math.floor(h / 4) - 6, [236, 234, 228]); rect(img, x, y0 + 3, 6, 1, [200, 198, 190]); }
+    }
+    for (let x = 3; x < w - 2; x += 7) rect(img, x, Math.floor(h * 0.3), 5, 4, [70, 82, 92]);
+    rect(img, 0, h - 2, w, 2, [60, 58, 54]);
+    return img;
+  }
   if (kind === 'house') {
     weathered(img, [120, 70, 44], 0.15, 0.12, 81);
     for (const [y0, y1] of [[6, 26], [32, 58]]) { rect(img, 5, y0, 22, 1, [70, 40, 26]); rect(img, 5, y1, 22, 1, [160, 104, 70]); rect(img, 5, y0, 1, y1 - y0, [70, 40, 26]); rect(img, 26, y0, 1, y1 - y0, [160, 104, 70]); }
@@ -585,6 +598,7 @@ export function createOpenMaterials(tf) {
     glass: makeMat({ map: facade('glass'), ...vc }),
     office: makeMat({ map: facade('office-lit'), ...vc }),
     house: makeMat({ map: facade('house'), ...vc }),
+    siding: makeMat({ map: facade('siding'), ...vc }),
     metal: makeMat({ map: facade('metal'), ...vc }),
     wood: makeMat({ map: facade('wood'), ...vc }),
     concrete: makeMat({ map: tf && tf.gridConcrete ? tf.gridConcrete : null, ...vc }),
@@ -603,6 +617,7 @@ export function createOpenMaterials(tf) {
   mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010 });
   mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a });
   mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
+  mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 64, 64), false), ...vc });
   mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a });
   mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc });
   mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc });
