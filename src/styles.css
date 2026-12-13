@@ -489,7 +489,27 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   color: #ffd23f; font: bold 12px "Courier New", monospace; letter-spacing: 1px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 0 0 3px #000;
 }
 #psx-job.late { color: #ff8a6a; }
+#psx-energy {
+  position: absolute; right: 14px; top: 386px; width: 190px; text-align: right; pointer-events: none; z-index: 5;
+  color: #e8dcb8; font: bold 11px "Courier New", monospace; letter-spacing: 1px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 0 0 3px #000;
+}
+#psx-energy.low { color: #ff8a6a; }
+#psx-energy.tipsy { color: #d6a8ff; }
+#psx-menu {
+  position: absolute; left: 50%; top: 52%; transform: translate(-50%, -50%); width: 300px; pointer-events: none; z-index: 6;
+  background: rgba(10, 8, 6, 0.82); border: 2px solid #c8a060; box-shadow: 3px 3px 0 #000; padding: 8px 10px;
+  color: #f0e6cc; font: bold 13px "Courier New", monospace; letter-spacing: 1px; text-shadow: 1px 1px 0 #000;
+}
+#psx-menu .head { color: #ffd23f; text-align: center; border-bottom: 1px solid #6a5434; padding-bottom: 4px; margin-bottom: 4px; }
+#psx-menu .row { display: flex; justify-content: space-between; white-space: pre; padding: 1px 0; }
+#psx-menu .row.sel { color: #fff; background: rgba(200, 160, 96, 0.28); }
+#psx-menu .row.dim { color: #8a8070; }
+#psx-menu .price { color: #9fe08a; }
+#psx-menu .row.dim .price { color: #8a6a5a; }
+#psx-menu .foot { color: #a89878; font-size: 10px; text-align: center; border-top: 1px solid #6a5434; padding-top: 4px; margin-top: 4px; }
 @media (pointer: coarse) {
   #psx-cash { top: 246px; right: 8px; width: 90px; font-size: 13px; }
   #psx-job { top: 266px; right: 8px; width: 150px; font-size: 10px; }
+  #psx-energy { top: 282px; right: 8px; width: 150px; font-size: 9px; }
+  #psx-menu { width: 250px; font-size: 12px; }
 }

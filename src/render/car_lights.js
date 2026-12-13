@@ -69,13 +69,13 @@ export function createCarLights(scene) {
   const _m = new THREE.Matrix4(), _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ'), _s = new THREE.Vector3(1, 1, 1);
 
   /** Lay a quad on the ground from (x, z) along the car's heading (dir 1 ahead, -1 behind). */
-  function lay(mesh, n, x, z, yaw, len, dir, groundAt, level) {
+  function lay(mesh, n, x, z, yaw, len, dir, groundAt, level, wide = 1) {
     const fx = -Math.sin(yaw) * dir, fz = -Math.cos(yaw) * dir;
     const g0 = groundAt(x, z), g1 = groundAt(x + fx * len, z + fz * len);
     if (!Number.isFinite(g0) || !Number.isFinite(g1)) return false;
     _e.set(Math.atan2(g1 - g0, len) * dir, yaw, 0, 'YXZ');
     _q.setFromEuler(_e);
-    _m.compose(_p.set(x, g0 + 0.06, z), _q, _s.set(1, 1, level));
+    _m.compose(_p.set(x, g0 + 0.06, z), _q, _s.set(wide, 1, level));
     mesh.setMatrixAt(n, _m);
     return true;
   }
@@ -83,8 +83,9 @@ export function createCarLights(scene) {
   return {
     beams, tails,
     /**
-     * @param {{x:number, z:number, y?:number, yaw:number, hl:number, beam?:number}[]} cars beam: headlamp level 0..1
-     *   (one lamp out is half); y: the car's centre height, to leave out cars in the air
+     * @param {{x:number, z:number, y?:number, yaw:number, hl:number, beam?:number, torch?:boolean}[]} cars beam: headlamp
+     *   level 0..1 (one lamp out is half); y: the car's centre height, to leave out cars in the air; torch: someone on
+     *   foot with a flashlight, a narrow short beam and no tail lights
      * @param {number} night 0 by day .. 1 at night
      * @param {(x:number, z:number) => number} groundAt road or ground height
      */
@@ -99,6 +100,7 @@ export function createCarLights(scene) {
           const gy = groundAt(c.x, c.z);
           if (c.y != null && c.y - gy > 1.8) continue; // in the air: the light isn't on the road
           const level = c.beam == null ? 1 : c.beam;
+          if (c.torch) { if (lay(beams, nb, c.x + fx * 0.3, c.z + fz * 0.3, c.yaw, BEAM_LEN, 1, groundAt, 0.42, 0.42)) nb++; continue; }
           if (level > 0.02 && lay(beams, nb, c.x + fx * (c.hl - 0.15), c.z + fz * (c.hl - 0.15), c.yaw, BEAM_LEN, 1, groundAt, 0.55 + 0.45 * level)) nb++;
           if (lay(tails, nt, c.x - fx * (c.hl - 0.6), c.z - fz * (c.hl - 0.6), c.yaw, TAIL_LEN, -1, groundAt, 1)) nt++;
         }

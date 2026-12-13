@@ -84,7 +84,8 @@ export function createOnFoot() {
 
   /**
    * @param {number} dt
-   * @param {{x:number, z:number, run:boolean}} move world-space wish direction, length 0..1
+   * @param {{x:number, z:number, run:boolean, runScale?:number}} move world-space wish direction, length 0..1;
+   *   runScale: how much of a full run the player has in them (hungry: less)
    * @param {any} track colliders, ground
    * @param {{x:number,z:number,yaw:number,hw:number,hl:number,vx:number,vz:number}[]} cars moving and parked cars
    */
@@ -97,7 +98,7 @@ export function createOnFoot() {
       move = { x: 0, z: 0, run: false };
     }
     const len = Math.min(1, Math.hypot(move.x, move.z));
-    const want = len * (move.run ? RUN : WALK);
+    const want = len * (move.run ? Math.max(WALK * 1.2, RUN * (move.runScale == null ? 1 : move.runScale)) : WALK);
     if (st.down <= 0) {
       const tx = len > 0.01 ? (move.x / Math.max(len, 1e-6)) * want : 0, tz = len > 0.01 ? (move.z / Math.max(len, 1e-6)) * want : 0;
       const acc = (len > 0.01 ? 14 : 18) * dt;
