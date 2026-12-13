@@ -99,3 +99,24 @@ describe('people on the street', () => {
     expect(Math.abs(a.x - x0)).toBeGreaterThan(1);
   });
 });
+
+describe('people behind doors', () => {
+  it('finds a family at home at night and the same people gone to work by mid-morning', () => {
+    const P = createPedestrians(region, null);
+    const homeDoors = [...new Map(residents.map((r) => [r.home.door.id, r.home.door])).values()].slice(0, 12);
+    let night = 0, morning = 0;
+    for (const d of homeDoors) {
+      const n = P.insideAt(d, 3 * 60);
+      expect(n.every((o) => o.why === 'home')).toBe(true);
+      night += n.length;
+      morning += P.insideAt(d, 10.5 * 60).length;
+    }
+    expect(night).toBeGreaterThan(12);
+    expect(morning).toBeLessThan(night);
+  });
+  it('knows why each stay happens', () => {
+    const whys = new Set();
+    for (const r of residents.slice(0, 60)) for (const a of daySchedule(region, r, 0)) whys.add(a.why);
+    for (const w of ['home', 'work', 'eat']) expect(whys.has(w)).toBe(true);
+  });
+});

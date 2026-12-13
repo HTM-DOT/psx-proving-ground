@@ -252,7 +252,7 @@ const toGame = (sec) => (sec * CLOCK_RATE) / 60;
 
 /**
  * One resident's day as a list of stays: [{place, until, stay}] where stay is 'inside' (behind a
- * door), 'sit' or 'stand'. The first stay is home until they head out, the last is home for the
+ * door), 'sit' or 'stand', and why: home, work, eat, errand, night, friend, rest or bus. The first stay is home until they head out, the last is home for the
  * night; between stays they walk, and `until` leaves time for the walk to the place.
  */
 export function daySchedule(region, res, day) {
@@ -262,41 +262,41 @@ export function daySchedule(region, res, day) {
   const R = 300;
   const stayOf = (p) => (p.kind === 'door' ? 'inside' : p.spot === 'busStop' ? 'stand' : 'sit');
   /** walk to p and stay there `dwell` minutes, or until `until` if that is later */
-  const go = (p, dwell, until) => {
+  const go = (p, dwell, until, why) => {
     if (!p || (p !== H && t > 21.5 * 60)) return; // late: straight home instead
     t += toGame(walkSecs(here, p, res.speed));
     t = Math.max(t + dwell, until || 0);
-    acts.push({ place: p, until: t, stay: stayOf(p) });
+    acts.push({ place: p, until: t, stay: stayOf(p), why: why || (p === H ? 'home' : 'rest') });
     here = p;
   };
   const near = (kind, r = R) => pick(C, kind, here.x, here.z, r, rng, here);
   const outing = () => {
     const r = rng();
-    if (r < 0.3) go(near('errand'), 10 + rng() * 20);
+    if (r < 0.3) go(near('errand'), 10 + rng() * 20, 0, 'errand');
     else if (r < 0.45) go(near('bench', 200), 15 + rng() * 40);
     else if (r < 0.58) go(near('square', 320) || near('bench', 200), 20 + rng() * 40); // the village green: stand and talk
-    else if (r < 0.7) go(near('cafeTable'), 20 + rng() * 30);
-    else if (r < 0.8) go(near('eat'), 25 + rng() * 30);
-    else if (r < 0.92) go(near('homes', 260), 40 + rng() * 80); // a friend's
-    else go(near('busStop', 260), 6 + rng() * 10);
+    else if (r < 0.7) go(near('cafeTable'), 20 + rng() * 30, 0, 'eat');
+    else if (r < 0.8) go(near('eat'), 25 + rng() * 30, 0, 'eat');
+    else if (r < 0.92) go(near('homes', 260), 40 + rng() * 80, 0, 'friend'); // a friend's
+    else go(near('busStop', 260), 6 + rng() * 10, 0, 'bus');
   };
   const wake = { worker: 6.6, retiree: 8.4, idle: 8.6, student: 7.2 }[res.role] * 60 + rng() * 100;
-  acts.push({ place: H, until: (t = wake), stay: 'inside' });
+  acts.push({ place: H, until: (t = wake), stay: 'inside', why: 'home' });
   if (res.role === 'worker' || res.role === 'student') {
     const work = res.role === 'student' ? pick(C, 'work', H.x, H.z, R, rng) : pick(C, 'work', H.x, H.z, R, rng);
-    if (rng() < 0.3) go(near(rng() < 0.5 ? 'cafeTable' : 'eat'), 8 + rng() * 12);
+    if (rng() < 0.3) go(near(rng() < 0.5 ? 'cafeTable' : 'eat'), 8 + rng() * 12, 0, 'eat');
     if (work) {
-      go(work, 0, 12 * 60 + rng() * 50);
+      go(work, 0, 12 * 60 + rng() * 50, 'work');
       const lunch = rng();
-      if (lunch < 0.4) go(near('eat'), 30 + rng() * 15);
-      else if (lunch < 0.6) go(near('cafeTable'), 25 + rng() * 15);
+      if (lunch < 0.4) go(near('eat'), 30 + rng() * 15, 0, 'eat');
+      else if (lunch < 0.6) go(near('cafeTable'), 25 + rng() * 15, 0, 'eat');
       else if (lunch < 0.8) go(near('bench', 200), 20 + rng() * 15);
-      go(work, 0, (res.role === 'student' ? 15.5 : 16.8) * 60 + rng() * 100);
+      go(work, 0, (res.role === 'student' ? 15.5 : 16.8) * 60 + rng() * 100, 'work');
     }
     const after = rng();
-    if (after < 0.45) go(near('errand'), 10 + rng() * 20);
+    if (after < 0.45) go(near('errand'), 10 + rng() * 20, 0, 'errand');
     else if (after < 0.7) go(near('bench', 200), 15 + rng() * 30);
-    else if (after < 0.85) go(near('busStop', 260), 6 + rng() * 8);
+    else if (after < 0.85) go(near('busStop', 260), 6 + rng() * 8, 0, 'bus');
   } else {
     const n = res.role === 'retiree' ? 2 + Math.floor(rng() * 2) : 3 + Math.floor(rng() * 3);
     for (let k = 0; k < n; k++) {
@@ -306,7 +306,7 @@ export function daySchedule(region, res, day) {
   }
   go(H, 0, Math.max(t, (res.role === 'retiree' ? 16.5 : 17.5) * 60 + rng() * 120));
   if (rng() < (res.role === 'retiree' ? 0.15 : 0.35) && t < 21 * 60) {
-    go(near('night'), 60 + rng() * 80, 19.2 * 60 + rng() * 90);
+    go(near('night'), 60 + rng() * 80, 19.2 * 60 + rng() * 90, 'night');
     if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
     go(H, 0);
   }
