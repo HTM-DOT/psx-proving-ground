@@ -283,6 +283,25 @@ const BUILDERS = {
     b.box(0, 0.13, -0.18, 0.18, 0.3, 0.005, 0, [0.3, 0.3, 0.3]);
     b.box(0, -0.15, -0.3, -0.26, 0.4, 0.27, 0, [0.4, 0.4, 0.4]); // bracket
   },
+  fountain: (b) => { // village-green fountain: stone basin, water, a column with a bowl
+    const stone = [0.7, 0.68, 0.62], water = [0.32, 0.46, 0.55];
+    b.prism(0, 0, 0, 0.55, 2.2, 8, stone, { uv: UV, top: mul(stone, 1.1) });
+    b.prism(0, 0, 0.55, 0.58, 1.95, 8, water, { top: water });
+    b.prism(0, 0, 0.55, 1.35, 0.32, 6, mul(stone, 0.95), { uv: UV, cap: false });
+    b.prism(0, 0, 1.35, 1.5, 0.95, 8, stone, { r1: 0.4, top: water });
+    b.prism(0, 0, 1.5, 2.0, 0.14, 6, mul(stone, 1.05), { top: mul(stone, 1.1) });
+  },
+  paving: (b) => { // a round of stone paving under the fountain, with a darker kerb ring
+    b.prism(0, 0, 0, 0.16, 6.4, 12, [0.36, 0.35, 0.33], { uv: UV, top: [0.36, 0.35, 0.33] });
+    b.prism(0, 0, 0.16, 0.19, 5.9, 12, [0.46, 0.44, 0.4], { uv: UV, top: [0.46, 0.44, 0.4] });
+  },
+  flagpole: (b) => { // white pole, gold ball, a flag
+    b.box(0, 0, 0, 0.3, 0.6, 0.6, 0, C.concrete, UV);
+    b.prism(0, 0, 0.3, 8.0, 0.07, 6, C.white, { r1: 0.05, cap: false });
+    b.blob(0, 8.05, 0, 0.12, 0.12, 0.12, C.yellow, 0, 1);
+    b.box(0.85, 0, 6.9, 7.85, 0.75, 0.02, 0, [0.7, 0.14, 0.12]);
+    b.box(0.5, 0, 7.4, 7.85, 0.4, 0.025, 0, [0.15, 0.25, 0.55]);
+  },
   manhole: (b) => {
     b.prism(0, 0, 0, 0.012, 0.36, 10, [0.16, 0.16, 0.17], { top: [0.2, 0.2, 0.21] });
     b.prism(0, 0, 0.012, 0.016, 0.24, 10, [0.12, 0.12, 0.12], { top: [0.24, 0.24, 0.25] });
@@ -362,5 +381,5 @@ export function parkedCarGeometry(shape) {
 /** Which props stand on the sidewalk (their base is the curb top) and which sit elsewhere. */
 export const PROP_BASE = {
   lawnTree: 'ground', manhole: 'road', ac: 'wall', wheelieBin: 'sidewalk',
-  picket: 'ground', hedge: 'ground', lowWall: 'ground', shrub: 'ground', flowerbed: 'ground', shed: 'ground', swing: 'ground', bbq: 'ground', clothesline: 'ground',
+  picket: 'ground', hedge: 'ground', lowWall: 'ground', shrub: 'ground', flowerbed: 'ground', shed: 'ground', swing: 'ground', bbq: 'ground', clothesline: 'ground', fountain: 'ground', flagpole: 'ground', paving: 'ground',
 };

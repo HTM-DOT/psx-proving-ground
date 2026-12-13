@@ -249,6 +249,8 @@ export const PROP_SIZE = {
   picket: { hx: 1.0, hz: 0.06, solid: true, h: 1.0 }, hedge: { hx: 1.0, hz: 0.4, solid: true, h: 1.1 }, lowWall: { hx: 1.0, hz: 0.2, solid: true, h: 0.7 },
   shrub: { r: 0.5 }, flowerbed: { hx: 1.0, hz: 0.32 }, shed: { hx: 1.3, hz: 1.1, solid: true, h: 2.2 }, swing: { hx: 1.5, hz: 0.6, solid: true, h: 2.2 },
   bbq: { r: 0.3 }, clothesline: { hx: 2.0, hz: 0.45 },
+  // village green
+  fountain: { r: 2.25, solid: true, h: 1.6 }, flagpole: { r: 0.4, solid: true, h: 8 },
 };
 
 const streetCache = new WeakMap();
@@ -570,6 +572,51 @@ export function streetscape(region) {
         bucket(p.x, p.z).props.push({ kind: 'ac', x: p.x, z: p.z, yaw: yRoad, y: storey * 3.2 + 0.9 });
       }
     }
+  }
+
+  // village greens: in the corners of each village crossroads, a fountain with benches round
+  // it in the widest corner, a flagpole, and trees, benches and planters in the others
+  for (const v of roads.settlements) {
+    if (v.kind !== 'village') continue;
+    const c = roads.nodes.find((n) => n && Math.hypot(n.x - v.x, n.z - v.z) < 1);
+    if (!c) continue;
+    const rng = makeRng((seed ^ Math.round(v.x * 7 + v.z * 13) ^ 0x6ee7) >>> 0);
+    const arms = [];
+    for (const e of roads.edges) {
+      if (e.a !== c.id && e.b !== c.id) continue;
+      const p = e.a === c.id ? e.pts[1] : e.pts[e.pts.length - 2];
+      if (p) arms.push(Math.atan2(p.z - c.z, p.x - c.x));
+    }
+    arms.sort((a, b) => a - b);
+    const sectors = arms.map((a, i) => {
+      const b = i + 1 < arms.length ? arms[i + 1] : arms[0] + Math.PI * 2;
+      return { mid: (a + b) / 2, span: b - a };
+    }).sort((p, q) => q.span - p.span);
+    const ok = (x, z, r) => free(x, z, r) && !hitsBuilding(x, z, r + 0.3) && clearOfRoads(ridx, { x, z, hx: r, hz: r, yaw: 0 }, 0.8);
+    sectors.forEach((sec, i) => {
+      const ux = Math.cos(sec.mid), uz = Math.sin(sec.mid);
+      const dist = i === 0 ? Math.min(19, 7 / Math.sin(Math.min(sec.span, Math.PI) / 2) + 6) : 15;
+      const gx = c.x + ux * dist, gz = c.z + uz * dist;
+      if (i === 0 && ok(gx, gz, 3.4)) {
+        put('fountain', gx, gz, 0);
+        bucket(gx, gz).props.push({ kind: 'paving', x: gx, z: gz, yaw: 0 }); // flat, under the rest
+        for (let k = 0; k < 4; k++) {
+          const a = sec.mid + Math.PI / 4 + (k * Math.PI) / 2, bx = gx + Math.cos(a) * 4.4, bz = gz + Math.sin(a) * 4.4;
+          // a bench's front (+Z) faces the fountain
+          if (ok(bx, bz, 0.9)) put('bench', bx, bz, Math.atan2(-(gx - bx), gz - bz));
+        }
+        const fx = gx + ux * 6.5, fz = gz + uz * 6.5;
+        if (ok(fx, fz, 0.6)) put('flagpole', fx, fz, rng() * 6);
+      } else if (i > 0 && ok(gx, gz, 1.0)) {
+        put('bench', gx, gz, Math.atan2(ux, -uz)); // facing the crossroads
+        const px = gx + uz * 2.2, pz = gz - ux * 2.2;
+        if (ok(px, pz, 0.5)) put('planter', px, pz, 0, { v: 1 });
+      }
+      for (const [d2, s2] of [[dist + 6, 1], [dist + 3, -1]]) {
+        const a = sec.mid + s2 * Math.min(0.35, sec.span / 5), tx = c.x + Math.cos(a) * d2, tz = c.z + Math.sin(a) * d2;
+        if (ok(tx, tz, 1.4)) put('lawnTree', tx, tz, rng() * 6, { s: 0.9 + rng() * 0.3, g: Math.floor(rng() * 3) });
+      }
+    });
   }
 
   const out = {

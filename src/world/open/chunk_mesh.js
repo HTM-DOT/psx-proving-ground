@@ -144,7 +144,8 @@ function buildRoads(region, cx, cz, lod, mats, group) {
   if (lod === 0) {
     const deg = new Map(), wid = new Map();
     for (const e of region.roads.edges) for (const id of [e.a, e.b]) {
-      deg.set(id, (deg.get(id) || 0) + 1);
+      // a farm track joining a road needs no paved disc: only paved roads count toward a crossroads
+      if (e.kind !== 'dirt') deg.set(id, (deg.get(id) || 0) + 1);
       wid.set(id, Math.max(wid.get(id) || 0, e.kind === 'dirt' ? 0 : e.width));
     }
     for (const nd of region.roads.nodes) {

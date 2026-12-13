@@ -16,7 +16,7 @@ const SOLID_PROPS = {
   fence: { hx: 4.5, hz: 0.15, h: 1.2 },
 };
 const STREET_RADIUS = 150; // street furniture and parked cars: only near the player
-const NOT_IN_THE_WAY = { manhole: 1, ac: 1 };
+const NOT_IN_THE_WAY = { manhole: 1, ac: 1, paving: 1 };
 
 /**
  * @param {any} region @param {import('three').Object3D} parent @param {any} mats
