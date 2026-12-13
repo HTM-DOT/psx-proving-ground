@@ -100,6 +100,8 @@ export function createMinimap(region, hudRoot, opts = {}) {
   hudRoot.appendChild(full);
   const fctx = fcanvas.getContext('2d');
   let last = { x: 0, z: 0, yaw: 0 };
+  /** @type {{x:number, z:number}|null} where a job wants the player to go */
+  let target = null;
 
   function arrow(ctx, x, y, s) {
     ctx.beginPath(); ctx.moveTo(x, y - s); ctx.lineTo(x + s * 0.7, y + s * 0.8); ctx.lineTo(x, y + s * 0.35); ctx.lineTo(x - s * 0.7, y + s * 0.8); ctx.closePath();
@@ -110,7 +112,16 @@ export function createMinimap(region, hudRoot, opts = {}) {
     fctx.drawImage(art, 0, 0);
     drawSettlementNames(fctx, region, MAP_PX);
     const p = worldToMap(last.x, last.z, MAP_PX);
+    if (target) {
+      const q = worldToMap(target.x, target.z, MAP_PX);
+      blip(fctx, q.u, q.v, 9);
+    }
     fctx.save(); fctx.translate(p.u, p.v); fctx.rotate(-last.yaw); arrow(fctx, 0, 0, 14); fctx.restore();
+  }
+
+  function blip(ctx, x, y, s) {
+    ctx.fillStyle = '#ffd23f'; ctx.strokeStyle = '#111'; ctx.lineWidth = 3;
+    ctx.fillRect(x - s, y - s, s * 2, s * 2); ctx.strokeRect(x - s, y - s, s * 2, s * 2);
   }
 
   function update(x, z, yaw) {
@@ -127,6 +138,15 @@ export function createMinimap(region, hudRoot, opts = {}) {
     mctx.imageSmoothingEnabled = false;
     mctx.drawImage(art, 0, 0);
     mctx.restore();
+    if (target) {
+      // the job's blip, held on the rim when it is further than the minimap shows
+      const dx = (target.x - x) * k, dz = (target.z - z) * k;
+      const c = Math.cos(yaw), sn = Math.sin(yaw);
+      let u = dx * c - dz * sn, v = dx * sn + dz * c;
+      const rr = Math.hypot(u, v), lim = R - W * 0.06;
+      if (rr > lim) { u *= lim / rr; v *= lim / rr; }
+      blip(mctx, R + u, R + v, W * 0.035);
+    }
     arrow(mctx, R, R, W * 0.06);
     mctx.lineWidth = 4; mctx.strokeStyle = 'rgba(10,12,16,0.9)';
     mctx.beginPath(); mctx.arc(R, R, R - 2, 0, Math.PI * 2); mctx.stroke();
@@ -141,6 +161,8 @@ export function createMinimap(region, hudRoot, opts = {}) {
 
   return {
     update,
+    /** @param {{x:number, z:number}|null} t */
+    setTarget(t) { target = t ? { x: t.x, z: t.z } : null; },
     openFullMap,
     closeFullMap,
     isFullMapOpen: () => !full.classList.contains('fm-hidden'),

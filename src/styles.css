@@ -478,3 +478,18 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   color: #f4d35e; font: bold 20px "Courier New", monospace; letter-spacing: 4px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 0 0 4px #000;
 }
 @media (pointer: coarse) { #psx-wanted { top: 224px; right: 8px; width: 90px; font-size: 15px; } }
+#psx-cash {
+  position: absolute; right: 14px; top: 344px; width: 150px; text-align: center; pointer-events: none; z-index: 5;
+  color: #9fe08a; font: bold 16px "Courier New", monospace; letter-spacing: 2px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 0 0 3px #000;
+}
+#psx-cash.up { color: #c8ff9a; }
+#psx-cash.down { color: #ff8a6a; }
+#psx-job {
+  position: absolute; right: 14px; top: 366px; width: 190px; text-align: right; pointer-events: none; z-index: 5;
+  color: #ffd23f; font: bold 12px "Courier New", monospace; letter-spacing: 1px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000, 0 0 3px #000;
+}
+#psx-job.late { color: #ff8a6a; }
+@media (pointer: coarse) {
+  #psx-cash { top: 246px; right: 8px; width: 90px; font-size: 13px; }
+  #psx-job { top: 266px; right: 8px; width: 150px; font-size: 10px; }
+}
