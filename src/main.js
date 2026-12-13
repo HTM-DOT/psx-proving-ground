@@ -12,6 +12,7 @@ import { createCarLights } from './render/car_lights.js';
 import { createWanted, rammedCop, MAX_STARS, LOSE_BASE, LOSE_PER_STAR } from './game/wanted.js';
 import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { skyAt } from './world/open/daylight.js';
+import { createNightSky } from './render/night_sky.js';
 import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
@@ -1323,6 +1324,7 @@ import './game/survival_and_photomode.js';
     let worldExtrasMgr = (root.PSXWorldExtras && root.PSXWorldExtras.createWorldExtrasManager)
       ? root.PSXWorldExtras.createWorldExtrasManager(pipe.scene, track, currentMapId)
       : null;
+    const nightSky = createNightSky(pipe.scene);
     const atmosphereMgr = (root.PSXVolumetricAtmosphere && root.PSXVolumetricAtmosphere.createVolumetricAtmosphere)
       ? root.PSXVolumetricAtmosphere.createVolumetricAtmosphere(pipe.scene, pipe.lights)
       : null;
@@ -3186,6 +3188,9 @@ import './game/survival_and_photomode.js';
           atmosphereMgr.setClock(sky ? sky.dayT : 0, sky ? sky.sunAz : null);
         }
         atmoState = atmosphereMgr.update(clampedDt, playerSim, pipe.camera, track);
+        // stars and the moon come out with the dark (not indoors, where the room has no sky)
+        if (interior) nightSky.group.visible = false;
+        else nightSky.update(pipe.camera, { dayT: atmoState.dayT, rain: atmoState.rainIntensity, moonAz: Math.PI * 0.35 });
         if (interior && pipe.lights) {
           // indoors the lamps are on whatever the hour: the rooms keep their warm afternoon light
           const L = pipe.lights;
