@@ -145,6 +145,32 @@ export function generateLots(terrain, roads, seed, detail) {
   if (industry) addSite('yard', industry.x + 70, industry.z + 70, 34);
   else addSite('yard', port.x - 200, port.z, 34);
 
+  // village main streets: a row of two-storey shops around the centre, so each village has a
+  // high street (diner, grocery, barber...) before the houses take the rest of the plots
+  for (const v of villages) {
+    for (const e of roads.edges) {
+      if (e.kind !== 'street') continue;
+      for (let i = 1; i < e.pts.length; i++) {
+        const a = e.pts[i - 1], p = e.pts[i];
+        const len = Math.hypot(p.x - a.x, p.z - a.z);
+        if (len < 12) continue;
+        const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len, yaw = Math.atan2(tz, tx);
+        for (const side of [-1, 1]) {
+          for (let t = 4 + rng() * 3; t < len - 4; t += 2.5) {
+            const mx = a.x + tx * t, mz = a.z + tz * t;
+            const dc = Math.hypot(mx - v.x, mz - v.z);
+            if (dc > 150 || dc < 22) continue; // leave the crossroads itself open
+            const hx = 4.6 + rng() * 2.4, hz = 6 + rng() * 2;
+            const off = e.width / 2 + 3 + hz;
+            const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(5.8 + rng() * 1.8).toFixed(1), kind: 'shop', e: e.id, f: -side };
+            if (nearBuildings(b, 0.4)) continue;
+            if (tryBuilding(b, 1.5, 0.4)) t += hx * 2;
+          }
+        }
+      }
+    }
+  }
+
   // walk every road, offering lots on both sides
   for (const e of roads.edges) {
     const isMetroRoad = e.kind === 'street' || e.kind === 'avenue';
