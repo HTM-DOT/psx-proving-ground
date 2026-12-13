@@ -141,7 +141,8 @@ function buildFronts(region, cx, cz, mats, group) {
   if (signs.length && typeof document !== 'undefined') {
     const cv = document.createElement('canvas');
     const rows = Math.min(signs.length, 128);
-    cv.width = 128; cv.height = rows * 16;
+    let hPow2 = 16; while (hPow2 < rows * 16) hPow2 <<= 1;
+    cv.width = 128; cv.height = hPow2;
     const g = cv.getContext('2d');
     if (g) {
       const sb = new Bucket();
@@ -205,6 +206,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const ch = S.chunk(cx, cz);
   const M = new Merge();
+  const ML = new Merge();
   for (const p of ch.props) {
     const tree = p.kind === 'tree' || p.kind === 'lawnTree';
     if (lod === 1 && !tree) continue;
@@ -215,7 +217,8 @@ function buildProps(region, cx, cz, lod, mats, group) {
     _q.setFromAxisAngle(_up, -(p.yaw || 0));
     const sc = tree ? p.s || 1 : 1;
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
-    M.add(propGeometry(kind, p.v || 0), _m, tree ? GREENS[p.g || 0] : GREENS[0]);
+    const target = (kind === 'streetlight' || kind === 'trafficlight') ? ML : M;
+    target.add(propGeometry(kind, p.v || 0), _m, tree ? GREENS[p.g || 0] : GREENS[0]);
   }
   if (lod === 0) {
     for (const c of ch.parked) {
@@ -227,6 +230,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     }
   }
   if (!M.empty()) { const m = new THREE.Mesh(M.geometry(), mats.street); m.name = lod === 0 ? 'street-props' : 'street-trees'; group.add(m); }
+  if (!ML.empty()) { const m = new THREE.Mesh(ML.geometry(), mats.lamp || mats.street); m.name = 'street-lamps'; group.add(m); }
 }
 
 /** Everything at street level for one chunk. */

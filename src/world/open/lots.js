@@ -7,12 +7,12 @@ const CHUNK = 256;
 const CELL = 64;
 
 /** Spatial hash of road segments, for corridor clearance checks. */
-function roadIndex(roads) {
+export function roadIndex(roads) {
   const map = new Map();
   for (const e of roads.edges) {
     for (let i = 1; i < e.pts.length; i++) {
       const a = e.pts[i - 1], b = e.pts[i];
-      const seg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, hw: e.width / 2 };
+      const seg = { ax: a.x, az: a.z, bx: b.x, bz: b.z, hw: e.width / 2, id: e.id };
       const x0 = Math.floor((Math.min(a.x, b.x) - seg.hw) / CELL), x1 = Math.floor((Math.max(a.x, b.x) + seg.hw) / CELL);
       const z0 = Math.floor((Math.min(a.z, b.z) - seg.hw) / CELL), z1 = Math.floor((Math.max(a.z, b.z) + seg.hw) / CELL);
       for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
@@ -26,11 +26,11 @@ function roadIndex(roads) {
 }
 
 /** True if an oriented box (plus margin) stays clear of every road corridor. */
-function clearOfRoads(idx, b, margin) {
+export function clearOfRoads(idx, b, margin) {
   const r = Math.hypot(b.hx, b.hz) + margin;
-  const x0 = Math.floor((b.x - r - 10) / CELL), x1 = Math.floor((b.x + r + 10) / CELL);
-  const z0 = Math.floor((b.z - r - 10) / CELL), z1 = Math.floor((b.z + r + 10) / CELL);
-  const c = Math.cos(-b.yaw), s = Math.sin(-b.yaw);
+  const x0 = Math.floor((b.x - r - 14) / CELL), x1 = Math.floor((b.x + r + 14) / CELL);
+  const z0 = Math.floor((b.z - r - 14) / CELL), z1 = Math.floor((b.z + r + 14) / CELL);
+  const c = Math.cos(-(b.yaw || 0)), s = Math.sin(-(b.yaw || 0));
   for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
     const list = idx.get(cx + ',' + cz);
     if (!list) continue;
@@ -90,7 +90,7 @@ export function generateLots(terrain, roads, seed, detail) {
 
   function blockedBySite(x, z) { return sites.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius); }
   function nearBuildings(b, pad) {
-    const r = Math.hypot(b.hx, b.hz) + pad + 40;
+    const r = Math.hypot(b.hx, b.hz) + pad + 44;
     for (let cx = Math.floor((b.x - r) / CELL); cx <= Math.floor((b.x + r) / CELL); cx++) {
       for (let cz = Math.floor((b.z - r) / CELL); cz <= Math.floor((b.z + r) / CELL); cz++) {
         const list = placed.get(cx + ',' + cz);
@@ -108,18 +108,31 @@ export function generateLots(terrain, roads, seed, detail) {
     chunk(b.x, b.z).buildings.push(b);
     return true;
   }
-  function addSite(kind, x, z, radius) {
-    const s = { x, z, kind, radius };
+  /** Find a road-free spot near (tx, tz) for a gadget site so hazards/props never overlap streets. */
+  function addSite(kind, tx, tz, radius) {
+    let bestX = tx, bestZ = tz, found = false;
+    for (let ring = 0; ring <= 220 && !found; ring += 12) {
+      const steps = ring === 0 ? 1 : 16;
+      for (let k = 0; k < steps; k++) {
+        const a = (k / steps) * Math.PI * 2;
+        const x = tx + Math.cos(a) * ring, z = tz + Math.sin(a) * ring;
+        if (!land(x, z)) continue;
+        if (!clearOfRoads(ridx, { x, z, hx: radius, hz: radius, yaw: 0 }, 2.5)) continue;
+        if (sites.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius + radius + 10)) continue;
+        bestX = x; bestZ = z; found = true; break;
+      }
+    }
+    const s = { x: bestX, z: bestZ, kind, radius };
     sites.push(s);
-    chunk(x, z).sites.push(s);
+    chunk(bestX, bestZ).sites.push(s);
   }
 
-  // gadget sites first so buildings leave them open
+  // gadget sites first so buildings leave them open and sites never land on roads
   const cAng = rng() * Math.PI * 2;
-  addSite('plaza', metro.x + 40, metro.z + 40, 30);
-  addSite('construction', metro.x + Math.cos(cAng) * 760, metro.z + Math.sin(cAng) * 760, 32);
-  if (industry) addSite('yard', industry.x + 70, industry.z + 70, 40);
-  else addSite('yard', port.x - 200, port.z, 40);
+  addSite('plaza', metro.x + 58, metro.z + 58, 26);
+  addSite('construction', metro.x + Math.cos(cAng) * 760, metro.z + Math.sin(cAng) * 760, 28);
+  if (industry) addSite('yard', industry.x + 70, industry.z + 70, 34);
+  else addSite('yard', port.x - 200, port.z, 34);
 
   // walk every road, offering lots on both sides
   for (const e of roads.edges) {
@@ -138,34 +151,27 @@ export function generateLots(terrain, roads, seed, detail) {
         const inPort = Math.hypot(mx - port.x, mz - port.z) < port.radius;
         const inInd = industry && Math.hypot(mx - industry.x, mz - industry.z) < industry.radius;
         let spec = null;
-        if (isMetroRoad && r < 600) spec = { kind: 'tower', hx: 9 + rng() * 7, hz: 9 + rng() * 7, h: 40 + rng() * 70, step: 34 };
-        else if (isMetroRoad && r < 1050) spec = { kind: 'midrise', hx: 7 + rng() * 5, hz: 7 + rng() * 5, h: 12 + rng() * 18, step: 26 };
-        else if (isMetroRoad && r < 1400) spec = { kind: 'house', hx: 4.5 + rng() * 2, hz: 4 + rng() * 2, h: 5 + rng() * 3, step: 20 };
-        else if (village && e.kind === 'street') spec = { kind: 'house', hx: 4.5 + rng() * 2, hz: 4 + rng() * 2, h: 5 + rng() * 3, step: 22 };
-        else if (inPort || inInd) spec = { kind: 'warehouse', hx: 14 + rng() * 14, hz: 9 + rng() * 9, h: 8 + rng() * 5, step: 48 };
+        if (isMetroRoad && r < 600) spec = { kind: 'tower', hx: 11 + rng() * 8, hz: 11 + rng() * 8, h: 48 + rng() * 80, step: 42 };
+        else if (isMetroRoad && r < 1050) spec = { kind: 'midrise', hx: 8.5 + rng() * 6, hz: 8 + rng() * 6, h: 14 + rng() * 22, step: 32 };
+        else if (isMetroRoad && r < 1400) spec = { kind: 'house', hx: 6 + rng() * 2.5, hz: 5.5 + rng() * 2, h: 6 + rng() * 3.2, step: 26 };
+        else if (village && e.kind === 'street') spec = { kind: 'house', hx: 6 + rng() * 2.5, hz: 5.5 + rng() * 2, h: 6 + rng() * 3.2, step: 28 };
+        else if (inPort || inInd) spec = { kind: 'warehouse', hx: 16 + rng() * 14, hz: 11 + rng() * 9, h: 9 + rng() * 6, step: 54 };
         if (!spec) { t += 40; continue; }
         for (const side of [-1, 1]) {
-          // houses sit back behind a front yard; everything else builds up to the sidewalk
-          const off = e.width / 2 + (spec.kind === 'house' ? 6 : 3) + spec.hz;
+          // houses sit back behind a full-size front yard (7.5 m); downtown builds up to the sidewalk (3 m)
+          const off = e.width / 2 + (spec.kind === 'house' ? 7.5 : 3) + spec.hz;
           // e: the edge it fronts; f: which local-z face looks at that road (its street front)
           const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind, e: e.id, f: -side };
           if (tryBuilding(b) && spec.kind === 'house') {
-            // front fence along the yard
-            const fo = e.width / 2 + 2.0; // just behind the sidewalk
-            chunk(mx, mz).props.push({ x: mx - tz * fo * side, z: mz + tx * fo * side, yaw, kind: 'fence' });
+            // front fence just behind the residential sidewalk, verified clear of cross streets
+            const fo = e.width / 2 + 2.4;
+            const fx = mx - tz * fo * side, fz = mz + tx * fo * side;
+            if (clearOfRoads(ridx, { x: fx, z: fz, hx: 4.5, hz: 0.25, yaw }, 0.8)) {
+              chunk(fx, fz).props.push({ x: fx, z: fz, yaw, kind: 'fence' });
+            }
           }
         }
         t += spec.step;
-      }
-      // street furniture in the city
-      if (isMetroRoad && r0(a) < 1400) {
-        const step = low ? 70 : 35;
-        for (let s = rng() * step; s < len; s += step) {
-          for (const side of [-1, 1]) {
-            const off = e.width / 2 + 1.0;
-            chunk(a.x, a.z).props.push({ x: a.x + tx * s - tz * off * side, z: a.z + tz * s + tx * off * side, yaw, kind: 'streetlight' });
-          }
-        }
       }
     }
   }
@@ -181,27 +187,16 @@ export function generateLots(terrain, roads, seed, detail) {
       if (len < 30 || r0(a) > 1050) continue;
       const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len, yaw = Math.atan2(tz, tx);
       for (const side of [-1, 1]) {
-        for (let t = 14 + rng() * 4; t < len - 14; t += 3) {
-          const hx = 4 + rng() * 3.5, hz = 5 + rng() * 2.5;
+        for (let t = 18 + rng() * 4; t < len - 18; t += 3) {
+          const hx = 5 + rng() * 4, hz = 6 + rng() * 3;
           const off = e.width / 2 + 3 + hz;
           const mx = a.x + tx * t, mz = a.z + tz * t;
-          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(6.5 + rng() * 5).toFixed(1), kind: 'shop', e: e.id, f: -side };
+          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(7 + rng() * 5.5).toFixed(1), kind: 'shop', e: e.id, f: -side };
           // the cheap overlap test first: most gaps along a block are already taken
           if (nearBuildings(b, 0.6)) { t += 3; continue; }
           if (tryBuilding(b, 1.5, 0.6)) t += hx * 2;
         }
       }
-    }
-  }
-
-  // traffic lights at busy city junctions
-  const degree = new Map();
-  for (const e of roads.edges) { degree.set(e.a, (degree.get(e.a) || 0) + 1); degree.set(e.b, (degree.get(e.b) || 0) + 1); }
-  const avenueNodes = new Set();
-  for (const e of roads.edges) if (e.kind === 'avenue') { avenueNodes.add(e.a); avenueNodes.add(e.b); }
-  for (const n of roads.nodes) {
-    if ((degree.get(n.id) || 0) >= 4 && avenueNodes.has(n.id) && Math.hypot(n.x, n.z) < 1300) {
-      chunk(n.x, n.z).props.push({ x: n.x + 7.5, z: n.z + 7.5, yaw: 0, kind: 'trafficlight' });
     }
   }
 
@@ -220,15 +215,19 @@ export function generateLots(terrain, roads, seed, detail) {
       const len = Math.hypot(p.x - a.x, p.z - a.z);
       if (len < 1) continue;
       const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len;
+      const yaw = Math.atan2(tz, tx);
       acc += len;
       if (!signed && acc - edgeStart > 60) {
-        const off = e.width / 2 + 2;
-        chunk(p.x, p.z).props.push({ x: p.x + tz * off, z: p.z - tx * off, yaw: Math.atan2(tz, tx), kind: 'sign', label: dest.name.toUpperCase() });
-        signed = true;
+        const off = e.width / 2 + 3.0;
+        const sx = p.x + tz * off, sz = p.z - tx * off;
+        if (land(sx, sz) && clearOfRoads(ridx, { x: sx, z: sz, hx: 1.0, hz: 1.0, yaw }, 1.2)) {
+          chunk(sx, sz).props.push({ x: sx, z: sz, yaw, kind: 'sign', label: dest.name.toUpperCase() });
+          signed = true;
+        }
       }
       if (acc > nextStation) {
-        const off = e.width / 2 + 14;
-        const st = { x: p.x + tz * off, z: p.z - tx * off, hx: 7, hz: 5, yaw: Math.atan2(tz, tx), h: 5, kind: 'station' };
+        const off = e.width / 2 + 16;
+        const st = { x: p.x + tz * off, z: p.z - tx * off, hx: 8, hz: 5.5, yaw, h: 5.5, kind: 'station' };
         if (tryBuilding(st)) nextStation = acc + 1600;
         else nextStation = acc + 150;
       }
@@ -298,7 +297,10 @@ export function generateLots(terrain, roads, seed, detail) {
   const cons = sites.find((x) => x.kind === 'construction');
   for (let k = 0; k < 10; k++) {
     const a = rng() * Math.PI * 2, d = rng() * cons.radius * 0.8;
-    chunk(cons.x, cons.z).props.push({ x: cons.x + Math.cos(a) * d, z: cons.z + Math.sin(a) * d, yaw: a, kind: k % 3 ? 'cone' : 'barrel' });
+    const px = cons.x + Math.cos(a) * d, pz = cons.z + Math.sin(a) * d;
+    if (clearOfRoads(ridx, { x: px, z: pz, hx: 0.4, hz: 0.4, yaw: a }, 1)) {
+      chunk(px, pz).props.push({ x: px, z: pz, yaw: a, kind: k % 3 ? 'cone' : 'barrel' });
+    }
   }
 
   return {

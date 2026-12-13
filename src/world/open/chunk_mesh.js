@@ -102,7 +102,7 @@ function inChunk(x, z, cx, cz) { return Math.floor(x / SIZE) === cx && Math.floo
 
 function buildRoads(region, cx, cz, lod, mats, group) {
   const H = region.ground.sampleHeight;
-  const paved = new Bucket(), dirt = new Bucket(), junction = new Bucket();
+  const paved = new Bucket(), avenue = new Bucket(), highway = new Bucket(), dirt = new Bucket(), junction = new Bucket();
   const lift = lod === 0 ? ROAD_LIFT : 0.3;
   for (const e of region.roads.edges) {
     const pts = e.pts;
@@ -113,7 +113,10 @@ function buildRoads(region, cx, cz, lod, mats, group) {
       return [-dz / l, dx / l];
     });
     const hw = e.width / 2;
-    const B = e.kind === 'dirt' ? dirt : paved;
+    const B = e.kind === 'dirt' ? dirt
+      : (e.kind === 'highway' || e.kind === 'ring') ? highway
+      : e.kind === 'avenue' ? avenue
+      : paved;
     let dist = 0;
     for (let i = 1; i < pts.length; i++) {
       const a = pts[i - 1], b = pts[i];
@@ -156,7 +159,14 @@ function buildRoads(region, cx, cz, lod, mats, group) {
       for (let k = 0; k < 10; k++) junction.tri(c, ring[k], ring[(k + 1) % 10], 0, 1, 0);
     }
   }
-  for (const [B, mat, name] of [[paved, mats.road, 'roads'], [dirt, mats.dirtRoad, 'dirt-roads'], [junction, mats.junction, 'junctions']]) {
+  const roadLayers = [
+    [paved, mats.road, 'roads'],
+    [avenue, mats.avenueRoad || mats.road, 'avenue-roads'],
+    [highway, mats.highwayRoad || mats.road, 'highway-roads'],
+    [dirt, mats.dirtRoad, 'dirt-roads'],
+    [junction, mats.junction, 'junctions'],
+  ];
+  for (const [B, mat, name] of roadLayers) {
     if (B.empty()) continue;
     const m = new THREE.Mesh(B.geometry(), mat);
     m.name = name;
@@ -236,14 +246,11 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       if (b.kind === 'station') B.props.box(b.x + c * (b.hx + 5), b.z + s * (b.hx + 5), ground + 4.2, ground + 4.6, 5, b.hz + 2, b.yaw, [0.9, 0.3, 0.2]);
     }
   }
-  const lamps = [], signals = [];
   if (lod === 0) {
     for (const p of chunk.props) {
       const y = H(p.x, p.z);
       const k = hash01(p.x, p.z);
-      if (p.kind === 'streetlight') lamps.push(p);
-      else if (p.kind === 'trafficlight') signals.push(p);
-      else if (p.kind === 'fence') { // two runs with a gate gap for the path to the front door
+      if (p.kind === 'fence') { // two runs with a gate gap for the path to the front door
         const c = Math.cos(p.yaw), s = Math.sin(p.yaw);
         for (const sg of [-1, 1]) B.wood.box(p.x + c * sg * 2.6, p.z + s * sg * 2.6, y - 0.3, y + 1, 1.9, 0.06, p.yaw, [1.6, 1.6, 1.5]);
       }
@@ -274,8 +281,6 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     bgroup.add(m);
   }
   if (bgroup.children.length) group.add(bgroup);
-  if (lamps.length) group.add(instanced(lampGeometry(), mats.lamp, lamps, H, 'streetlights'));
-  if (signals.length) group.add(instanced(signalGeometry(), mats.lamp, signals, H, 'trafficlights'));
 }
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
@@ -293,29 +298,19 @@ function instanced(geo, mat, list, H, name, scaleOf, colorOf) {
   return mesh;
 }
 
-function lampGeometry() {
-  const b = new Bucket();
-  b.box(0, 0, 0, 7, 0.08, 0.08, 0, [0.35, 0.36, 0.38]);
-  b.box(0, 0, 7, 7.3, 0.5, 0.25, 0, [1.4, 1.3, 1.0]);
-  return b.geometry();
-}
-function signalGeometry() {
-  const b = new Bucket();
-  b.box(0, 0, 0, 4.4, 0.1, 0.1, 0, [0.2, 0.2, 0.22]);
-  b.box(0, 0, 4.4, 5.6, 0.25, 0.22, 0, [0.12, 0.12, 0.12]);
-  b.box(0, 0.23, 5.25, 5.5, 0.1, 0.02, 0, [1.4, 0.2, 0.15]);
-  b.box(0, 0.23, 4.95, 5.2, 0.1, 0.02, 0, [1.4, 1.1, 0.2]);
-  b.box(0, 0.23, 4.65, 4.9, 0.1, 0.02, 0, [0.2, 1.3, 0.4]);
-  return b.geometry();
-}
 function treeGeometry(lod) {
   const b = new Bucket();
   if (lod === 0) {
-    b.box(0, 0, 0, 2.2, 0.18, 0.18, 0, [0.42, 0.3, 0.2]);
-    const top = b.v(0, 8, 0, 0.5, 1, [0.9, 1.1, 0.85]);
-    const ring = [];
-    for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; ring.push(b.v(Math.cos(a) * 2.2, 1.8, Math.sin(a) * 2.2, k / 6, 0, [0.7, 0.85, 0.6])); }
-    for (let k = 0; k < 6; k++) { const a = ((k + 0.5) / 6) * Math.PI * 2; b.tri(ring[k], ring[(k + 1) % 6], top, Math.cos(a), 0.5, Math.sin(a)); }
+    b.box(0, 0, 0, 2.4, 0.19, 0.19, 0, [0.42, 0.3, 0.2], 0.5);
+    // two-tiered canopy for richer silhouette while staying well inside the vertex budget
+    const tier = (yBase, yTop, rad, colLo, colHi) => {
+      const top = b.v(0, yTop, 0, 0.5, 1, colHi);
+      const ring = [];
+      for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; ring.push(b.v(Math.cos(a) * rad, yBase, Math.sin(a) * rad, (k / 6) * 2, 0, colLo)); }
+      for (let k = 0; k < 6; k++) { const a = ((k + 0.5) / 6) * Math.PI * 2; b.tri(ring[k], ring[(k + 1) % 6], top, Math.cos(a), 0.55, Math.sin(a)); }
+    };
+    tier(1.9, 5.6, 2.4, [0.68, 0.84, 0.58], [0.92, 1.08, 0.82]);
+    tier(4.4, 8.4, 1.65, [0.76, 0.94, 0.66], [1.0, 1.15, 0.88]);
   } else {
     for (const yaw of [0, Math.PI / 2]) {
       const c = Math.cos(yaw) * 2, s = Math.sin(yaw) * 2;
