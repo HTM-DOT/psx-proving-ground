@@ -33,6 +33,12 @@ const CHAT_LINES = ['...AND THEN THE BUS NEVER CAME', 'DID YOU HEAR ABOUT THE BA
 const CHAT_RAIN = ['CAN YOU BELIEVE THIS RAIN?', 'FORGOT MY UMBRELLA AGAIN'];
 const CHAT_POLICE = ['DID YOU SEE ALL THOSE POLICE CARS?', 'SOMEBODY TOOK A CAR, I HEARD'];
 // in the rain most people put up an umbrella (the same people every time); the rest hurry along
+// a car on fire: people keep their distance, stop and stare, and some call it in
+export const FIRE_SEE = 16; // metres: close enough to stop and watch a burning car
+export const FIRE_BACK = 7; // and this close they back away from it
+export const BLAST_DOWN = 9; // an explosion knocks down whoever is this close
+const FIRE_LINES = ['SOMEBODY CALL THE FIRE DEPARTMENT!', 'IS ANYONE STILL IN THERE?', 'GET BACK, IT COULD BLOW!',
+  "I'M CALLING 911 RIGHT NOW", 'OH MY GOD, LOOK AT THAT', 'STAY BACK, EVERYBODY!'];
 const UMBRELLA_COLORS = [0x1c1c22, 0x7a1d1d, 0x1d3a72, 0x2c5a2e, 0xa8822a, 0x55285f, 0x2a2a2a, 0x8a3a1a];
 export const hasUmbrella = (a) => !a.stray && a.res.id % 10 < 6;
 const pairHash = (i, j, day) => (Math.imul(i, 73856093) ^ Math.imul(j, 19349663) ^ Math.imul(day + 7, 83492791)) >>> 0;
@@ -65,7 +71,7 @@ export function createPedestrians(region, scene, opts = {}) {
   const drawPairs = [];
   const drawn = [];
   const sepGrid = new Map();
-  const poseMod = { sit: 0, headYaw: 0, talk: 0, talkT: 0 };
+  const poseMod = { sit: 0, headYaw: 0, talk: 0, talkT: 0, phone: 0 };
 
   function schedule(res, day) {
     let e = schedules.get(res.id);
@@ -125,7 +131,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function spawn(res, s, k, walked) {
     const acts = s.acts, act = acts[k];
     const look = lookFor(res.look);
-    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, umb: 0 };
+    const a = { res, s, k, look, x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: (res.id * 1.7) % 6.28, mode: 'walk', dist: 0, route: null, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: false, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, umb: 0, gawk: 0, phone: 0, fireSaid: false };
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
     const d = walked * res.speed;
@@ -346,12 +352,68 @@ export function createPedestrians(region, scene, opts = {}) {
     return [rx / rl, rz / rl];
   }
 
+  /** A car blowing up: knocked flat close to it, running for it farther off. */
+  function blastHit(a, env) {
+    const bdx = a.x - env.blast.x, bdz = a.z - env.blast.z, bd = Math.hypot(bdx, bdz);
+    if (bd < BLAST_DOWN) {
+      // thrown off their feet, away from the blast
+      const l = bd || 1, f = 6 * (1 - bd / BLAST_DOWN) + 2;
+      a.down = 3.4; a.downYaw = Math.atan2(bdx, bdz); a.vx = bdx / l * f; a.vz = bdz / l * f;
+      a.panic = 0; a.chat = 0; a.gawk = 0; a.startle = 0;
+      if (a.mode === 'rest') a.restLeft = true;
+    } else if (bd < 40) { a.panic = Math.max(a.panic, 6); a.gawk = 0; if (a.mode === 'rest') a.restLeft = true; }
+  }
+
+  /**
+   * A car burning nearby: too close and they back off; ahead of them (or close) they stop at a
+   * safe distance, turn to watch, and a few get on the phone to call it in. True while watching.
+   */
+  function watchFire(a, dt, cars, env) {
+    const fires = env && env.fires;
+    if (!fires || !fires.length || a.stray || a.mode === 'door') { a.gawk = 0; return false; }
+    let f = null, d = Infinity;
+    for (let i = 0; i < fires.length; i++) { const dd = Math.hypot(fires[i].x - a.x, fires[i].z - a.z); if (dd < d) { d = dd; f = fires[i]; } }
+    if (d > FIRE_SEE) { a.gawk = 0; return false; }
+    const dx = f.x - a.x, dz = f.z - a.z;
+    if (a.mode === 'rest') { a.restLeft = true; return false; } // up off the bench: they won't sit by a fire
+    if (d < FIRE_BACK) {
+      // even running, nobody goes past a burning car close enough to touch it
+      const l = d || 1;
+      a.vx = -dx / l * RUN; a.vz = -dz / l * RUN; a.dodge = 0.35; a.chat = 0; a.chatWith = null;
+      return true;
+    }
+    if (a.panic > 0) { a.gawk = 0; return false; }
+    if (a.onRoad) return false; // finish crossing first
+    // walking away from it: a look over the shoulder, and on they go
+    const ahead = (-Math.sin(a.yaw)) * dx + (-Math.cos(a.yaw)) * dz;
+    if (a.gawk <= 0 && ahead < 0 && d > 10) {
+      const ang = Math.atan2(-dx, -dz) - a.yaw;
+      a.headYaw += (Math.max(-1, Math.min(1, Math.atan2(Math.sin(ang), Math.cos(ang)))) - a.headYaw) * 0.1;
+      return false;
+    }
+    a.gawk += dt; a.chat = 0; a.chatWith = null; a.talk = 0;
+    a.speed = Math.max(0, a.speed - dt * 5);
+    a.phase += dt * a.speed * 4.4;
+    let t = Math.atan2(-dx, -dz) - a.yaw; t = Math.atan2(Math.sin(t), Math.cos(t));
+    a.yaw += t * Math.min(1, dt * 3);
+    a.headYaw *= 0.9;
+    // one in three gets their phone out
+    a.phone += ((a.res.id % 3 === 0 && a.gawk > 1.5 ? 1 : 0) - a.phone) * Math.min(1, dt * 4);
+    if (!a.fireSaid && a.gawk > 1 && curWalker && Math.hypot(curWalker.x - a.x, curWalker.z - a.z) < 12) {
+      if (say(FIRE_LINES[(a.res.id + said) % FIRE_LINES.length], a.x, a.z, 'fire')) a.fireSaid = true;
+    }
+    settle(a);
+    react(a, cars, env);
+    return true;
+  }
+
   function stepAgent(a, dt, minute, cars, walker, env) {
     a.dodge = Math.max(0, a.dodge - dt);
     a.panic = Math.max(0, a.panic - dt);
     a.chatCool = Math.max(0, a.chatCool - dt);
     a.sayCool = Math.max(0, a.sayCool - dt);
     const rain = !!(env && env.rain);
+    if (env && env.blast && a.down <= 0 && a.mode !== 'door') blastHit(a, env);
     if (a.down > 0) {
       a.down -= dt;
       a.x += a.vx * dt; a.z += a.vz * dt;
@@ -384,6 +446,8 @@ export function createPedestrians(region, scene, opts = {}) {
       return;
     }
     if (a.dodge > 0) { a.x += a.vx * dt; a.z += a.vz * dt; a.speed = 5; a.phase += dt * 11; react(a, cars, env); return; }
+    if (watchFire(a, dt, cars, env)) return;
+    a.phone = Math.max(0, a.phone - dt * 3);
     const acts = a.s.acts, act = acts[a.k], m = minute - a.s.day * DAY;
     if (a.mode === 'rest') {
       a.sit += ((a.seat ? a.seat.sit : 0) - a.sit) * Math.min(1, dt * 4);
@@ -634,7 +698,8 @@ export function createPedestrians(region, scene, opts = {}) {
         const amp = Math.min(1, (a.speed / 5.2) * 1.6);
         poseMod.sit = a.sit;
         poseMod.headYaw = a.headYaw || 0;
-        poseMod.talk = Math.max(a.talk || 0, (a.umb || 0) * 0.75);
+        poseMod.talk = Math.max(a.talk || 0, (a.umb || 0) * 0.75); // an umbrella is held up like this
+        poseMod.phone = a.phone || 0;
         poseMod.talkT = a.talk > 0.05 ? simTime + a.res.id : 0; // an umbrella is held still
         poseParts(a.speed > 0.05 ? a.phase : 0, amp, local, poseMod);
       }
@@ -701,7 +766,7 @@ export function createPedestrians(region, scene, opts = {}) {
      * @param {{x:number,z:number,yaw:number,hw:number,hl:number,vx:number,vz:number,player?:boolean}[]} cars
      * @param {{x:number,z:number}|null} walker the player on foot
      * @param {{x:number,z:number}} [view] camera forward, to keep people from appearing in view
-     * @param {{horn?: {x:number,z:number}, crash?: {x:number,z:number}, rain?: boolean, wanted?: number}} [env]
+     * @param {{horn?: {x:number,z:number}, crash?: {x:number,z:number}, blast?: {x:number,z:number}, fires?: {x:number,z:number}[], rain?: boolean, wanted?: number}} [env]
      * @returns {({type:'hit', speed:number, x:number, z:number, player:boolean}|{type:'say', text:string, x:number, z:number, kind:string})[]}
      */
     update(px, pz, dt, minute, cars, walker, view, env) {
@@ -742,7 +807,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const id = STRAY_ID + (strays++ % 1000), p = o.route.pts[0];
       const res = { id, speed: 1.35, look: o.look, off: 0 };
       const s = { day: 0, acts: [{ place: {} }, { place: {}, stay: 'out', until: Infinity }], routes: {} };
-      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, umb: 0, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
+      const a = { res, s, k: 1, look: lookFor(o.look), x: p.x, z: p.z, y: 0, yaw: 0, headYaw: 0, speed: 0, phase: 0, mode: 'walk', dist: 0, route: o.route, sit: 0, sitT: 0, down: 0, downYaw: 0, vx: 0, vz: 0, panic: 0, dodge: 0, wait: 0, gy: 0, gyT: 0, onRoad: true, seat: null, chat: 0, chatWith: null, chatCool: 0, sayCool: 0, greeted: false, talk: 0, heard: false, umb: 0, gawk: 0, phone: 0, fireSaid: false, stray: true, startle: o.startle != null ? o.startle : 1.4, faceX: o.faceX, faceZ: o.faceZ };
       if (o.faceX != null) a.yaw = Math.atan2(-(o.faceX - p.x), -(o.faceZ - p.z));
       a.gy = ground.getGroundInfo(a.x, a.z).height;
       live.set(id, a);

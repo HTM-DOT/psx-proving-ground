@@ -231,3 +231,47 @@ describe('people behind doors', () => {
     expect(P.insideAt(r.home.door, DAY + 2 * 60).some((o) => o.res.id === r.id)).toBe(false);
   });
 });
+
+describe('a car on fire in the street', () => {
+  it('people stop at a distance to watch it, nobody walks right up to it, some get their phones out', () => {
+    const P = createPedestrians(region, null);
+    for (let f = 0; f < 30; f++) P.update(0, 30, 1 / 30, 13 * 60, [], null);
+    const a = P.people().find((p) => p.mode === 'walk' && !p.onRoad && p.panic <= 0 && p.chat <= 0 && p.speed > 0.8);
+    expect(a).toBeTruthy();
+    const fire = { x: a.x - Math.sin(a.yaw) * 12, z: a.z - Math.cos(a.yaw) * 12 }; // 12 m ahead of them
+    let closest = Infinity, gawkers = new Set(), phones = new Set();
+    for (let f = 0; f < 30 * 25; f++) {
+      P.update(0, 30, 1 / 30, 13 * 60 + f / 120, [], null, undefined, { fires: [fire] });
+      for (const p of P.people()) {
+        const d = Math.hypot(p.x - fire.x, p.z - fire.z);
+        if (!p.onRoad && p.mode === 'walk' && p.down <= 0) closest = Math.min(closest, d);
+        if (p.gawk > 3) gawkers.add(p);
+        if (p.phone > 0.9) phones.add(p);
+      }
+    }
+    expect(a.gawk).toBeGreaterThan(5); // still stood there watching
+    expect(a.speed).toBeLessThan(0.3);
+    const ang = Math.atan2(-(fire.x - a.x), -(fire.z - a.z)) - a.yaw;
+    expect(Math.abs(Math.atan2(Math.sin(ang), Math.cos(ang)))).toBeLessThan(0.3); // facing it
+    expect(closest).toBeGreaterThan(5.5);
+    expect(gawkers.size).toBeGreaterThan(1);
+    expect(phones.size).toBeGreaterThan(0);
+    // a crowd near the player calls out
+    const lines = [];
+    for (let f = 0; f < 30 * 6; f++) for (const e of P.update(0, 30, 1 / 30, 13 * 60 + 10, [], { x: a.x + 1, z: a.z }, undefined, { fires: [fire] })) if (e.type === 'say') lines.push(e.kind);
+    expect(lines).toContain('fire');
+  });
+
+  it('when it blows up the people close by are knocked off their feet and the rest run', () => {
+    const P = createPedestrians(region, null);
+    for (let f = 0; f < 30; f++) P.update(0, 30, 1 / 30, 13 * 60, [], null);
+    const a = P.people().find((p) => p.mode === 'walk' && p.down <= 0);
+    const blast = { x: a.x + 4, z: a.z };
+    P.update(0, 30, 1 / 30, 13 * 60, [], null, undefined, { blast, fires: [blast] });
+    expect(a.down).toBeGreaterThan(0);
+    expect(a.vx).toBeLessThan(0); // thrown away from it
+    const far = P.people().filter((p) => { const d = Math.hypot(p.x - blast.x, p.z - blast.z); return d > 12 && d < 35 && p.down <= 0 && !p.stray; });
+    expect(far.length).toBeGreaterThan(0);
+    expect(far.every((p) => p.panic > 0 || p.mode === 'door')).toBe(true);
+  });
+});
