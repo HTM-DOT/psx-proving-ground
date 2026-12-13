@@ -1183,13 +1183,13 @@ import './game/survival_and_photomode.js';
       if (walkerBody) walkerBody.root.visible = !!on;
     }
     // inside a shop, home or lobby: a room in a pocket under the map, with its own colliders
-    let interior = null, keeperBody = null, nearDoor = null, interiorCam = null;
+    let interior = null, keeperBody = null, nearDoor = null, interiorCam = null, interiorRoom = -1;
     function closeInterior() {
       if (!interior) return;
       pipe.scene.remove(interior.group);
       interior.dispose();
       if (keeperBody) { pipe.scene.remove(keeperBody.root); keeperBody.dispose(); keeperBody = null; }
-      interior = null; interiorCam = null;
+      interior = null; interiorCam = null; interiorRoom = -1;
     }
     function enterDoor(d) {
       const gy = track.getGroundInfo(d.x, d.z).height;
@@ -2496,9 +2496,13 @@ import './game/survival_and_photomode.js';
 
     function updateInteriorCamera(dt) {
       const w = onFoot.state;
-      // the front corner farther from the walker sees them across the room
-      let best = interior.cameras[0], bd = -1;
-      for (const c of interior.cameras) { const d = Math.hypot(c.x - w.pos.x, c.z - w.pos.z); if (d > bd) { bd = d; best = c; } }
+      // the corner of the walker's room farthest from them sees them across it; stepping through
+      // a doorway into another room cuts straight to that room's camera, as the old games did
+      const r = interior.roomAt ? interior.roomAt(w.pos.x, w.pos.z) : -1;
+      if (r >= 0 && r !== interiorRoom) { if (interiorRoom >= 0) interiorCam = null; interiorRoom = r; }
+      const cams = interiorRoom >= 0 && interior.rooms[interiorRoom].cams.length ? interior.rooms[interiorRoom].cams : interior.cameras;
+      let best = cams[0], bd = -1;
+      for (const c of cams) { const d = Math.hypot(c.x - w.pos.x, c.z - w.pos.z); if (d > bd) { bd = d; best = c; } }
       if (!interiorCam) interiorCam = { x: best.x, y: best.y, z: best.z };
       const k = Math.min(1, dt * 2.5);
       interiorCam.x += (best.x - interiorCam.x) * k; interiorCam.y += (best.y - interiorCam.y) * k; interiorCam.z += (best.z - interiorCam.z) * k;

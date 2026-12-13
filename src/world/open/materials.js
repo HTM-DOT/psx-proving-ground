@@ -641,7 +641,9 @@ export function createOpenMaterials(tf) {
   mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc });
   mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc });
   mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet'), true), ...vc });
-  mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc });
+  // rooms below the map: a warm self-light so the walls turned from the sun don't go cold blue
+  mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc, emissive: 0x2c241a });
+  mats.ceiling = makeMat({ ...vc, emissive: 0x4a453c });
   mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8 });
   mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */

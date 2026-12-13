@@ -14,6 +14,7 @@ const C = {
   darkMetal: [0.3, 0.31, 0.33], red: [0.72, 0.2, 0.16], vinyl: [0.62, 0.16, 0.14], black: [0.12, 0.12, 0.13],
   green: [0.3, 0.5, 0.3], cream: [0.9, 0.84, 0.7], blue: [0.24, 0.36, 0.56], sofa: [0.42, 0.5, 0.36],
 };
+const HOME_TINTS = [[0.96, 0.92, 0.84], [0.9, 0.94, 0.86], [1.0, 0.88, 0.8], [0.88, 0.9, 0.96], [0.98, 0.96, 0.9]];
 const WALL_TINT = {
   diner: [1.0, 0.92, 0.86], grocery: [0.92, 1.0, 0.94], pharmacy: [0.94, 0.98, 1.0], laundry: [0.9, 0.96, 1.0],
   hardware: [1.0, 0.96, 0.86], barber: [0.86, 0.94, 1.0], bar: [0.62, 0.5, 0.46], video: [0.74, 0.7, 0.9],
@@ -48,8 +49,8 @@ export function buildInterior(door, mats, groundY) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
   const toWorld = (x, z) => ({ x: ox + x * cs + z * sn, z: oz - x * sn + z * cs });
 
-  const floor = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), dr = new Bucket();
-  const colliders = [];
+  const floor = new Bucket(), tiles = new Bucket(), ceil = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), dr = new Bucket();
+  const colliders = [], rooms = [];
   const solid = (x, z, hx, hz, h) => {
     const p = toWorld(x, z);
     colliders.push({ cx: p.x, cz: p.z, cy: floorY + h / 2, hy: h / 2, hx, hz, yaw, solid: true, label: 'furniture' }); // the group's turn: local x lies along (cos yaw, -sin yaw)
@@ -59,9 +60,12 @@ export function buildInterior(door, mats, groundY) {
   // shell: floor, ceiling, four walls facing in
   const fm = kind === 'home' ? 'wood' : kind === 'lobby' || kind === 'bar' || kind === 'video' ? 'carpet' : 'tile';
   // the sun still lights a pocket room from above: floors and walls are toned down to read as indoors
-  floor.face([-W, 0, -D], [W, 0, -D], [W, 0, D], [-W, 0, D], [0, 1, 0], [0.64, 0.62, 0.58], W / 1.5, D / 1.5);
-  glow.face([-W, H, -D], [W, H, -D], [W, H, D], [-W, H, D], [0, -1, 0], [0.42, 0.42, 0.4]); // ceiling, lit by its own lamps
-  const tint = (WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.82);
+  if (kind !== 'home') floor.face([-W, 0, -D], [W, 0, -D], [W, 0, D], [-W, 0, D], [0, 1, 0], [0.64, 0.62, 0.58], W / 1.5, D / 1.5);
+  const tint = (kind === 'home' ? HOME_TINTS[Math.floor(rng() * HOME_TINTS.length)] : WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.82);
+  // the ceiling is plaster in the wall paint, so it reads as a lid and not as an overcast sky
+  ceil.face([-W, H, -D], [W, H, -D], [W, H, D], [-W, H, D], [0, -1, 0], tint.map((c) => c * 0.75));
+  for (const [a, b2, n] of [[[-W, -D], [W, -D], [0, 1]], [[-W, D], [W, D], [0, -1]], [[-W, -D], [-W, D], [1, 0]], [[W, -D], [W, D], [-1, 0]]]) // skirting
+    stuff.face([a[0] + n[0] * 0.015, 0, a[1] + n[1] * 0.015], [b2[0] + n[0] * 0.015, 0, b2[1] + n[1] * 0.015], [b2[0] + n[0] * 0.015, 0.1, b2[1] + n[1] * 0.015], [a[0] + n[0] * 0.015, 0.1, a[1] + n[1] * 0.015], [n[0], 0, n[1]], C.darkWood);
   const wall = (a, b2, n) => walls.face([a[0], 0, a[1]], [b2[0], 0, b2[1]], [b2[0], H, b2[1]], [a[0], H, a[1]], n, tint, Math.hypot(b2[0] - a[0], b2[1] - a[1]) / 2.4, H / 2.4);
   wall([-W, -D], [W, -D], [0, 0, 1]);
   wall([-W, D], [W, D], [0, 0, -1]);
@@ -69,7 +73,7 @@ export function buildInterior(door, mats, groundY) {
   wall([W, -D], [W, D], [-1, 0, 0]);
   for (const [x, z, hx, hz] of [[0, -D - 0.2, W, 0.2], [0, D + 0.2, W, 0.2], [-W - 0.2, 0, 0.2, D], [W + 0.2, 0, 0.2, D]]) solid(x, z, hx, hz, H);
   // ceiling lights and, in shops, the shop windows either side of the door
-  for (let x = -W + 2; x <= W - 2; x += 4) for (let z = -D + 2; z <= D - 2; z += 4) glow.face([x - 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z + 0.25], [x - 0.5, H - 0.02, z + 0.25], [0, -1, 0], [1, 1, 0.95]);
+  if (kind !== 'home') for (let x = -W + 2; x <= W - 2; x += 4) for (let z = -D + 2; z <= D - 2; z += 4) glow.face([x - 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z + 0.25], [x - 0.5, H - 0.02, z + 0.25], [0, -1, 0], [1, 1, 0.95]);
   if (kind !== 'home') for (const sg of [-1, 1]) {
     const x0 = sg * 1.4, x1 = sg * (W - 0.4);
     if (Math.abs(x1) - Math.abs(x0) > 0.8) glow.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [0.42, 0.52, 0.6]);
@@ -163,24 +167,127 @@ export function buildInterior(door, mats, groundY) {
     keeper = null;
     for (let z = D - 2.6; z > D - 4; z -= 0.6) if (W > 3.5) chair(0, z + 0.2, C.blue, 0);
   } else if (kind === 'home') {
-    // the living room on the right, the kitchen along the back wall, the door side kept clear
-    const rug = [0.55, 0.22, 0.2], sx = W - 0.6;
-    stuff.box(W * 0.45, -0.2, 0.002, 0.01, Math.min(1.4, W * 0.4), 1.2, 0, rug);
-    box(sx, 0, 0, 0.45, 0.45, 1.1, C.sofa); box(W - 0.15, 0, 0.45, 0.95, 0.12, 1.1, C.sofa);
-    for (const sg of [-1, 1]) box(sx, sg * 1.25, 0, 0.65, 0.5, 0.18, C.sofa);
-    box(W - 1.75, 0, 0, 0.42, 0.35, 0.6, C.darkWood); // coffee table
-    const tx = Math.max(-W + 0.5, W - 3.4);
-    box(tx, 0, 0, 0.6, 0.25, 0.7, C.darkWood); // TV stand, screen toward the sofa
-    stuff.box(tx, 0, 0.6, 1.15, 0.3, 0.45, 0, C.black);
-    glow.face([tx + 0.31, 0.66, 0.38], [tx + 0.31, 0.66, -0.38], [tx + 0.31, 1.08, -0.38], [tx + 0.31, 1.08, 0.38], [1, 0, 0], [0.45, 0.6, 0.75]);
-    const kw = Math.min(2.5, W - 0.8);
-    box(-W + 0.6 + kw - 0.6, -D + 0.35, 0, 0.9, kw, 0.32, C.white); // kitchen run
-    stuff.box(-W + 0.6 + kw - 0.6, -D + 0.35, 0.9, 0.95, kw, 0.34, 0, C.darkMetal);
-    box(-W + 0.45, -D + 1.4, 0, 1.9, 0.4, 0.35, C.white); // fridge
-    box(-W + 0.3, 0.6, 0, 1.9, 0.3, 0.9, C.darkWood); // bookcase
-    for (let k = 0; k < 18; k++) stuff.box(-W + 0.62, -0.1 + (k % 9) * 0.16, 0.4 + Math.floor(k / 9) * 0.55, 0.65 + Math.floor(k / 9) * 0.55, 0.03, 0.06, 0, GOODS.books[k % 5]);
-    if (W > 3.6) { table(-W + 2.0, -D + 2.4, 0.5, C.darkWood); chair(-W + 2.0, -D + 3.2, C.counter, 0); chair(-W + 2.0, -D + 1.6, C.counter, Math.PI); }
+    // a house is rooms, not a hall: the living room behind the front door and, past a partition,
+    // the kitchen and a bedroom (a two-storey keeps its stairs up front and a dining room behind)
+    const two = (b.storeys || 1) > 1, zp = -D + Math.max(2.8, Math.min(3.8, D * 0.9));
+    const xs = Math.max(-W + 2.6, Math.min(W - 2.8, -W * 0.1 + (rng() - 0.5) * 0.8));
+    const T = 0.07, zc = (zp + D) / 2;
+    const part = (x0, z0, x1, z1, y0 = 0) => {
+      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, hx = Math.max(T, Math.abs(x1 - x0) / 2), hz = Math.max(T, Math.abs(z1 - z0) / 2);
+      walls.box(cx, cz, y0, H - 0.005, hx, hz, 0, tint, 2.4);
+      if (y0 === 0) solid(cx, cz, hx, hz, H);
+    };
+    const gaps = [(-W + xs) / 2, (xs + W) / 2].map((g) => [g - 0.55, g + 0.55]);
+    let gx = -W + 0.01;
+    for (const [g0, g1] of gaps) { part(gx, zp, g0, zp); part(g0, zp, g1, zp, 2.15); gx = g1; }
+    part(gx, zp, W - 0.01, zp);
+    part(xs, -D + 0.01, xs, zp - T);
+    for (const [g0, g1] of gaps) { // door frames
+      for (const x of [g0, g1]) stuff.box(x, zp, 0, 2.15, 0.05, T + 0.025, 0, C.darkWood);
+      stuff.box((g0 + g1) / 2, zp, 2.15, 2.25, (g1 - g0) / 2 + 0.05, T + 0.025, 0, C.darkWood);
+    }
+    // floors: boards in the rooms, tiles in the kitchen
+    floor.face([-W, 0, zp], [W, 0, zp], [W, 0, D], [-W, 0, D], [0, 1, 0], [0.64, 0.62, 0.58], W / 1.5, (D - zp) / 3);
+    floor.face([xs, 0, -D], [W, 0, -D], [W, 0, zp], [xs, 0, zp], [0, 1, 0], [0.6, 0.57, 0.52], (W - xs) / 3, (zp + D) / 3);
+    tiles.face([-W, 0, -D], [xs, 0, -D], [xs, 0, zp], [-W, 0, zp], [0, 1, 0], [0.7, 0.7, 0.68], (xs + W) / 1.5, (zp + D) / 1.5);
+    const picture = (x, z, nx, nz, w, h, y) => { // a framed print on a wall, facing (nx, nz)
+      const ax = Math.abs(nz), az = Math.abs(nx);
+      stuff.box(x + nx * 0.02, z + nz * 0.02, y, y + h, ax * w / 2 + az * 0.02, az * w / 2 + ax * 0.02, 0, C.darkWood);
+      const col = [[0.3, 0.45, 0.6], [0.7, 0.55, 0.3], [0.35, 0.5, 0.3], [0.65, 0.3, 0.25]][Math.floor(rng() * 4)];
+      const px = x + nx * 0.045, pz = z + nz * 0.045, ux = ax * (w / 2 - 0.05), uz = az * (w / 2 - 0.05);
+      stuff.face([px - ux, y + 0.05, pz - uz], [px + ux, y + 0.05, pz + uz], [px + ux, y + h - 0.05, pz + uz], [px - ux, y + h - 0.05, pz - uz], [nx, 0, nz], col);
+    };
+    const lamp = (x, z, y) => { stuff.prism(x, z, y, y + 0.3, 0.2, 6, C.cream, { r1: 0.12 }); glow.face([x - 0.1, y + 0.02, z - 0.1], [x + 0.1, y + 0.02, z - 0.1], [x + 0.1, y + 0.02, z + 0.1], [x - 0.1, y + 0.02, z + 0.1], [0, -1, 0], [1, 0.9, 0.7]); };
+    const sofaCol = [C.sofa, [0.5, 0.36, 0.3], [0.32, 0.38, 0.5], [0.6, 0.55, 0.45]][Math.floor(rng() * 4)];
+    const rugCol = [[0.55, 0.22, 0.2], [0.25, 0.35, 0.5], [0.5, 0.45, 0.3]][Math.floor(rng() * 3)];
+
+    // living room: sofa on the right wall facing the TV, the coffee table on a rug, a reading lamp
+    const sx = W - 0.6;
+    stuff.box(W * 0.45, zc, 0.02, 0.03, Math.min(1.5, W * 0.4), 1.3, 0, rugCol);
+    box(sx, zc, 0, 0.45, 0.45, 1.1, sofaCol); box(W - 0.15, zc, 0.45, 0.95, 0.12, 1.1, sofaCol);
+    for (const sg of [-1, 1]) box(sx, zc + sg * 1.25, 0, 0.65, 0.5, 0.18, sofaCol);
+    for (const sg of [-1, 1]) stuff.box(sx + 0.05, zc + sg * 0.5, 0.45, 0.6, 0.3, 0.45, 0, sofaCol.map((c) => c * 1.12)); // cushions
+    box(W - 1.75, zc, 0, 0.42, 0.35, 0.6, C.darkWood); // coffee table
+    stuff.box(W - 1.75, zc + 0.2, 0.42, 0.47, 0.12, 0.09, 0, C.red); // a mug and a magazine
+    const tx = Math.max(0.85, W - 3.4);
+    box(tx, zc, 0, 0.6, 0.25, 0.7, C.darkWood); // TV stand, screen toward the sofa
+    stuff.box(tx, zc, 0.6, 1.15, 0.3, 0.45, 0, C.black);
+    glow.face([tx + 0.31, 0.66, zc + 0.38], [tx + 0.31, 0.66, zc - 0.38], [tx + 0.31, 1.08, zc - 0.38], [tx + 0.31, 1.08, zc + 0.38], [1, 0, 0], [0.45, 0.6, 0.75]);
+    if (zc + 1.75 < D - 0.5) { box(W - 0.4, zc + 1.7, 0, 1.45, 0.18, 0.18, C.darkMetal); lamp(W - 0.4, zc + 1.7, 1.45); }
+    picture(W, zc, -1, 0, 1.2, 0.7, 1.35);
+    stuff.box(1.25, D - 0.22, 0, 0.42, 0.38, 0.17, 0, C.darkWood); solid(1.25, D - 0.22, 0.38, 0.17, 0.42); // shoe rack
     stuff.prism(-W + 0.5, D - 0.6, 0, 0.4, 0.2, 6, C.counter); stuff.blob(-W + 0.5, 0.7, D - 0.6, 0.35, 0.35, 0.35, C.green, 0.5, 3); solid(-W + 0.5, D - 0.6, 0.25, 0.25, 1);
+    if (two) {
+      // the stairs up the left wall, rising toward the back
+      const z0 = zp + 0.1, z1 = D - 1.5, n = 14, run = (z1 - z0) / n, rise = (H - 0.05) / n, sw = 0.95;
+      for (let k = 0; k < n; k++) {
+        const zz = z1 - (k + 0.5) * run;
+        stuff.box(-W + sw / 2, zz, 0, (k + 1) * rise - 0.04, sw / 2, run / 2, 0, C.darkWood);
+        stuff.box(-W + sw / 2, zz - 0.02, (k + 1) * rise - 0.04, (k + 1) * rise, sw / 2 + 0.02, run / 2 + 0.03, 0, C.counter); // tread
+      }
+      solid(-W + sw / 2, (z0 + z1) / 2, sw / 2, (z1 - z0) / 2, H);
+      for (let k = 0; k < n; k += 3) stuff.box(-W + sw, z1 - (k + 0.5) * run, 0, (k + 1) * rise + 0.85, 0.025, 0.025, 0, C.white);
+      const r0 = [-W + sw, rise + 0.85, z1 - 0.5 * run], r1 = [-W + sw, n * rise + 0.85, z1 - (n - 0.5) * run];
+      for (const f of [1, -1]) stuff.face([r0[0], r0[1], r0[2]], [r1[0], r1[1], r1[2]], [r1[0], r1[1] + 0.07, r1[2]], [r0[0], r0[1] + 0.07, r0[2]], [f, 0, 0], C.darkWood);
+    } else {
+      box(-W + 0.3, zc, 0, 1.9, 0.3, 0.9, C.darkWood); // bookcase
+      for (let k = 0; k < 18; k++) stuff.box(-W + 0.62, zc - 0.7 + (k % 9) * 0.16, 0.4 + Math.floor(k / 9) * 0.55, 0.65 + Math.floor(k / 9) * 0.55, 0.03, 0.06, 0, GOODS.books[k % 5]);
+      if (W > 4.8) { table(-W + 2.3, zc - 0.3, 0.5, C.darkWood); chair(-W + 2.3, zc + 0.5, C.counter, 0); chair(-W + 2.3, zc - 1.1, C.counter, Math.PI); }
+    }
+
+    // kitchen: fridge in the corner, a counter run with sink and hob, cupboards above
+    box(-W + 0.42, -D + 0.42, 0, 1.9, 0.38, 0.36, C.white);
+    stuff.box(-W + 0.81, -D + 0.42, 0.95, 1.0, 0.004, 0.25, 0, C.darkMetal); // handle line
+    const k0 = -W + 0.85, k1 = xs - 0.12, kc = (k0 + k1) / 2, kh = (k1 - k0) / 2;
+    if (kh > 0.4) {
+      box(kc, -D + 0.32, 0, 0.88, kh, 0.3, C.cream);
+      stuff.box(kc, -D + 0.33, 0.88, 0.93, kh, 0.32, 0, [0.5, 0.5, 0.52]); // worktop
+      for (let x = k0 + 0.3; x < k1 - 0.1; x += 0.6) stuff.box(x, -D + 0.63, 0.15, 0.8, 0.27, 0.004, 0, C.cream.map((c) => c * 0.9)); // doors
+      const hx = kc + kh * 0.45, sk = kc - kh * 0.4;
+      stuff.box(hx, -D + 0.33, 0.93, 0.95, 0.3, 0.25, 0, C.black);
+      for (const [dx, dz] of [[-0.14, -0.1], [0.14, -0.1], [-0.14, 0.1], [0.14, 0.1]]) stuff.prism(hx + dx, -D + 0.33 + dz, 0.95, 0.96, 0.07, 6, C.darkMetal);
+      stuff.box(sk, -D + 0.33, 0.93, 0.945, 0.28, 0.2, 0, C.metal);
+      stuff.prism(sk, -D + 0.12, 0.93, 1.2, 0.025, 4, C.metal);
+      stuff.box(kc, -D + 0.18, 1.5, 2.2, kh, 0.18, 0, C.cream); // wall cupboards
+    }
+    const kwz = (-D + 1.0 + zp - 0.3) / 2;
+    if (zp - 0.3 - (-D + 1.0) > 0.9) glow.face([-W + 0.02, 1.0, kwz - 0.45], [-W + 0.02, 1.0, kwz + 0.45], [-W + 0.02, 2.0, kwz + 0.45], [-W + 0.02, 2.0, kwz - 0.45], [1, 0, 0], [0.5, 0.58, 0.66]);
+    picture(xs - T, (-D + zp) / 2 + 0.3, -1, 0, 0.5, 0.4, 1.5);
+
+    if (two) {
+      // dining room: a table for four and a sideboard
+      const dx = (xs + W) / 2 + 0.1, dz = (-D + zp) / 2 - 0.15;
+      table(dx, dz, 0.55, C.darkWood);
+      chair(dx - 0.85, dz, C.counter, -Math.PI / 2); chair(dx + 0.85, dz, C.counter, Math.PI / 2);
+      if (zp - D > -2.9) { chair(dx, dz - 0.85, C.counter, Math.PI); }
+      box((xs + W) / 2, -D + 0.25, 0, 0.85, Math.min(1.0, (W - xs) / 2 - 0.3), 0.22, C.darkWood);
+      lamp((xs + W) / 2 + 0.5, -D + 0.25, 0.85);
+      picture((xs + W) / 2, -D, 0, 1, 0.9, 0.6, 1.4);
+    } else {
+      // bedroom: a double bed under the window, a nightstand and lamp, the wardrobe by the door
+      const bx = xs + 1.4, blanket = [[0.4, 0.5, 0.7], [0.7, 0.35, 0.3], [0.85, 0.8, 0.6], [0.4, 0.55, 0.4]][Math.floor(rng() * 4)];
+      box(bx, -D + 1.05, 0, 0.35, 0.75, 1.0, C.darkWood);
+      stuff.box(bx, -D + 1.05, 0.35, 0.5, 0.72, 0.97, 0, C.white);
+      stuff.box(bx, -D + 1.35, 0.5, 0.56, 0.74, 0.7, 0, blanket);
+      for (const sg of [-1, 1]) stuff.box(bx + sg * 0.36, -D + 0.3, 0.5, 0.62, 0.3, 0.16, 0, C.cream);
+      stuff.box(bx, -D + 0.06, 0, 1.05, 0.78, 0.05, 0, C.darkWood); // headboard
+      box(xs + 0.35, -D + 0.3, 0, 0.5, 0.24, 0.24, C.darkWood); lamp(xs + 0.35, -D + 0.3, 0.5);
+      box(W - 0.32, zp - 0.7, 0, 2.0, 0.3, 0.6, C.darkWood); // wardrobe
+      stuff.box(W - 0.63, zp - 0.7, 0.1, 1.9, 0.004, 0.01, 0, C.black);
+      glow.face([bx - 0.35, 1.3, -D + 0.02], [bx + 0.35, 1.3, -D + 0.02], [bx + 0.35, 2.1, -D + 0.02], [bx - 0.35, 2.1, -D + 0.02], [0, 0, 1], [0.5, 0.58, 0.66]);
+      stuff.box(bx, -D + 2.4, 0.02, 0.03, 0.6, 0.35, 0, rugCol);
+    }
+    // a ceiling lamp in each room
+    for (const [x, z] of [[0, zc], [(-W + xs) / 2, (-D + zp) / 2], [(xs + W) / 2, (-D + zp) / 2]]) {
+      stuff.prism(x, z, H - 0.12, H, 0.3, 8, C.cream, { r1: 0.24 });
+      glow.face([x - 0.2, H - 0.13, z - 0.2], [x + 0.2, H - 0.13, z - 0.2], [x + 0.2, H - 0.13, z + 0.2], [x - 0.2, H - 0.13, z + 0.2], [0, -1, 0], [1, 0.95, 0.85]);
+    }
+    const inset = 0.6;
+    rooms.push(
+      { x0: -W, x1: W, z0: zp, z1: D, skip: two ? [[-W + inset, zp + inset]] : [] },
+      { x0: -W, x1: xs, z0: -D, z1: zp },
+      { x0: xs, x1: W, z0: -D, z1: zp },
+    );
   } else { // lobby: desk, lifts, letter boxes
     box(-W + 1.6, 0.5, 0, 1.05, 0.5, 1.1, C.darkWood);
     keeper = { x: -W + 0.8, z: 0.5, yaw: -Math.PI / 2, look: door.id * 3 + 1 };
@@ -196,8 +303,10 @@ export function buildInterior(door, mats, groundY) {
   }
 
   const add = (B, mat, name) => { if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mat); m.name = name; group.add(m); } };
+  add(tiles, mats.floorTile, 'kitchen-floor');
   add(floor, fm === 'wood' ? mats.floorWood : fm === 'carpet' ? mats.floorCarpet : mats.floorTile, 'floor');
   add(walls, mats.wall, 'walls');
+  add(ceil, mats.ceiling || mats.wall, 'ceiling');
   add(stuff, mats.props, 'furniture');
   add(glow, mats.glow, 'lights');
   add(dr, kind === 'home' ? mats.doorHouse : kind === 'lobby' ? mats.doorLobby : mats.doorShop, 'exit-door');
@@ -205,11 +314,28 @@ export function buildInterior(door, mats, groundY) {
   const kw = keeper ? { ...toWorld(keeper.x, keeper.z), yaw: keeper.yaw + yaw, look: keeper.look } : null;
   const spawn = { ...toWorld(0, D - 1.1), yaw: yaw }; // facing into the room (-local Z)
   const exit = toWorld(0, D - 0.3);
-  // cameras in the two front corners, high up, like a fixed security view
-  const cams = [toWorld(-W + 0.9, D - 0.8), toWorld(W - 0.9, D - 0.8)];
+  // fixed cameras high in the corners, like a security view: a shop is one room watched from
+  // the door end, a house has a set per room and the view cuts as the walker goes through a door
+  const camY = floorY + H - 0.3, inset = 0.6;
+  const world = (x, z) => ({ ...toWorld(x, z), y: camY });
+  if (!rooms.length) rooms.push({ x0: -W, x1: W, z0: -D, z1: D, front: true });
+  const roomList = rooms.map((r) => {
+    const corners = r.front ? [[r.x0 + 0.3, r.z1 - 0.2], [r.x1 - 0.3, r.z1 - 0.2]]
+      : [[r.x0, r.z0], [r.x1, r.z0], [r.x0, r.z1], [r.x1, r.z1]];
+    const cams = corners.map(([x, z]) => [x + Math.sign((r.x0 + r.x1) / 2 - x) * inset, z + Math.sign((r.z0 + r.z1) / 2 - z) * inset])
+      .filter(([x, z]) => !(r.skip || []).some(([sx, sz]) => Math.hypot(sx - x, sz - z) < 0.05))
+      .map(([x, z]) => world(x, z));
+    return { x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, cams };
+  });
   return {
     kind, group, colliders, floorY, spawn, exit, keeper: kw, label: door.label || '',
-    cameras: cams.map((c) => ({ x: c.x, y: floorY + H - 0.3, z: c.z })),
+    cameras: roomList.flatMap((r) => r.cams),
+    rooms: roomList,
+    /** Index of the room holding a world point, or -1 inside a partition or doorway. */
+    roomAt(x, z) {
+      const dx = x - ox, dz = z - oz, lx = dx * cs - dz * sn, lz = dx * sn + dz * cs;
+      return roomList.findIndex((r) => lx > r.x0 + 0.08 && lx < r.x1 - 0.08 && lz > r.z0 + 0.08 && lz < r.z1 - 0.08);
+    },
     centre: { x: ox, z: oz }, size: { W, D, H }, yaw,
     getGroundInfo: () => ({ height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: 'tarmac', grip: 1 }),
     dispose() { group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh) m.geometry.dispose(); }); },
