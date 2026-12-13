@@ -172,6 +172,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     if (mats.office && mats.office.emissive) mats.office.emissive.setRGB(0.48 * n, 0.39 * n, 0.22 * n);
     if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.72 * n, 0.56 * n, 0.28 * n);
     if (mats.house && mats.house.emissive) mats.house.emissive.setRGB(0.28 * n, 0.23 * n, 0.13 * n);
+    if (mats.brick && mats.brick.emissive) mats.brick.emissive.setRGB(0.28 * n, 0.23 * n, 0.13 * n);
     if (mats.glass && mats.glass.emissive) mats.glass.emissive.setRGB(0.14 * n, 0.22 * n, 0.32 * n);
     if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(0.55 * n, 0.44 * n, 0.18 * n);
   }

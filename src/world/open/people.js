@@ -176,7 +176,7 @@ function city(region) {
   function chunk(cx, cz) {
     const k = cx + ',' + cz;
     if (byChunk.has(k)) return byChunk.get(k);
-    const c = { homes: [], work: [], eat: [], errand: [], night: [], bench: [], busStop: [], cafeTable: [] };
+    const c = { homes: [], work: [], eat: [], errand: [], night: [], bench: [], busStop: [], cafeTable: [], square: [] };
     const ch = S.chunk(cx, cz);
     for (const d of ch.doors) {
       if (d.a == null || !L.info.has(d.edge)) continue;
@@ -273,10 +273,11 @@ export function daySchedule(region, res, day) {
   const outing = () => {
     const r = rng();
     if (r < 0.3) go(near('errand'), 10 + rng() * 20);
-    else if (r < 0.5) go(near('bench', 200), 15 + rng() * 40);
-    else if (r < 0.65) go(near('cafeTable'), 20 + rng() * 30);
-    else if (r < 0.78) go(near('eat'), 25 + rng() * 30);
-    else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80); // a friend's
+    else if (r < 0.45) go(near('bench', 200), 15 + rng() * 40);
+    else if (r < 0.58) go(near('square', 320) || near('bench', 200), 20 + rng() * 40); // the village green: stand and talk
+    else if (r < 0.7) go(near('cafeTable'), 20 + rng() * 30);
+    else if (r < 0.8) go(near('eat'), 25 + rng() * 30);
+    else if (r < 0.92) go(near('homes', 260), 40 + rng() * 80); // a friend's
     else go(near('busStop', 260), 6 + rng() * 10);
   };
   const wake = { worker: 6.6, retiree: 8.4, idle: 8.6, student: 7.2 }[res.role] * 60 + rng() * 100;

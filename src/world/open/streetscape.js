@@ -593,6 +593,30 @@ export function streetscape(region) {
       return { mid: (a + b) / 2, span: b - a };
     }).sort((p, q) => q.span - p.span);
     const ok = (x, z, r) => free(x, z, r) && !hitsBuilding(x, z, r + 0.3) && clearOfRoads(ridx, { x, z, hx: r, hz: r, yaw: 0 }, 0.8);
+    // a green bench is a resting spot too: residents walk the nearest sidewalk of the square's
+    // streets, cross the grass and sit down
+    const armEdges = roads.edges.filter((e) => (e.a === c.id || e.b === c.id) && L.info.has(e.id));
+    const anchor = (x, z) => {
+      let best = null, bd = Infinity;
+      for (const e of armEdges) {
+        const I = L.info.get(e.id);
+        // only the stretch near the square: from the centre's end of the edge, 60 m out
+        const lo = e.a === c.id ? 0 : I.len - 60, hi = e.a === c.id ? 60 : I.len;
+        for (const sd of [1, -1]) for (let a = Math.max(lo, I.trim.a[sd] + 1); a < Math.min(hi, I.len - I.trim.b[sd]); a += 1.5) {
+          const q = edgePoint(I, a, sd * (I.hw + I.sw * 0.5)), d = Math.hypot(q.x - x, q.z - z);
+          if (d < bd) { bd = d; best = { edge: e.id, side: sd, a }; }
+        }
+      }
+      return bd < 30 ? best : null;
+    };
+    const benchAt = (x, z, yaw) => {
+      put('bench', x, z, yaw);
+      const best = anchor(x, z);
+      if (best) {
+        const sx = x - Math.sin(yaw) * 0.65, sz = z + Math.cos(yaw) * 0.65;
+        bucket(sx, sz).spots.push({ kind: 'bench', x: sx, z: sz, yaw, ...best });
+      }
+    };
     sectors.forEach((sec, i) => {
       const ux = Math.cos(sec.mid), uz = Math.sin(sec.mid);
       const dist = i === 0 ? Math.min(19, 7 / Math.sin(Math.min(sec.span, Math.PI) / 2) + 6) : 15;
@@ -603,12 +627,19 @@ export function streetscape(region) {
         for (let k = 0; k < 4; k++) {
           const a = sec.mid + Math.PI / 4 + (k * Math.PI) / 2, bx = gx + Math.cos(a) * 4.4, bz = gz + Math.sin(a) * 4.4;
           // a bench's front (+Z) faces the fountain
-          if (ok(bx, bz, 0.9)) put('bench', bx, bz, Math.atan2(-(gx - bx), gz - bz));
+          if (ok(bx, bz, 0.9)) benchAt(bx, bz, Math.atan2(-(gx - bx), gz - bz));
+        }
+        // places to stand and talk on the paving, between the benches, facing the fountain
+        if (anchor) for (let k = 0; k < 4; k++) {
+          const a = sec.mid + (k * Math.PI) / 2, sx = gx + Math.cos(a) * 4.6, sz = gz + Math.sin(a) * 4.6;
+          const best = anchor(sx, sz);
+          // a standing spot's people line up along `yaw`: across the line to the fountain
+          if (best) bucket(sx, sz).spots.push({ kind: 'square', x: sx, z: sz, yaw: a + Math.PI / 2, ...best });
         }
         const fx = gx + ux * 6.5, fz = gz + uz * 6.5;
         if (ok(fx, fz, 0.6)) put('flagpole', fx, fz, rng() * 6);
       } else if (i > 0 && ok(gx, gz, 1.0)) {
-        put('bench', gx, gz, Math.atan2(ux, -uz)); // facing the crossroads
+        benchAt(gx, gz, Math.atan2(ux, -uz)); // facing the crossroads
         const px = gx + uz * 2.2, pz = gz - ux * 2.2;
         if (ok(px, pz, 0.5)) put('planter', px, pz, 0, { v: 1 });
       }
