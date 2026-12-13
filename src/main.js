@@ -9,6 +9,7 @@ import { loadRegion, normalizeSeed } from './world/open/region.js';
 import { createTraffic } from './world/open/traffic.js';
 import { bailRoute } from './world/open/bailout.js';
 import { createCarLights } from './render/car_lights.js';
+import { createWanted, MAX_STARS, LOSE_BASE, LOSE_PER_STAR } from './game/wanted.js';
 import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { skyAt } from './world/open/daylight.js';
 import { createMinimap } from './ui/minimap.js';
@@ -1557,6 +1558,56 @@ import './game/survival_and_photomode.js';
     const HONK_FOOT = ['GET OUT OF THE ROAD!', 'MOVE IT, PAL!', "ARE YOU CRAZY?! IT'S A ROAD!", 'HEY! USE THE SIDEWALK!', 'I HAVE PLACES TO BE!'];
     const HONK_CAR = ["YOU CAN'T STOP THERE!", 'MOVE YOUR CAR!', 'NICE PARKING, GENIUS!', 'COME ON, MOVE IT!'];
     let streetHorn = null; // where a horn just sounded, for people to look round
+    // ---- wanted: stars, police that come for you, losing them or getting caught ----
+    const wanted = createWanted();
+    let fleetBeforeWanted = null; // the sandbox AI as it was before the police came: put back after
+    const wantedEl = document.createElement('div');
+    wantedEl.id = 'psx-wanted';
+    wantedEl.style.display = 'none';
+    hudRoot.appendChild(wantedEl);
+    let wantedShown = '';
+    function updateWantedHud() {
+      const lv = wanted.level();
+      // the stars flash while the police have lost sight of you
+      const full = wanted.cooling() > 0 && wanted.cooling() < LOSE_BASE + LOSE_PER_STAR * lv - 1.5;
+      const txt = lv ? '★'.repeat(lv) + '☆'.repeat(MAX_STARS - lv) : '';
+      const key = txt + (full ? (Math.floor(performance.now() / 350) % 2) : '');
+      if (key === wantedShown) return;
+      wantedShown = key;
+      wantedEl.style.display = lv ? 'block' : 'none';
+      wantedEl.textContent = txt;
+      wantedEl.style.opacity = full && Math.floor(performance.now() / 350) % 2 ? '0.25' : '1';
+    }
+    function restoreFleet() {
+      if (!fleetBeforeWanted) return;
+      const prev = fleetBeforeWanted;
+      fleetBeforeWanted = null;
+      aiFleet.rebuildFleet(track, prev.count);
+      aiFleet.setMode(prev.mode);
+      aiFleet.setXRay(xrayEnabled);
+      aiFleet.setHeadlights(headlightsOn);
+      applyAllTuning();
+      syncDrawer();
+    }
+    function onWanted(ev) {
+      if (ev.type === 'up') {
+        if (!fleetBeforeWanted) {
+          fleetBeforeWanted = { count: aiFleet.getCount(), mode: aiFleet.getMode() };
+          aiFleet.rebuildFleet(freshSpawns(track), ev.level + 1);
+          aiFleet.setMode('POLICE');
+        } else {
+          while (aiFleet.getCount() < Math.min(4, ev.level + 1)) aiFleet.addOne(freshSpawns(track));
+        }
+        aiFleet.setXRay(xrayEnabled);
+        aiFleet.setHeadlights(headlightsOn);
+        applyAllTuning();
+        syncDrawer();
+        if (!streetSay || streetSay.plain) streetSay = { text: ev.level === 1 ? 'THE POLICE ARE COMING' : 'MORE POLICE ON THE WAY', t: 0, plain: true };
+      } else {
+        restoreFleet();
+        streetSay = { text: ev.type === 'busted' ? 'BUSTED! THEY LET YOU OFF WITH A WARNING' : 'YOU LOST THEM', t: 0, plain: true };
+      }
+    }
     let honkLine = 0;
     /** Traffic honking at whoever holds it up: the sound, people looking round, and a shout at the player. */
     function hearHonks(events, ear) {
@@ -1630,6 +1681,7 @@ import './game/survival_and_photomode.js';
         const route = bailRoute(track.region, driverAt);
         people.addStray({ route: route, look: ((driverAt.id || 1) * 2654435761) >>> 0, faceX: sim.pos.x, faceZ: sim.pos.z, startle: 1.4 });
         streetSay = { text: BAIL_LINES[(driverAt.id || 0) % BAIL_LINES.length], t: 0 };
+        wanted.report('theft', sim.pos.x, sim.pos.z); // the driver calls it in
         streetScare = { x: sim.pos.x, z: sim.pos.z, r: 14 };
       }
       return true;
@@ -1663,6 +1715,7 @@ import './game/survival_and_photomode.js';
 
     function switchMap(newMapId) {
       leaveOnFoot();
+      wanted.clear(); fleetBeforeWanted = null; updateWantedHud();
       pendingMapId = newMapId;
       if (newMapId === currentMapId && track && !forceMapRebuild) { showLoading(false); return; }
       if (newMapId === 'cityCross' && !(worldRegion && worldRegion.seed === worldSeed)) {
@@ -2976,7 +3029,7 @@ import './game/survival_and_photomode.js';
       const aiSims = aiFleet ? aiFleet.getAISims() : [];
       for (let i = 0; i < promoted.length; i++) aiSims.push(promoted[i].sim);
       playerSim.step(simDt, controls, track, aiSims);
-      if (aiFleet) aiFleet.stepAll(simDt, playerSim, track);
+      if (aiFleet) aiFleet.stepAll(simDt, playerSim, track, onFoot.state.active && !interior ? { pos: onFoot.state.pos, vel: { x: 0, z: 0 }, yaw: onFoot.state.yaw, onFoot: true } : null);
       if (promoted.length) {
         // crashed traffic coasts and brakes; released once far away and stopped
         for (let i = promoted.length - 1; i >= 0; i--) {
@@ -2994,6 +3047,14 @@ import './game/survival_and_photomode.js';
       if (people) roadWalkers = (roadWalkers || []).concat(people.inRoad());
       const tev = traffic ? traffic.update(focus.x, focus.z, simDt, playerSim, promoted.map(function (p) { return p.sim; }), roadWalkers) : null;
       if (tev) hearHonks(tev, focus);
+      if (people && aiFleet && !(survivalPhotoMgr && survivalPhotoMgr.survival.active)) {
+        // the police: stars, a chase that you can lose or that ends in an arrest
+        const pol = fleetBeforeWanted && !interior ? aiFleet.getAISims().map(function (sm) { return sm.pos; }) : [];
+        const me = onFoot.state.active ? onFoot.state.pos : playerSim.pos;
+        const wev = wanted.update(simDt, { x: me.x, z: me.z, speed: onFoot.state.active ? 0 : Math.hypot(playerSim.vel.x, playerSim.vel.z), onFoot: onFoot.state.active, police: pol });
+        if (wev) onWanted(wev);
+        updateWantedHud();
+      }
       // the player's own horn: people nearby look round, and those in the road get out of it
       const wnH = winchMgr ? winchMgr.getState() : null;
       const hornOn = !!keys.KeyH && !onFoot.state.active && !interior && !(wnH && wnH.attached);
@@ -3024,6 +3085,7 @@ import './game/survival_and_photomode.js';
         streetHorn = null;
         for (let i = 0; i < pev.length; i++) {
           if (!pev[i].player) continue;
+          if (pev[i].type === 'hit') wanted.report('hit', pev[i].x, pev[i].z); // somebody always sees that
           camShake = Math.max(camShake, 0.25);
           if (audio && audio.playBrickSmash) audio.playBrickSmash(Math.min(0.6, pev[i].speed / 25));
         }
@@ -3157,7 +3219,7 @@ import './game/survival_and_photomode.js';
           statusBanner.textContent = 'WINCH HOOKED [H REEL IN | U RELEASE] | TENSION: ' + Math.round(wn.tension * 100) + '%';
         } else if (streetSay) {
           statusBanner.style.display = 'block';
-          statusBanner.textContent = '"' + streetSay.text + '"';
+          statusBanner.textContent = streetSay.plain ? streetSay.text : '"' + streetSay.text + '"';
         } else {
           statusBanner.style.display = 'none';
         }
@@ -3242,7 +3304,7 @@ import './game/survival_and_photomode.js';
         const w = onFoot.state;
         const footReach = interior || nearDoor ? null : carWithinReach();
         statusBanner.textContent = w.down > 0 ? 'KNOCKED DOWN'
-          : streetSay && !interior ? '"' + streetSay.text + '"'
+          : streetSay && !interior ? (streetSay.plain ? streetSay.text : '"' + streetSay.text + '"')
           : interior ? ((interiorSay && interiorSay.t < 6 ? '"' + interiorSay.text + '"' : (interior.label || 'INSIDE')) + (Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.4 ? ' | [F] LEAVE' : ''))
             : nearDoor ? '[F] ENTER ' + (nearDoor.label || 'BUILDING')
               : footReach ? (footReach.kind === 'mine' ? 'ON FOOT | [F] GET IN THE CAR | [SHIFT] RUN' : '[F] TAKE THIS CAR')
@@ -3391,6 +3453,7 @@ import './game/survival_and_photomode.js';
       getPropsManager: function () { return propsManager; },
       getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
       getStreetSay: function () { return streetSay ? streetSay.text : null; },
+      getWanted: function () { return wanted; },
       switchMap: switchMap,
       applyWeather: applyWeather
     };
