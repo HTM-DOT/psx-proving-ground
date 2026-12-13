@@ -4,6 +4,7 @@ import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
 import { propGeometry, parkedCarGeometry, PROP_BASE } from './street_kit.js';
 import { STOREFRONT_SLOTS } from './materials.js';
 import { hash2i } from './rng.js';
+import { hoursOf } from './interiors.js';
 
 const hash01 = (x, z) => hash2i(Math.round(x * 10), Math.round(z * 10), 0x5f0e) / 4294967296;
 
@@ -88,7 +89,7 @@ function buildFronts(region, cx, cz, mats, group) {
   const doors = S.chunk(cx, cz).doors;
   if (!doors.length) return;
   const store = new Bucket(), dShop = new Bucket(), dHouse = new Bucket(), dLobby = new Bucket(), awn = new Bucket(), trim = new Bucket(), walk = new Bucket(), lamps = new Bucket();
-  const signs = [];
+  const signs = [], storeHours = [];
   for (const d of doors) {
     const b = d.building;
     const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
@@ -106,6 +107,8 @@ function buildFronts(region, cx, cz, mats, group) {
         const ur = Math.max(1, Math.round((2 * w) / 2.4)) / 2, p0 = at(-w, 0.04, gy - 0.3), p1 = at(w, 0.04, gy - 0.3), p2 = at(w, 0.04, gy + 3.4), p3 = at(-w, 0.04, gy + 3.4);
         const u0 = hash01(b.x, b.z) < 0.5 ? 0 : 0.5; // start on either bay so neighbours differ
         store.quad(store.v(p0[0], p0[1], p0[2], u0, v0, WHITE), store.v(p1[0], p1[1], p1[2], u0 + ur, v0, WHITE), store.v(p2[0], p2[1], p2[2], u0 + ur, v1, WHITE), store.v(p3[0], p3[1], p3[2], u0, v1, WHITE), nx, 0, nz);
+        const hrs = hoursOf(d) || [0, 48]; // lit while the shop is open (see the storefront material)
+        for (let k = 0; k < 4; k++) storeHours.push(hrs[0], hrs[1]);
       }
       for (const sg of [-1, 1]) trim.box(fx + c * sg * (b.hx - 0.12) + nx * 0.1, fz + s * sg * (b.hx - 0.12) + nz * 0.1, gy - 0.3, gy + 4.3, 0.15, 0.12, b.yaw, [0.42, 0.38, 0.34], 0.5);
       trim.box(fx + nx * 0.1, fz + nz * 0.1, gy + 3.4, gy + 3.5, b.hx, 0.14, b.yaw, [0.36, 0.33, 0.3], 0.5);
@@ -145,7 +148,11 @@ function buildFronts(region, cx, cz, mats, group) {
     }
   }
   const add = (B, mat, name) => { if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mat); m.name = name; group.add(m); } };
-  add(store, mats.storefront, 'storefronts'); add(dShop, mats.doorShop, 'shop-doors'); add(dHouse, mats.doorHouse, 'house-doors');
+  if (!store.empty()) {
+    const geo = store.geometry();
+    if (geo.attributes.position.count === storeHours.length / 2) geo.setAttribute('hours', new THREE.Float32BufferAttribute(storeHours, 2));
+    const m = new THREE.Mesh(geo, mats.storefront); m.name = 'storefronts'; group.add(m);
+  } add(dShop, mats.doorShop, 'shop-doors'); add(dHouse, mats.doorHouse, 'house-doors');
   add(dLobby, mats.doorLobby, 'lobby-doors'); add(awn, mats.awning, 'awnings'); add(trim, mats.street, 'front-trim');
   add(walk, mats.sidewalk, 'garden-paths'); add(lamps, mats.lamp, 'porch-lights');
   // one sign sheet per chunk: each board samples its own 16 px row
@@ -223,7 +230,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     const tree = p.kind === 'tree' || p.kind === 'lawnTree';
     if (lod === 1 && !tree) continue;
     const kind = p.kind === 'mailbox' && p.post ? 'mailboxPost' : p.kind;
-    const base = PROP_BASE[kind] || 'sidewalk';
+    const base = p.base || PROP_BASE[kind] || 'sidewalk'; // a prop off the sidewalk says so
     const g = H(p.x, p.z);
     const y = base === 'ground' ? g - 0.05 : base === 'road' ? g + ROAD_LIFT + 0.01 : base === 'wall' ? g + ROAD_LIFT + CURB + p.y : g + ROAD_LIFT + CURB;
     _q.setFromAxisAngle(_up, -(p.yaw || 0));
@@ -231,7 +238,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
     const target = (kind === 'streetlight' || kind === 'trafficlight') ? ML : M;
     target.add(propGeometry(kind, p.v || 0), _m, tree ? GREENS[p.g || 0] : GREENS[0]);
-    if (kind === 'streetlight' && lod === 0) { _v.set(0, 0, 1.35).applyMatrix4(_m); pools.push(_v.x, H(_v.x, _v.z) + ROAD_LIFT + CURB + 0.04, _v.z); }
+    if (kind === 'streetlight' && lod === 0) { _v.set(0, 0, 1.35).applyMatrix4(_m); pools.push(_v.x, H(_v.x, _v.z) + (base === 'ground' ? 0 : ROAD_LIFT + CURB) + 0.04, _v.z); }
   }
   if (lod === 0) {
     for (const c of ch.parked) {

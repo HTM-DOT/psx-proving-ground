@@ -215,6 +215,8 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     region,
     update,
     setAtmosphere: syncAtmosphere,
+    /** The time of day, for shop windows that light only while the shop is open. */
+    setMinute(m) { if (mats.storefront && mats.storefront.userData.hour) mats.storefront.userData.hour.value = ((((m % 1440) + 1440) % 1440) / 60); },
     respawnPoint,
     refreshSpawns,
     routeToward: router.routeToward,

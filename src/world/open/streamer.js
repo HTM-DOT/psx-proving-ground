@@ -64,6 +64,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
         for (const p of ch.props) {
           if (NOT_IN_THE_WAY[p.kind] || Math.abs(p.x - x) > STREET_RADIUS || Math.abs(p.z - z) > STREET_RADIUS) continue;
           const sz = PROP_SIZE[p.kind] || { r: 0.4 };
+          if (sz.flat) continue;
           const h = sz.h || 1.0, gy = H(p.x, p.z) + ROAD_LIFT;
           const hx = sz.r != null ? sz.r * (p.s || 1) : sz.hx, hz = sz.r != null ? hx : sz.hz;
           colliders.push({ cx: p.x, cz: p.z, cy: gy + h / 2, hy: h / 2, hx, hz, yaw: -(p.yaw || 0), solid: !!sz.solid, label: p.kind });
