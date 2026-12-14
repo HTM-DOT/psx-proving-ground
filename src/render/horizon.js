@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { registry } from '../registry.js';
 
 // Distant scenery: a gradient sky dome plus a ring of silhouettes (hills, peaks, mesas, skyline)
 // that follows the camera. Colors are re-derived from scene.fog every frame, so time of day,
@@ -168,8 +169,8 @@ function buildSkirtedRingGeo(radius, height) {
 
 function followHorizonRing(mesh) {
   mesh.onBeforeRender = function (renderer, scene, camera) {
-    // Anchor mountain ring base below sea/terrain horizon so peaks never lift and float during hill climbs
-    const baseY = Math.min(-6, camera.position.y * 0.08 - 12);
+    // PROP-56: Anchor mountain ring base below water level (y <= -18 m) so skirt never bleeds through coastal sea
+    const baseY = Math.min(-18, camera.position.y * 0.05 - 18);
     mesh.position.set(camera.position.x, baseY, camera.position.z);
     mesh.updateMatrixWorld();
   };
@@ -184,9 +185,13 @@ export function createHorizon(scene) {
   const domeGeo = new THREE.SphereGeometry(DOME_RADIUS, 24, 12);
   const domeColors = new Float32Array(domeGeo.attributes.position.count * 3);
   domeGeo.setAttribute('color', new THREE.BufferAttribute(domeColors, 3));
-  const dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({
+  const domeMat = new THREE.MeshBasicMaterial({
     vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
-  }));
+  });
+  if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
+    registry.PSXPipeline.applyPSXDitherToMaterial(domeMat, 'sky_dome');
+  }
+  const dome = new THREE.Mesh(domeGeo, domeMat);
   dome.renderOrder = -20;
   dome.frustumCulled = false;
   followCamera(dome, 0);
@@ -207,8 +212,9 @@ export function createHorizon(scene) {
     const domeScale = (camera.far * 0.94) / DOME_RADIUS;
     curRingScale = (camera.far * 0.88) / RING_RADIUS;
     dome.scale.setScalar(domeScale);
+    // PROP-56: Non-uniform horizontal scale (rScale, 1.0, rScale) preserves natural mountain heights (never 368 m stretch)
     for (let i = 0; i < rings.length; i++) {
-      rings[i].scale.setScalar(curRingScale);
+      rings[i].scale.set(curRingScale, 1.0, curRingScale);
     }
   }
 
@@ -239,9 +245,17 @@ export function createHorizon(scene) {
       domeColors[i * 3] = tmp.r; domeColors[i * 3 + 1] = tmp.g; domeColors[i * 3 + 2] = tmp.b;
     }
     domeGeo.attributes.color.needsUpdate = true;
-    for (const ring of rings) {
-      // dark silhouette washed toward the fog color: nearer layers are darker
-      ring.material.color.copy(fog).multiplyScalar(1 - ring.userData.shade * (1 - h * 0.8));
+    for (let idx = 0; idx < rings.length; idx++) {
+      const ring = rings[idx];
+      // PROP-56: Progressive aerial haze across 2 parallax planes (mix(mountainCol, fogCol, 0.55..0.82))
+      const baseFogMix = idx === 0 ? 0.78 : 0.58;
+      const fogMix = Math.min(0.95, baseFogMix + h * 0.16);
+      const darkFactor = 1 - ring.userData.shade;
+      tmp.copy(fog).multiplyScalar(darkFactor);
+      ring.material.color.copy(tmp).lerp(fog, fogMix);
+    }
+    if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
+      registry.PSXPipeline.setAtmosphereUniforms({ skyTop: zenith, skyHorizon: fog });
     }
   }
 
@@ -259,17 +273,21 @@ export function createHorizon(scene) {
     style = HORIZON_STYLES[mapId] || HORIZON_STYLES.proving;
     clearRings();
     style.layers.forEach((layer, i) => {
-      const radius = RING_RADIUS - i * 14; // second layer sits in front of the first
+      const radius = RING_RADIUS - i * 18; // 2 concentric parallax silhouette planes
       const geo = buildSkirtedRingGeo(radius, layer.height);
+      // PROP-56: depthTest: true prevents underwater skirt from bleeding through semi-transparent coastal sea
       const mat = new THREE.MeshBasicMaterial({
         map: silhouetteTexture(layer), side: THREE.BackSide, fog: false,
-        alphaTest: 0.5, depthWrite: false, depthTest: false,
+        alphaTest: 0.5, depthWrite: false, depthTest: true,
       });
+      if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
+        registry.PSXPipeline.applyPSXDitherToMaterial(mat, 'horizon_ring');
+      }
       const ring = new THREE.Mesh(geo, mat);
       ring.renderOrder = -10 + i;
       ring.frustumCulled = false;
       ring.userData.shade = layer.shade;
-      ring.scale.setScalar(curRingScale);
+      ring.scale.set(curRingScale, 1.0, curRingScale);
       followHorizonRing(ring);
       root.add(ring);
       rings.push(ring);

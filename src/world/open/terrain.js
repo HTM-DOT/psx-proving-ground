@@ -29,6 +29,18 @@ function rawHeight(x, z, seed) {
   return h;
 }
 
+/** 1D Catmull-Rom cubic interpolation (C1 smooth, zero-alloc). */
+function catmullRom(p0, p1, p2, p3, t) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return 0.5 * (
+    (2 * p1) +
+    (-p0 + p2) * t +
+    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+    (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+  );
+}
+
 /**
  * @param {number} seed
  * @param {{res?: number}} [opts] grid cells across 9 km (default 512)
@@ -44,18 +56,30 @@ export function generateTerrain(seed, opts = {}) {
   return terrainFromHeights(heights, res);
 }
 
-/** Rebuild the sampler around heights transferred from a worker. */
+/** Rebuild the sampler around heights transferred from a worker (PROP-81: Catmull-Rom bicubic). */
 export function terrainFromHeights(heights, res) {
   const n = res + 1;
   const cell = (HALF * 2) / res;
+  const maxIdx = res;
   function sample(x, z) {
     const fx = Math.min(res - 1e-6, Math.max(0, (x + HALF) / cell));
     const fz = Math.min(res - 1e-6, Math.max(0, (z + HALF) / cell));
     const i = Math.floor(fx), j = Math.floor(fz);
     const tx = fx - i, tz = fz - j;
-    const a = heights[j * n + i], b = heights[j * n + i + 1];
-    const c = heights[(j + 1) * n + i], d = heights[(j + 1) * n + i + 1];
-    return (a + (b - a) * tx) * (1 - tz) + (c + (d - c) * tx) * tz;
+    const i0 = i > 0 ? i - 1 : 0;
+    const i1 = i;
+    const i2 = i + 1 <= maxIdx ? i + 1 : maxIdx;
+    const i3 = i + 2 <= maxIdx ? i + 2 : maxIdx;
+    const j0 = j > 0 ? j - 1 : 0;
+    const j1 = j;
+    const j2 = j + 1 <= maxIdx ? j + 1 : maxIdx;
+    const j3 = j + 2 <= maxIdx ? j + 2 : maxIdx;
+    const r0 = j0 * n, r1 = j1 * n, r2 = j2 * n, r3 = j3 * n;
+    const v0 = catmullRom(heights[r0 + i0], heights[r0 + i1], heights[r0 + i2], heights[r0 + i3], tx);
+    const v1 = catmullRom(heights[r1 + i0], heights[r1 + i1], heights[r1 + i2], heights[r1 + i3], tx);
+    const v2 = catmullRom(heights[r2 + i0], heights[r2 + i1], heights[r2 + i2], heights[r2 + i3], tx);
+    const v3 = catmullRom(heights[r3 + i0], heights[r3 + i1], heights[r3 + i2], heights[r3 + i3], tx);
+    return catmullRom(v0, v1, v2, v3, tz);
   }
   return { half: HALF, res, seaLevel: 0, heights, coast: { east: true, south: true }, sample };
 }

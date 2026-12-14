@@ -310,8 +310,17 @@ import { clamp } from '../shared/math.js';
 
     populateForMap(mapId || 'proving');
 
-    function setTornadoActive(active) {
+    tornado.originX = 0;
+    tornado.originZ = 0;
+
+    function setTornadoActive(active, anchorPos) {
       tornado.active = Boolean(active);
+      if (tornado.active && anchorPos && Number.isFinite(anchorPos.x) && Number.isFinite(anchorPos.z)) {
+        // PROP-89: Spawn tornado relative to current player/camera position (offset ~36 m ahead)
+        tornado.originX = anchorPos.x;
+        tornado.originZ = anchorPos.z;
+        tornado.angle = 0;
+      }
       if (tornado.group) tornado.group.visible = tornado.active;
       return tornado.active;
     }
@@ -325,15 +334,32 @@ import { clamp } from '../shared/math.js';
       addSpikeStrip(sx, sz, sim.yaw || 0, 6.8);
     }
 
-    function update(dt, vehicles, camera) {
+    function update(dt, vehicles, camera, indoorMode) {
       const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
       let tornadoProximity = 0;
 
-      // 1. Update Physical Volumetric Tornado
+      // 1. Update Physical Volumetric Tornado (PROP-89: player-relative orbit + building avoidance + indoor mute)
       if (tornado.active) {
         tornado.angle += stepDt * 0.42;
-        tornado.x = Math.cos(tornado.angle) * 34 + Math.sin(tornado.angle * 2.1) * 10;
-        tornado.z = Math.sin(tornado.angle * 0.85) * 34;
+        tornado.x = tornado.originX + Math.cos(tornado.angle) * 34 + Math.sin(tornado.angle * 2.1) * 10;
+        tornado.z = tornado.originZ + Math.sin(tornado.angle * 0.85) * 34;
+        if (track && typeof track.collidersNear === 'function') {
+          const cols = track.collidersNear(tornado.x, tornado.z);
+          for (let ci = 0; ci < cols.length; ci++) {
+            const c = cols[ci];
+            if (!c || c.hy < 3.5) continue;
+            const padX = c.hx + 7.5;
+            const padZ = c.hz + 7.5;
+            const dx = tornado.x - c.cx;
+            const dz = tornado.z - c.cz;
+            if (Math.abs(dx) < padX && Math.abs(dz) < padZ) {
+              const pushX = padX - Math.abs(dx);
+              const pushZ = padZ - Math.abs(dz);
+              if (pushX < pushZ) tornado.x += (dx >= 0 ? pushX : -pushX);
+              else tornado.z += (dz >= 0 ? pushZ : -pushZ);
+            }
+          }
+        }
         const gy = sampleGround(track, tornado.x, tornado.z);
         if (tornado.group) {
           tornado.group.position.set(tornado.x, gy, tornado.z);
@@ -358,7 +384,7 @@ import { clamp } from '../shared/math.js';
             const dist = Math.hypot(dx, dz) || 0.01;
             if (dist < tornado.radius) {
               const str = Math.pow(1.0 - dist / tornado.radius, 1.35);
-              if (vi === 0) tornadoProximity = Math.max(tornadoProximity, str);
+              if (vi === 0 && !indoorMode) tornadoProximity = Math.max(tornadoProximity, str);
               const invD = 1.0 / dist;
               const rx = dx * invD;
               const rz = dz * invD;
@@ -504,7 +530,28 @@ import { clamp } from '../shared/math.js';
 
     function dispose() {
       reset();
-      if (group && group.parent) group.parent.remove(group);
+      if (group) {
+        const seenGeo = new Set();
+        const seenMat = new Set();
+        group.traverse(function (obj) {
+          if (obj.geometry && !seenGeo.has(obj.geometry)) {
+            seenGeo.add(obj.geometry);
+            if (typeof obj.geometry.dispose === 'function') obj.geometry.dispose();
+          }
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (let i = 0; i < mats.length; i++) {
+              const m = mats[i];
+              if (m && !seenMat.has(m)) {
+                seenMat.add(m);
+                if (m.map && typeof m.map.dispose === 'function') m.map.dispose();
+                if (typeof m.dispose === 'function') m.dispose();
+              }
+            }
+          }
+        });
+        if (group.parent) group.parent.remove(group);
+      }
     }
 
     return {

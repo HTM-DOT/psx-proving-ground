@@ -283,6 +283,108 @@ export function generateRoads(terrain, seed) {
     farms.push(f);
   }
 
+  // PROP-71: Planar crossing subdivision — split edges that cross without a shared node
+  // into a real shared junction node so intersections never Z-fight coplanarly.
+  (function subdivideCrossings() {
+    const segIntersect = (ax, az, bx, bz, cx, cz, dx, dz) => {
+      const rX = bx - ax, rZ = bz - az;
+      const sX = dx - cx, sZ = dz - cz;
+      const denom = rX * sZ - rZ * sX;
+      if (Math.abs(denom) < 1e-5) return null;
+      const qpx = cx - ax, qpz = cz - az;
+      const t = (qpx * sZ - qpz * sX) / denom;
+      const u = (qpx * rZ - qpz * rX) / denom;
+      if (t <= 0.03 || t >= 0.97 || u <= 0.03 || u >= 0.97) return null;
+      return { x: ax + rX * t, z: az + rZ * t, t, u };
+    };
+    const SCELL = 64;
+    for (let pass = 0; pass < 2; pass++) {
+      const gridMap = new Map();
+      const segs = [];
+      for (let ei = 0; ei < edges.length; ei++) {
+        const e = edges[ei];
+        for (let i = 1; i < e.pts.length; i++) {
+          const p0 = e.pts[i - 1], p1 = e.pts[i];
+          const seg = { ei, e, i, ax: p0.x, az: p0.z, bx: p1.x, bz: p1.z };
+          segs.push(seg);
+          const x0 = Math.floor(Math.min(p0.x, p1.x) / SCELL), x1 = Math.floor(Math.max(p0.x, p1.x) / SCELL);
+          const z0 = Math.floor(Math.min(p0.z, p1.z) / SCELL), z1 = Math.floor(Math.max(p0.z, p1.z) / SCELL);
+          for (let gx = x0; gx <= x1; gx++) for (let gz = z0; gz <= z1; gz++) {
+            const k = gx + ',' + gz;
+            let list = gridMap.get(k);
+            if (!list) { list = []; gridMap.set(k, list); }
+            list.push(seg);
+          }
+        }
+      }
+      const splits = new Map(); // edge -> [{ i, t, x, z, node }]
+      const seenPairs = new Set();
+      for (const list of gridMap.values()) {
+        if (list.length < 2) continue;
+        for (let a = 0; a < list.length; a++) {
+          const sa = list[a];
+          for (let b = a + 1; b < list.length; b++) {
+            const sb = list[b];
+            if (sa.e === sb.e) continue;
+            if (sa.e.a === sb.e.a || sa.e.a === sb.e.b || sa.e.b === sb.e.a || sa.e.b === sb.e.b) continue;
+            const pk = sa.ei < sb.ei ? (sa.ei + ':' + sa.i + '|' + sb.ei + ':' + sb.i) : (sb.ei + ':' + sb.i + '|' + sa.ei + ':' + sa.i);
+            if (seenPairs.has(pk)) continue;
+            seenPairs.add(pk);
+            const hit = segIntersect(sa.ax, sa.az, sa.bx, sa.bz, sb.ax, sb.az, sb.bx, sb.bz);
+            if (!hit) continue;
+            const nd = addNode(hit.x, hit.z);
+            if (!splits.has(sa.e)) splits.set(sa.e, []);
+            if (!splits.has(sb.e)) splits.set(sb.e, []);
+            splits.get(sa.e).push({ i: sa.i, t: hit.t, x: nd.x, z: nd.z, node: nd });
+            splits.get(sb.e).push({ i: sb.i, t: hit.u, x: nd.x, z: nd.z, node: nd });
+          }
+        }
+      }
+      if (!splits.size) break;
+      for (const [e, list] of splits) {
+        // Sort splits along the edge from start to end
+        list.sort((p, q) => (p.i - q.i) || (p.t - q.t));
+        // Deduplicate splits very close together
+        const uniq = [];
+        for (const sp of list) {
+          const prev = uniq[uniq.length - 1];
+          if (prev && Math.hypot(prev.x - sp.x, prev.z - sp.z) < 2.0) continue;
+          uniq.push(sp);
+        }
+        if (!uniq.length) continue;
+        // Rebuild sub-edges from original polyline
+        const origPts = e.pts;
+        const origB = e.b;
+        const chunks = [];
+        let curPts = [origPts[0]];
+        let curStartNode = e.a;
+        let spIdx = 0;
+        for (let i = 1; i < origPts.length; i++) {
+          while (spIdx < uniq.length && uniq[spIdx].i === i) {
+            const sp = uniq[spIdx++];
+            curPts.push({ x: sp.x, y: 0, z: sp.z });
+            if (curStartNode !== sp.node.id) {
+              chunks.push({ a: curStartNode, b: sp.node.id, pts: curPts });
+            }
+            curStartNode = sp.node.id;
+            curPts = [{ x: sp.x, y: 0, z: sp.z }];
+          }
+          curPts.push(origPts[i]);
+        }
+        if (curStartNode !== origB && curPts.length >= 2) {
+          chunks.push({ a: curStartNode, b: origB, pts: curPts });
+        }
+        if (!chunks.length) continue;
+        e.a = chunks[0].a;
+        e.b = chunks[0].b;
+        e.pts = chunks[0].pts;
+        for (let c = 1; c < chunks.length; c++) {
+          edges.push({ id: edges.length, a: chunks[c].a, b: chunks[c].b, kind: e.kind, width: e.width, pts: chunks[c].pts });
+        }
+      }
+    }
+  })();
+
   // One road surface for the whole network: every point takes its height from the same
   // smoothed terrain, so edges meeting at a node, and roads crossing without one, agree.
   // Grade limiting then works on the interior only, with both ends pinned.

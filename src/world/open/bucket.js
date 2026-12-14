@@ -3,43 +3,118 @@ import * as THREE from 'three';
 /** Height of near (LOD0) road ribbons above the terrain; anything drawn on a road sits above it. */
 export const ROAD_LIFT = 0.06;
 
-/** Accumulates quads/triangles for one material; winding is fixed from a wanted facing. */
+/** PROP-71: Deterministic road layer elevation hierarchy (eliminates coplanar Z-fighting). */
+export const ROAD_LAYER_LIFT = {
+  dirt: 0.04,
+  rural: 0.06,
+  street: 0.06,
+  avenue: 0.075,
+  ring: 0.09,
+  highway: 0.09,
+  junction: 0.105,
+  crossings: 0.12,
+};
+
+/** Accumulates quads/triangles for one material; winding is fixed from a wanted facing.
+ *  Backed by growable TypedArrays (PROP-49) to eliminate JS array boxing and enable
+ *  zero-copy Transferable ArrayBuffer handoff.
+ */
 export class Bucket {
-  constructor() { this.p = []; this.uv = []; this.c = []; this.i = []; }
+  constructor(vCap = 64, iCap = 128) {
+    this.vCap = vCap;
+    this.iCap = iCap;
+    this.vCount = 0;
+    this.iCount = 0;
+    this._p = new Float32Array(vCap * 3);
+    this._uv = new Float32Array(vCap * 2);
+    this._c = new Float32Array(vCap * 3);
+    this._i = new Uint32Array(iCap);
+  }
+  get p() { return this._p.subarray(0, this.vCount * 3); }
+  get uv() { return this._uv.subarray(0, this.vCount * 2); }
+  get c() { return this._c.subarray(0, this.vCount * 3); }
+  get i() { return this._i.subarray(0, this.iCount); }
+  _growV(need) {
+    if (need <= this.vCap) return;
+    let cap = this.vCap;
+    while (cap < need) cap <<= 1;
+    const np = new Float32Array(cap * 3); np.set(this._p.subarray(0, this.vCount * 3)); this._p = np;
+    const nu = new Float32Array(cap * 2); nu.set(this._uv.subarray(0, this.vCount * 2)); this._uv = nu;
+    const nc = new Float32Array(cap * 3); nc.set(this._c.subarray(0, this.vCount * 3)); this._c = nc;
+    this.vCap = cap;
+  }
+  _growI(need) {
+    if (need <= this.iCap) return;
+    let cap = this.iCap;
+    while (cap < need) cap <<= 1;
+    const ni = new Uint32Array(cap); ni.set(this._i.subarray(0, this.iCount)); this._i = ni;
+    this.iCap = cap;
+  }
   v(x, y, z, u, w, col) {
-    this.p.push(x, y, z); this.uv.push(u, w); this.c.push(col[0], col[1], col[2]);
-    return this.p.length / 3 - 1;
+    const idx = this.vCount;
+    if (idx >= this.vCap) this._growV(idx + 1);
+    const p3 = idx * 3, u2 = idx * 2;
+    this._p[p3] = x; this._p[p3 + 1] = y; this._p[p3 + 2] = z;
+    this._uv[u2] = u; this._uv[u2 + 1] = w;
+    this._c[p3] = col[0]; this._c[p3 + 1] = col[1]; this._c[p3 + 2] = col[2];
+    this.vCount = idx + 1;
+    return idx;
   }
   /** Quad a-b-c-d (any winding) made to face along (fx, fy, fz). */
   quad(a, b, c, d, fx, fy, fz) {
-    const P = this.p;
-    const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
-    const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
+    const P = this._p;
+    const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+    const ux = P[b3] - P[a3], uy = P[b3 + 1] - P[a3 + 1], uz = P[b3 + 2] - P[a3 + 2];
+    const vx = P[c3] - P[a3], vy = P[c3 + 1] - P[a3 + 1], vz = P[c3 + 2] - P[a3 + 2];
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    if (nx * fx + ny * fy + nz * fz >= 0) this.i.push(a, b, c, a, c, d);
-    else this.i.push(a, c, b, a, d, c);
+    const n = this.iCount;
+    if (n + 6 > this.iCap) this._growI(n + 6);
+    const I = this._i;
+    if (nx * fx + ny * fy + nz * fz >= 0) {
+      I[n] = a; I[n + 1] = b; I[n + 2] = c; I[n + 3] = a; I[n + 4] = c; I[n + 5] = d;
+    } else {
+      I[n] = a; I[n + 1] = c; I[n + 2] = b; I[n + 3] = a; I[n + 4] = d; I[n + 5] = c;
+    }
+    this.iCount = n + 6;
   }
   tri(a, b, c, fx, fy, fz) {
-    const P = this.p;
-    const ux = P[b * 3] - P[a * 3], uy = P[b * 3 + 1] - P[a * 3 + 1], uz = P[b * 3 + 2] - P[a * 3 + 2];
-    const vx = P[c * 3] - P[a * 3], vy = P[c * 3 + 1] - P[a * 3 + 1], vz = P[c * 3 + 2] - P[a * 3 + 2];
+    const P = this._p;
+    const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+    const ux = P[b3] - P[a3], uy = P[b3 + 1] - P[a3 + 1], uz = P[b3 + 2] - P[a3 + 2];
+    const vx = P[c3] - P[a3], vy = P[c3 + 1] - P[a3 + 1], vz = P[c3 + 2] - P[a3 + 2];
     const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    if (nx * fx + ny * fy + nz * fz >= 0) this.i.push(a, b, c); else this.i.push(a, c, b);
+    const n = this.iCount;
+    if (n + 3 > this.iCap) this._growI(n + 3);
+    const I = this._i;
+    if (nx * fx + ny * fy + nz * fz >= 0) {
+      I[n] = a; I[n + 1] = b; I[n + 2] = c;
+    } else {
+      I[n] = a; I[n + 1] = c; I[n + 2] = b;
+    }
+    this.iCount = n + 3;
   }
   /** Oriented box; yaw follows lots.js (local x = (cos, sin) in the XZ plane). */
   box(x, z, y0, y1, hx, hz, yaw, col, uvScale = 0) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
-    const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => [x + c * u * hx - s * v * hz, z + s * u * hx + c * v * hz]);
+    const corners = [
+      [x + c * hx - s * hz, z + s * hx + c * hz],
+      [x + c * hx + s * hz, z + s * hx - c * hz],
+      [x - c * hx + s * hz, z - s * hx - c * hz],
+      [x - c * hx - s * hz, z - s * hx + c * hz],
+    ];
     for (let k = 0; k < 4; k++) {
-      const [ax, az] = corners[k], [bx, bz] = corners[(k + 1) % 4];
+      const [ax, az] = corners[k], [bx, bz] = corners[(k + 1) & 3];
       const len = Math.hypot(bx - ax, bz - az);
       const ur = uvScale ? len / uvScale : 1, vr = uvScale ? (y1 - y0) / uvScale : 1;
       const a = this.v(ax, y0, az, 0, 0, col), b = this.v(bx, y0, bz, ur, 0, col);
       const cc = this.v(bx, y1, bz, ur, vr, col), d = this.v(ax, y1, az, 0, vr, col);
-      this.quad(a, b, cc, d, (ax + bx) / 2 - x, 0, (az + bz) / 2 - z);
+      this.quad(a, b, cc, d, (ax + bx) * 0.5 - x, 0, (az + bz) * 0.5 - z);
     }
-    const t = corners.map(([px, pz]) => this.v(px, y1, pz, (px - x) / 8, (pz - z) / 8, col));
-    this.quad(t[0], t[1], t[2], t[3], 0, 1, 0);
+    const t0 = this.v(corners[0][0], y1, corners[0][1], (corners[0][0] - x) / 8, (corners[0][1] - z) / 8, col);
+    const t1 = this.v(corners[1][0], y1, corners[1][1], (corners[1][0] - x) / 8, (corners[1][1] - z) / 8, col);
+    const t2 = this.v(corners[2][0], y1, corners[2][1], (corners[2][0] - x) / 8, (corners[2][1] - z) / 8, col);
+    const t3 = this.v(corners[3][0], y1, corners[3][1], (corners[3][0] - x) / 8, (corners[3][1] - z) / 8, col);
+    this.quad(t0, t1, t2, t3, 0, 1, 0);
     return corners;
   }
   /** Upright n-sided prism (a cheap cylinder) with a top cap; optional bottom cap. */
@@ -77,22 +152,51 @@ export class Bucket {
       const a = (k / n) * Math.PI * 2, j = 1 + (h(k) - 0.5) * jitter;
       ring.push(this.v(x + Math.cos(a) * rx * j, y + (h(k + 9) - 0.5) * ry * jitter * 0.6, z + Math.sin(a) * rz * j, k / n, 0.5, col));
     }
-    const top = this.v(x, y + ry, z, 0.5, 1, col.map((c) => c * 1.12));
-    const bot = this.v(x, y - ry * 0.7, z, 0.5, 0, col.map((c) => c * 0.8));
+    const top = this.v(x, y + ry, z, 0.5, 1, [col[0] * 1.12, col[1] * 1.12, col[2] * 1.12]);
+    const bot = this.v(x, y - ry * 0.7, z, 0.5, 0, [col[0] * 0.8, col[1] * 0.8, col[2] * 0.8]);
     for (let k = 0; k < n; k++) {
       const a = ((k + 0.5) / n) * Math.PI * 2, fx = Math.cos(a), fz = Math.sin(a);
       this.tri(ring[k], ring[(k + 1) % n], top, fx, 0.7, fz);
       this.tri(ring[k], ring[(k + 1) % n], bot, fx, -0.7, fz);
     }
   }
-  empty() { return this.i.length === 0; }
+  empty() { return this.iCount === 0; }
+  /** Extract compact TypedArrays suitable for zero-copy Worker Transferable postMessage. */
+  toTransferable() {
+    const positions = this._p.slice(0, this.vCount * 3);
+    const uvs = this._uv.slice(0, this.vCount * 2);
+    const colors = this._c.slice(0, this.vCount * 3);
+    const indices = this.vCount <= 65535
+      ? new Uint16Array(this._i.subarray(0, this.iCount))
+      : this._i.slice(0, this.iCount);
+    return {
+      positions, uvs, colors, indices,
+      transferList: [positions.buffer, uvs.buffer, colors.buffer, indices.buffer],
+    };
+  }
+  /** Reconstruct a Three.js BufferGeometry from transferred TypedArrays (< 0.2 ms). */
+  static fromTransferable(data) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
+    g.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+    g.setIndex(new THREE.BufferAttribute(data.indices, 1));
+    if (data.normals) g.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
+    else g.computeVertexNormals();
+    g.computeBoundingSphere();
+    return g;
+  }
   geometry() {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    g.setIndex(this.i);
+    g.setAttribute('position', new THREE.BufferAttribute(this._p.slice(0, this.vCount * 3), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(this._uv.slice(0, this.vCount * 2), 2));
+    g.setAttribute('color', new THREE.BufferAttribute(this._c.slice(0, this.vCount * 3), 3));
+    const idxSlice = this.vCount <= 65535
+      ? new Uint16Array(this._i.subarray(0, this.iCount))
+      : this._i.slice(0, this.iCount);
+    g.setIndex(new THREE.BufferAttribute(idxSlice, 1));
     g.computeVertexNormals();
+    g.computeBoundingSphere();
     return g;
   }
 }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Bucket, ROAD_LIFT } from './bucket.js';
+import { Bucket, ROAD_LIFT, ROAD_LAYER_LIFT } from './bucket.js';
 import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
 import { propGeometry, parkedCarGeometry, PROP_BASE } from './street_kit.js';
 import { STOREFRONT_SLOTS } from './materials.js';
@@ -49,11 +49,11 @@ function getSidewalksByChunk(L, nodes) {
   return byChunk;
 }
 
-function buildSidewalks(region, cx, cz, mats, group) {
+function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) {
   const L = streetscape(region).layout, H = region.ground.sampleHeight;
   const list = getSidewalksByChunk(L, region.roads.nodes).get(cx + ',' + cz);
   if (!list) return;
-  const B = new Bucket(), paint = new Bucket();
+  const B = sharedSidewalkBucket || new Bucket(), paint = new Bucket();
   const top = [0.64, 0.63, 0.6], curbCol = [0.6, 0.59, 0.57], lip = [0.5, 0.49, 0.47];
   for (let li = 0; li < list.length; li++) {
     const I = list[li];
@@ -65,7 +65,7 @@ function buildSidewalks(region, cx, cz, mats, group) {
         const lo = I.trim.a[s], hi = I.len - I.trim.b[s];
         const a0 = Math.max(segA, lo), a1 = Math.min(segB, hi);
         if (a1 - a0 < 0.05) continue;
-        const rows = Math.max(1, Math.ceil((a1 - a0) / 6));
+        const rows = Math.max(1, Math.ceil((a1 - a0) / (lod === 0 ? 6 : 12)));
         let prev = null;
         const fRoad = (q) => [s * q.tz, 0, -s * q.tx], fOut = (q) => [-s * q.tz, 0, s * q.tx];
         for (let r = 0; r <= rows; r++) {
@@ -96,8 +96,8 @@ function buildSidewalks(region, cx, cz, mats, group) {
         }
       }
     }
-    // zebra crossings over this edge at its junction ends
-    for (const end of ['a', 'b']) {
+    // zebra crossings over this edge at its junction ends (LOD0 only)
+    if (lod === 0) for (const end of ['a', 'b']) {
       if (!I.cross[end]) continue;
       const n = region.roads.nodes[end === 'a' ? I.e.a : I.e.b];
       if (!inChunk(n.x, n.z, cx, cz)) continue;
@@ -105,118 +105,109 @@ function buildSidewalks(region, cx, cz, mats, group) {
       for (let lat = -I.hw + 0.5; lat <= I.hw - 0.75; lat += 1.05) {
         const pts = [[ca - 1.5, lat], [ca + 1.5, lat], [ca + 1.5, lat + 0.55], [ca - 1.5, lat + 0.55]].map(([a, l]) => {
           const q = edgePoint(I, a, l);
-          return [q.x, H(q.x, q.z) + ROAD_LIFT + 0.04, q.z];
+          return [q.x, H(q.x, q.z) + ROAD_LAYER_LIFT.crossings, q.z];
         });
         const k = 0.9 + 0.1 * Math.sin(lat * 7 + ca);
         paint.face(pts[0], pts[1], pts[2], pts[3], [0, 1, 0], [k, k, k], 2, 0.4);
       }
     }
   }
-  // Corner quadrants at every junction node in this chunk so all 4 corners have solid sidewalk concrete
-  if (!L._nodesByChunk) {
-    const nbc = new Map();
-    for (const [id, edgeList] of L.atNode) {
-      if (!edgeList || edgeList.length < 2) continue;
-      const n = region.roads.nodes[id];
-      if (!n) continue;
-      const ck = Math.floor(n.x / SIZE) + ',' + Math.floor(n.z / SIZE);
-      let arr = nbc.get(ck);
-      if (!arr) { arr = []; nbc.set(ck, arr); }
-      arr.push({ id, n, edgeList });
+  // PROP-73 & PROP-74: Unified corner polygons & T-junction bridges from sidewalkLayout()
+  // Shares exact endpoint height (ROAD_LIFT + CURB, no -0.002 Z-fighting offset) with 3-segment curved curb arcs.
+  if (!L._cornerPolysByChunk) {
+    const cbc = new Map();
+    const listAll = L.cornerPolys || [];
+    for (let i = 0; i < listAll.length; i++) {
+      const cp = listAll[i];
+      const ck = Math.floor(cp.nx / SIZE) + ',' + Math.floor(cp.nz / SIZE);
+      let arr = cbc.get(ck);
+      if (!arr) { arr = []; cbc.set(ck, arr); }
+      arr.push(cp);
     }
-    L._nodesByChunk = nbc;
+    L._cornerPolysByChunk = cbc;
   }
-  const jNodes = L._nodesByChunk.get(cx + ',' + cz);
-  if (jNodes) {
-    const intersect2D = (ox1, oz1, dx1, dz1, ox2, oz2, dx2, dz2) => {
-      const det = dx1 * dz2 - dz1 * dx2;
-      if (Math.abs(det) < 1e-4) return null;
-      const t = ((ox2 - ox1) * dz2 - (oz2 - oz1) * dx2) / det;
-      return { x: ox1 + dx1 * t, z: oz1 + dz1 * t, t };
+  const cPolys = L._cornerPolysByChunk.get(cx + ',' + cz);
+  if (cPolys) {
+    const yOff = ROAD_LIFT + CURB;
+    const addSkirt = (ax, ay, az, bx, by, bz, drop, col, fnx, fnz) => {
+      if (Math.hypot(bx - ax, bz - az) < 0.05) return;
+      const k0 = B.v(ax, ay, az, 0, 0.1, col);
+      const k1 = B.v(bx, by, bz, 1, 0.1, col);
+      const k2 = B.v(bx, by - drop, bz, 1, 0, mulc(col, 0.8));
+      const k3 = B.v(ax, ay - drop, az, 0, 0, mulc(col, 0.8));
+      B.quad(k0, k1, k2, k3, fnx, 0, fnz);
     };
-    for (let ni = 0; ni < jNodes.length; ni++) {
-      const { id, n, edgeList } = jNodes[ni];
-      const dirs = [];
-      for (let k = 0; k < edgeList.length; k++) {
-        const e = edgeList[k];
-        const [dx, dz] = L.outDir(e, id);
-        dirs.push({ e, dx, dz, ang: Math.atan2(dz, dx) });
-      }
-      dirs.sort((a, b) => a.ang - b.ang);
-      for (let k = 0; k < dirs.length; k++) {
-        const d1 = dirs[k], d2 = dirs[(k + 1) % dirs.length];
-        let dAng = d2.ang - d1.ang;
-        if (dAng <= 0) dAng += Math.PI * 2;
-        if (dAng < 0.22 || dAng > Math.PI - 0.15) continue;
-        const I1 = L.info.get(d1.e.id), I2 = L.info.get(d2.e.id);
-        if (!I1 || !I2) continue;
-        const end1 = d1.e.a === id ? 'a' : 'b';
-        const end2 = d2.e.a === id ? 'a' : 'b';
-        const t1x = end1 === 'a' ? d1.dx : -d1.dx, t1z = end1 === 'a' ? d1.dz : -d1.dz;
-        const t2x = end2 === 'a' ? d2.dx : -d2.dx, t2z = end2 === 'a' ? d2.dz : -d2.dz;
-        const s1 = (d2.dx * (-t1z) + d2.dz * t1x) >= 0 ? 1 : -1;
-        const s2 = (d1.dx * (-t2z) + d1.dz * t2x) >= 0 ? 1 : -1;
-        const n1x = -t1z * s1, n1z = t1x * s1;
-        const n2x = -t2z * s2, n2z = t2x * s2;
-
-        const pIn = intersect2D(
-          n.x + n1x * I1.hw, n.z + n1z * I1.hw, d1.dx, d1.dz,
-          n.x + n2x * I2.hw, n.z + n2z * I2.hw, d2.dx, d2.dz
-        );
-        const pOut = intersect2D(
-          n.x + n1x * (I1.hw + I1.sw), n.z + n1z * (I1.hw + I1.sw), d1.dx, d1.dz,
-          n.x + n2x * (I2.hw + I2.sw), n.z + n2z * (I2.hw + I2.sw), d2.dx, d2.dz
-        );
-        if (!pIn || !pOut) continue;
-        if (Math.hypot(pIn.x - n.x, pIn.z - n.z) > 36 || Math.hypot(pOut.x - n.x, pOut.z - n.z) > 44) continue;
-
-        const a1 = end1 === 'a' ? I1.trim.a[s1] : I1.len - I1.trim.b[s1];
-        const a2 = end2 === 'a' ? I2.trim.a[s2] : I2.len - I2.trim.b[s2];
-        const qi1 = edgePoint(I1, a1, s1 * I1.hw), qo1 = edgePoint(I1, a1, s1 * (I1.hw + I1.sw));
-        const qi2 = edgePoint(I2, a2, s2 * I2.hw), qo2 = edgePoint(I2, a2, s2 * (I2.hw + I2.sw));
-
-        const yOff = ROAD_LIFT + CURB - 0.002; // 2 mm below straight runs prevents any seam Z-fighting
-        const yIn = H(pIn.x, pIn.z) + yOff, yOut = H(pOut.x, pOut.z) + yOff;
-        const yi1 = H(qi1.x, qi1.z) + yOff, yo1 = H(qo1.x, qo1.z) + yOff;
-        const yi2 = H(qi2.x, qi2.z) + yOff, yo2 = H(qo2.x, qo2.z) + yOff;
-
-        const vIn = B.v(pIn.x, yIn, pIn.z, pIn.x / SLAB, pIn.z / SLAB, top);
-        const vOut = B.v(pOut.x, yOut, pOut.z, pOut.x / SLAB, pOut.z / SLAB, top);
+    for (let ci = 0; ci < cPolys.length; ci++) {
+      const cp = cPolys[ci];
+      const qi1 = cp.qi1, qo1 = cp.qo1, qi2 = cp.qi2, qo2 = cp.qo2;
+      const yi1 = H(qi1.x, qi1.z) + yOff, yo1 = H(qo1.x, qo1.z) + yOff;
+      const yi2 = H(qi2.x, qi2.z) + yOff, yo2 = H(qo2.x, qo2.z) + yOff;
+      if (cp.type === 'tbridge') {
         const vi1 = B.v(qi1.x, yi1, qi1.z, qi1.x / SLAB, qi1.z / SLAB, top);
         const vo1 = B.v(qo1.x, yo1, qo1.z, qo1.x / SLAB, qo1.z / SLAB, top);
         const vi2 = B.v(qi2.x, yi2, qi2.z, qi2.x / SLAB, qi2.z / SLAB, top);
         const vo2 = B.v(qo2.x, yo2, qo2.z, qo2.x / SLAB, qo2.z / SLAB, top);
-
-        B.quad(vi1, vo1, vOut, vIn, 0, 1, 0);
-        B.quad(vIn, vOut, vo2, vi2, 0, 1, 0);
-
-        // Curb skirt facing intersection along qi1 -> pIn -> qi2
-        const addSkirt = (ax, ay, az, bx, by, bz, drop, col, fnx, fnz) => {
-          if (Math.hypot(bx - ax, bz - az) < 0.05) return;
-          const k0 = B.v(ax, ay, az, 0, 0.1, col);
-          const k1 = B.v(bx, by, bz, 1, 0.1, col);
-          const k2 = B.v(bx, by - drop, bz, 1, 0, mulc(col, 0.8));
-          const k3 = B.v(ax, ay - drop, az, 0, 0, mulc(col, 0.8));
-          B.quad(k0, k1, k2, k3, fnx, 0, fnz);
-        };
-        addSkirt(qi1.x, yi1, qi1.z, pIn.x, yIn, pIn.z, CURB + 0.04, curbCol, -n1x, -n1z);
-        addSkirt(pIn.x, yIn, pIn.z, qi2.x, yi2, qi2.z, CURB + 0.04, curbCol, -n2x, -n2z);
-        addSkirt(qo1.x, yo1, qo1.z, pOut.x, yOut, pOut.z, CURB + 0.42, lip, n1x, n1z);
-        addSkirt(pOut.x, yOut, pOut.z, qo2.x, yo2, qo2.z, CURB + 0.42, lip, n2x, n2z);
+        B.quad(vi1, vo1, vo2, vi2, 0, 1, 0);
+        addSkirt(qi1.x, yi1, qi1.z, qi2.x, yi2, qi2.z, CURB + 0.04, curbCol, -cp.n1x, -cp.n1z);
+        addSkirt(qo1.x, yo1, qo1.z, qo2.x, yo2, qo2.z, CURB + 0.42, lip, cp.n1x, cp.n1z);
+      } else {
+        const pOut = cp.pOut;
+        const yOut = H(pOut.x, pOut.z) + yOff;
+        const vOut = B.v(pOut.x, yOut, pOut.z, pOut.x / SLAB, pOut.z / SLAB, top);
+        const vo1 = B.v(qo1.x, yo1, qo1.z, qo1.x / SLAB, qo1.z / SLAB, top);
+        const vo2 = B.v(qo2.x, yo2, qo2.z, qo2.x / SLAB, qo2.z / SLAB, top);
+        const arc = cp.arcPts; // 4 points: [qi1, arc1, arc2, qi2]
+        const aVerts = [];
+        const aYs = [];
+        for (let k = 0; k < arc.length; k++) {
+          const ay = H(arc[k].x, arc[k].z) + yOff;
+          aYs.push(ay);
+          aVerts.push(B.v(arc[k].x, ay, arc[k].z, arc[k].x / SLAB, arc[k].z / SLAB, top));
+        }
+        // Fan triangles from pOut to outer endpoints and curved inner curb arc
+        B.tri(vOut, vo1, aVerts[0], 0, 1, 0);
+        for (let k = 0; k < aVerts.length - 1; k++) {
+          B.tri(vOut, aVerts[k], aVerts[k + 1], 0, 1, 0);
+        }
+        B.tri(vOut, aVerts[aVerts.length - 1], vo2, 0, 1, 0);
+        // 3-segment curved inner curb skirt
+        for (let k = 0; k < arc.length - 1; k++) {
+          const a = arc[k], b = arc[k + 1];
+          const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+          // Outward toward road (opposite of pOut)
+          let fnx = -dz / l, fnz = dx / l;
+          const mx = (a.x + b.x) * 0.5, mz = (a.z + b.z) * 0.5;
+          if (fnx * (pOut.x - mx) + fnz * (pOut.z - mz) > 0) { fnx = -fnx; fnz = -fnz; }
+          addSkirt(a.x, aYs[k], a.z, b.x, aYs[k + 1], b.z, CURB + 0.04, curbCol, fnx, fnz);
+        }
+        addSkirt(qo1.x, yo1, qo1.z, pOut.x, yOut, pOut.z, CURB + 0.42, lip, cp.n1x, cp.n1z);
+        addSkirt(pOut.x, yOut, pOut.z, qo2.x, yo2, qo2.z, CURB + 0.42, lip, cp.n2x, cp.n2z);
       }
     }
   }
-  if (!B.empty()) { const m = new THREE.Mesh(B.geometry(), mats.sidewalk); m.name = 'sidewalks'; m.receiveShadow = true; group.add(m); }
+  if (!sharedSidewalkBucket && !B.empty()) { const m = new THREE.Mesh(B.geometry(), mats.sidewalk); m.name = 'sidewalks'; m.receiveShadow = true; group.add(m); }
   if (!paint.empty()) { const m = new THREE.Mesh(paint.geometry(), mats.paint); m.name = 'crossings'; m.receiveShadow = true; group.add(m); }
 }
 function mulc(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
 
 /** Ground floors: shop windows, doors, awnings and name boards; porches on houses. */
-function buildFronts(region, cx, cz, mats, group) {
+function addAtlasDoor(bucket, p0, p1, p2, p3, f, col, cellCol, cellRow) {
+  const eps = 0.004;
+  const u0 = cellCol * 0.5 + eps, u1 = (cellCol + 1) * 0.5 - eps;
+  const v0 = (1 - cellRow) * 0.5 + eps, v1 = (2 - cellRow) * 0.5 - eps;
+  const a = bucket.v(p0[0], p0[1], p0[2], u0, v0, col);
+  const b = bucket.v(p1[0], p1[1], p1[2], u1, v0, col);
+  const c = bucket.v(p2[0], p2[1], p2[2], u1, v1, col);
+  const d = bucket.v(p3[0], p3[1], p3[2], u0, v1, col);
+  bucket.quad(a, b, c, d, f[0], f[1], f[2]);
+}
+
+function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const doors = S.chunk(cx, cz).doors;
   if (!doors.length) return;
-  const store = new Bucket(), dShop = new Bucket(), dHouse = new Bucket(), dLobby = new Bucket(), dGarage = new Bucket(), awn = new Bucket(), trim = new Bucket(), walk = new Bucket(), lamps = new Bucket();
+  const store = new Bucket(), allDoors = new Bucket(), awn = new Bucket();
+  const trim = sharedBuckets.trim, walk = sharedBuckets.sidewalk, lamps = sharedBuckets.lamps;
   const signs = [];
   for (const d of doors) {
     const b = d.building;
@@ -245,7 +236,10 @@ function buildFronts(region, cx, cz, mats, group) {
       trim.box(fx + nx * 0.05, fz + nz * 0.05, skirtY, gy - 0.02, b.hx, 0.14, b.yaw, [0.34, 0.32, 0.30], 0.5);
       for (const sg of [-1, 1]) trim.box(fx + c * sg * (b.hx - 0.12) + nx * 0.1, fz + s * sg * (b.hx - 0.12) + nz * 0.1, skirtY, gy + 4.3, 0.15, 0.12, b.yaw, [0.42, 0.38, 0.34], 0.5);
       trim.box(fx + nx * 0.1, fz + nz * 0.1, gy + 3.4, gy + 3.5, b.hx, 0.14, b.yaw, [0.36, 0.33, 0.3], 0.5);
-      dShop.face(at(d.u - 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy + 2.5), at(d.u - 0.9, 0.08, gy + 2.5), F, WHITE);
+      addAtlasDoor(allDoors, at(d.u - 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy + 2.5), at(d.u - 0.9, 0.08, gy + 2.5), F, WHITE, 0, 0);
+      // PROP-68: Subtle diegetic glowing OPEN sign / warm threshold strip on enterable shop doors
+      lamps.box(fx + c * d.u + nx * 0.14, fz + s * d.u + nz * 0.14, gy + 2.54, gy + 2.72, 0.36, 0.04, b.yaw, [1.35, 1.15, 0.65]);
+      lamps.box(fx + c * d.u + nx * 0.24, fz + s * d.u + nz * 0.24, gy + 0.005, gy + 0.025, 0.72, 0.16, b.yaw, [0.95, 0.88, 0.68]);
       // Proportional name board: clamp width to readable aspect ratio (~4:1..8:1, never stretched 5.7x)
       const signH = 0.65;
       const signHW = Math.min(Math.max(0.9, w - 0.3), Math.max(1.4, (d.shop.name.length * 0.32 + 0.9) * 0.5));
@@ -262,7 +256,7 @@ function buildFronts(region, cx, cz, mats, group) {
     } else if (house) {
       const fy = gy + 0.35; // the house stands on a 35 cm foundation: a porch deck and two steps up to the door
       const porchGround = Math.min(gy, H(fx + nx * 0.75, fz + nz * 0.75), H(fx + nx * 1.75, fz + nz * 1.75));
-      dHouse.face(at(-0.5, 0.09, fy), at(0.5, 0.09, fy), at(0.5, 0.09, fy + 2.1), at(-0.5, 0.09, fy + 2.1), F, WHITE);
+      addAtlasDoor(allDoors, at(-0.5, 0.09, fy), at(0.5, 0.09, fy), at(0.5, 0.09, fy + 2.1), at(-0.5, 0.09, fy + 2.1), F, WHITE, 1, 0);
       trim.box(fx + nx * 0.75, fz + nz * 0.75, porchGround - 0.3, fy, 1.3, 0.75, b.yaw, [0.66, 0.64, 0.6], 0.5); // porch deck
       trim.box(fx + nx * 1.75, fz + nz * 1.75, porchGround - 0.3, gy + 0.17, 0.7, 0.25, b.yaw, [0.62, 0.6, 0.56], 0.5); // step
       trim.box(fx + nx * 0.8, fz + nz * 0.8, fy + 2.4, fy + 2.5, 1.45, 0.85, b.yaw, [0.85, 0.83, 0.78], 0.5); // porch roof
@@ -272,24 +266,33 @@ function buildFronts(region, cx, cz, mats, group) {
       const L = S.layout.info.get(d.edge);
       const reach = L ? d.lat - (L.hw + L.sw) : 4;
       if (reach > 0.5) {
-        const p0 = at(-0.55, 1.95, 0), p1 = at(0.55, 1.95, 0), p2 = at(0.55, reach + 0.1, 0), p3 = at(-0.55, reach + 0.1, 0);
-        p0[1] = H(p0[0], p0[2]) + 0.05;
-        p1[1] = H(p1[0], p1[2]) + 0.05;
-        p2[1] = H(p2[0], p2[2]) + ROAD_LIFT + CURB;
-        p3[1] = H(p3[0], p3[2]) + ROAD_LIFT + CURB;
-        walk.face(p0, p1, p2, p3, [0, 1, 0], [0.6, 0.58, 0.55], 0.7, reach / SLAB);
+        // PROP-80: Subdivide garden path every 1.0 m following H(x, z) so it never clips through slopes
+        const startOut = 1.95, endOut = reach + 0.1;
+        const span = Math.max(0.2, endOut - startOut);
+        const segs = Math.max(1, Math.ceil(span / 1.0));
+        let prevL = null, prevR = null;
+        for (let k = 0; k <= segs; k++) {
+          const t = k / segs;
+          const out = startOut + span * t;
+          const lift = 0.05 + (ROAD_LIFT + CURB - 0.05) * t;
+          const qL = at(-0.55, out, 0), qR = at(0.55, out, 0);
+          const vL = walk.v(qL[0], H(qL[0], qL[2]) + lift, qL[2], 0, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
+          const vR = walk.v(qR[0], H(qR[0], qR[2]) + lift, qR[2], 0.7, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
+          if (prevL !== null) walk.quad(prevL, prevR, vR, vL, 0, 1, 0);
+          prevL = vL; prevR = vR;
+        }
       }
     } else if (d.use === 'garage') {
       // garage roll-up door is already built by chunk_mesh.js
     } else if (d.use === 'station') {
-      dShop.face(at(-0.9, 0.08, gy), at(0.9, 0.08, gy), at(0.9, 0.08, gy + 2.5), at(-0.9, 0.08, gy + 2.5), F, WHITE);
+      addAtlasDoor(allDoors, at(-0.9, 0.08, gy), at(0.9, 0.08, gy), at(0.9, 0.08, gy + 2.5), at(-0.9, 0.08, gy + 2.5), F, WHITE, 0, 0);
       trim.box(fx + nx * 0.6, fz + nz * 0.6, gy + 2.75, gy + 2.9, 1.5, 0.6, b.yaw, [0.85, 0.25, 0.2], 0.5);
       lamps.box(fx + nx * 0.6, fz + nz * 0.6, gy + 2.7, gy + 2.75, 0.5, 0.25, b.yaw, [1.4, 1.35, 1.1]);
     } else if (d.use === 'warehouse' || d.use === 'barn') {
-      dGarage.face(at(-1.1, 0.08, gy), at(1.1, 0.08, gy), at(1.1, 0.08, gy + 2.6), at(-1.1, 0.08, gy + 2.6), F, WHITE);
+      addAtlasDoor(allDoors, at(-1.1, 0.08, gy), at(1.1, 0.08, gy), at(1.1, 0.08, gy + 2.6), at(-1.1, 0.08, gy + 2.6), F, WHITE, 1, 1);
       trim.box(fx + nx * 0.2, fz + nz * 0.2, gy + 2.65, gy + 2.8, 1.25, 0.22, b.yaw, d.use === 'barn' ? [0.42, 0.26, 0.16] : [0.32, 0.34, 0.36], 0.5);
     } else { // apartment or office lobby: double doors under a canopy
-      dLobby.face(at(-0.9, 0.06, gy), at(0.9, 0.06, gy), at(0.9, 0.06, gy + 2.6), at(-0.9, 0.06, gy + 2.6), F, WHITE);
+      addAtlasDoor(allDoors, at(-0.9, 0.06, gy), at(0.9, 0.06, gy), at(0.9, 0.06, gy + 2.6), at(-0.9, 0.06, gy + 2.6), F, WHITE, 0, 1);
       trim.box(fx + nx * 0.8, fz + nz * 0.8, gy + 2.85, gy + 3.0, 1.6, 0.8, b.yaw, [0.3, 0.3, 0.32], 0.5);
       for (const sg of [-1, 1]) { const px = fx + c * sg * 1.05 + nx * 0.1, pz = fz + s * sg * 1.05 + nz * 0.1; trim.box(px, pz, Math.min(gy - 0.35, H(px, pz) - 0.45), gy + 2.85, 0.15, 0.1, b.yaw, [0.55, 0.52, 0.48], 0.5); }
       lamps.box(fx + nx * 0.8, fz + nz * 0.8, gy + 2.8, gy + 2.85, 0.5, 0.3, b.yaw, [1.4, 1.3, 1.0]);
@@ -304,9 +307,9 @@ function buildFronts(region, cx, cz, mats, group) {
       group.add(m);
     }
   };
-  add(store, mats.storefront, 'storefronts'); add(dShop, mats.doorShop, 'shop-doors'); add(dHouse, mats.doorHouse, 'house-doors');
-  add(dLobby, mats.doorLobby, 'lobby-doors'); add(dGarage, mats.doorGarage || mats.doorLobby, 'service-doors'); add(awn, mats.awning, 'awnings'); add(trim, mats.street, 'front-trim');
-  add(walk, mats.sidewalk, 'garden-paths'); add(lamps, mats.lamp, 'porch-lights');
+  add(store, mats.storefront, 'storefronts');
+  add(allDoors, mats.doors || mats.doorShop, 'doors');
+  add(awn, mats.awning, 'awnings');
   // Proportional 256x32 sign cells paginated across sheets (no 128-sign cap, 1:1 texel aspect, polygonOffset)
   if (signs.length && typeof document !== 'undefined') {
     const CELL_W = 256, CELL_H = 32, MAX_ROWS = 64, COLS = 2, PER_SHEET = MAX_ROWS * COLS;
@@ -359,7 +362,8 @@ function buildFronts(region, cx, cz, mats, group) {
 }
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qTilt = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0), _sn = new THREE.Vector3(), _c = new THREE.Color(), _v = new THREE.Vector3();
-const SLOPE_PROPS = new Set(['picket', 'hedge', 'lowWall', 'shelter', 'bench', 'flowerbed', 'bikeRack', 'shed']);
+const SLOPE_PROPS = new Set(['picket', 'hedge', 'lowWall', 'shelter', 'bench', 'flowerbed', 'bikeRack', 'shed', 'table', 'crates', 'planter', 'phone', 'mailbox', 'board']);
+const WIDE_SLOPE_SPAN = { shelter: 1.8, table: 0.85, bench: 0.8, crates: 0.65, bikeRack: 0.9, shed: 1.1 };
 function alignToSlope(H, x, z, yaw, d, outQ) {
   const hL = H(x - d, z), hR = H(x + d, z), hD = H(x, z - d), hU = H(x, z + d);
   _sn.set(hL - hR, 2 * d, hD - hU).normalize();
@@ -460,32 +464,52 @@ function lod1TreeGeometry() {
   return _lod1TreeGeo;
 }
 
-function buildProps(region, cx, cz, lod, mats, group) {
+function mergeBucketInto(merge, bucket) {
+  if (!bucket || bucket.empty()) return;
+  const g = bucket.geometry();
+  merge.add(g, _idMat, GREENS[0]);
+  g.dispose();
+}
+const _idMat = new THREE.Matrix4();
+
+function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const ch = S.chunk(cx, cz);
   const M = new Merge();
   const ML = new Merge();
   const MT = new Merge();
   const MC = new Merge();
-  const MM = new Merge();
-  const lod1Geo = lod === 1 ? lod1TreeGeometry() : null;
+  if (lod === 0 && sharedBuckets) {
+    mergeBucketInto(M, sharedBuckets.trim);
+    mergeBucketInto(ML, sharedBuckets.lamps);
+  }
+  const lod1Geo = lod >= 1 ? lod1TreeGeometry() : null;
   for (const p of ch.props) {
     const tree = p.kind === 'tree' || p.kind === 'lawnTree';
-    if (lod === 1 && !tree) continue;
+    if (lod >= 1 && !tree) continue;
     const kind = p.kind === 'mailbox' && p.post ? 'mailboxPost' : p.kind;
     const base = PROP_BASE[kind] || 'sidewalk';
-    const g = H(p.x, p.z);
-    let y = base === 'ground' ? g - 0.05 : base === 'road' ? g + ROAD_LIFT + 0.028 : base === 'wall' ? g + ROAD_LIFT + CURB + p.y : g + ROAD_LIFT + CURB;
+    // PROP-76: Anchor wall props (AC units) to building center ground height H(p.bx, p.bz)
+    const g = (base === 'wall' && p.bx != null && p.bz != null) ? H(p.bx, p.bz) : H(p.x, p.z);
+    let y = base === 'ground' ? g - 0.05 : base === 'road' ? g + ROAD_LIFT + 0.028 : base === 'wall' ? g + p.y : g + ROAD_LIFT + CURB;
     if (SLOPE_PROPS.has(kind)) {
       alignToSlope(H, p.x, p.z, -(p.yaw || 0), 1.0, _q);
-      if (kind === 'picket' || kind === 'hedge' || kind === 'lowWall' || kind === 'shelter') y -= 0.06;
+      const span = WIDE_SLOPE_SPAN[kind];
+      if (span) {
+        // PROP-75: Sample extremities along local X and sink by -0.04 m so wide props never float on 10-12% slopes
+        const cy = Math.cos(p.yaw || 0), sy = Math.sin(p.yaw || 0);
+        const gMin = Math.min(g, H(p.x + cy * span, p.z + sy * span), H(p.x - cy * span, p.z - sy * span));
+        y = (base === 'ground' ? gMin - 0.05 : gMin + ROAD_LIFT + CURB) - 0.04;
+      } else if (kind === 'picket' || kind === 'hedge' || kind === 'lowWall') {
+        y -= 0.06;
+      }
     } else {
       _q.setFromAxisAngle(_up, -(p.yaw || 0));
     }
     const sc = tree ? p.s || 1 : 1;
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
-    const target = tree ? MT : kind === 'streetlight' ? ML : kind === 'manhole' ? MM : M;
-    const geo = lod === 1 ? lod1Geo : propGeometry(kind, p.v || 0);
+    const target = tree ? MT : kind === 'streetlight' ? ML : M;
+    const geo = lod >= 1 ? lod1Geo : propGeometry(kind, p.v || 0);
     target.add(geo, _m, tree ? GREENS[p.g || 0] : GREENS[0]);
   }
   if (lod === 0) {
@@ -509,12 +533,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     m.castShadow = true; m.receiveShadow = true;
     group.add(m);
   }
-  if (!MM.empty()) {
-    const m = new THREE.Mesh(MM.geometry(), mats.manhole || mats.street);
-    m.name = 'manholes';
-    m.receiveShadow = true;
-    group.add(m);
-  }
+
   if (!M.empty()) {
     const m = new THREE.Mesh(M.geometry(), mats.street);
     m.name = 'street-props';
@@ -529,13 +548,23 @@ function buildProps(region, cx, cz, lod, mats, group) {
   }
 }
 
-/** Everything at street level for one chunk. */
+/** Everything at street level for one chunk (3-tier LOD: LOD0 full, LOD1 main sidewalks + 100% cross-card trees, LOD2 skipped). */
 export function buildStreetLevel(region, cx, cz, lod, mats, group) {
-  if (!mats.sidewalk) return; // materials from an older build of the map
+  if (!mats.sidewalk || lod >= 2) return;
   if (lod === 0) {
-    buildSidewalks(region, cx, cz, mats, group);
-    buildFronts(region, cx, cz, mats, group);
+    const shared = { sidewalk: new Bucket(), trim: new Bucket(), lamps: new Bucket() };
+    buildSidewalks(region, cx, cz, 0, mats, group, shared.sidewalk);
+    buildFronts(region, cx, cz, mats, group, shared);
+    if (!shared.sidewalk.empty()) {
+      const m = new THREE.Mesh(shared.sidewalk.geometry(), mats.sidewalk);
+      m.name = 'sidewalks';
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    buildProps(region, cx, cz, 0, mats, group, shared);
+  } else {
+    // PROP-47: LOD1 preserves main sidewalks + 100% cross-card street trees, skipping fine furniture
+    buildSidewalks(region, cx, cz, 1, mats, group, null);
+    buildProps(region, cx, cz, 1, mats, group, null);
   }
-  // buildProps keeps urban trees in LOD1 while skipping small street furniture
-  buildProps(region, cx, cz, lod, mats, group);
 }

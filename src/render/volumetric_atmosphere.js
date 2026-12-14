@@ -173,8 +173,12 @@ import { clamp, lerp } from '../shared/math.js';
       isDark: false
     };
 
-    // --- 1. Volumetric 3D PSX Clouds (24 multi-lobe cumulus clusters) ---
+    // --- 1. PROP-45 & PROP-46: Instanced Volumetric 3D PSX Clouds (1 InstancedMesh + distance fade + 5-bit Bayer) ---
     const cloudClusters = [];
+    const cloudFadeUniforms = {
+      uCloudFadeStart: { value: 480.0 },
+      uCloudFadeEnd: { value: 680.0 }
+    };
     const cloudMat = (typeof THREE !== 'undefined')
       ? new THREE.MeshBasicMaterial({
           map: makeVolumetricCloudTex(),
@@ -187,41 +191,81 @@ import { clamp, lerp } from '../shared/math.js';
         })
       : null;
 
+    if (cloudMat) {
+      cloudMat.customProgramCacheKey = function () { return 'psx_inst_cloud_fade_bayer5'; };
+      cloudMat.onBeforeCompile = function (shader) {
+        shader.uniforms.uCloudFadeStart = cloudFadeUniforms.uCloudFadeStart;
+        shader.uniforms.uCloudFadeEnd = cloudFadeUniforms.uCloudFadeEnd;
+        shader.vertexShader = 'varying float vCloudDist;\n' + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <project_vertex>',
+          '#include <project_vertex>\nvCloudDist = length(mvPosition.xyz);'
+        );
+        const bayerGlsl = (registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
+          ? registry.PSXPipeline.BAYER_GLSL
+          : 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
+        shader.fragmentShader = 'varying float vCloudDist;\nuniform float uCloudFadeStart;\nuniform float uCloudFadeEnd;\n'
+          + bayerGlsl + '\n' + shader.fragmentShader;
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          [
+            '#include <dithering_fragment>',
+            'float cloudFade = 1.0 - smoothstep(uCloudFadeStart, uCloudFadeEnd, vCloudDist);',
+            'gl_FragColor.a *= cloudFade;',
+            'float psxCloudDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
+            'gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxCloudDither + 0.5) / 31.0, 0.0, 1.0);'
+          ].join('\n')
+        );
+      };
+    }
+
+    let cloudInstMesh = null;
+    const _cMat = (typeof THREE !== 'undefined') ? new THREE.Matrix4() : null;
+    const _cPos = (typeof THREE !== 'undefined') ? new THREE.Vector3() : null;
+    const _cScale = (typeof THREE !== 'undefined') ? new THREE.Vector3() : null;
+    const _cQuat = (typeof THREE !== 'undefined') ? new THREE.Quaternion() : null;
+
     if (group && cloudMat) {
-      const cloudGroup = new THREE.Group();
-      cloudGroup.name = 'VolumetricClouds';
       let seed = 1337;
       function rnd() {
         seed = (seed * 1664525 + 1013904223) >>> 0;
         return seed / 4294967296;
       }
 
+      let totalPuffs = 0;
       for (let i = 0; i < 24; i++) {
-        const cluster = new THREE.Group();
         const cx = (rnd() - 0.5) * 1920;
         const cy = 240 + rnd() * 80;
         const cz = (rnd() - 0.5) * 1920;
-        cluster.position.set(cx, cy, cz);
-
-        // 5-7 volumetric 3D puffs per cumulus cloud for true parallax & silhouette
         const puffCount = 5 + (i % 3);
         const puffs = [];
         for (let p = 0; p < puffCount; p++) {
           const w = 44 + rnd() * 42;
           const h = 24 + rnd() * 20;
-          const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), cloudMat);
-          mesh.position.set(
-            (rnd() - 0.5) * 54,
-            (rnd() - 0.35) * 13,
-            (rnd() - 0.5) * 38
-          );
-          cluster.add(mesh);
-          puffs.push(mesh);
+          puffs.push({
+            instIdx: totalPuffs++,
+            ox: (rnd() - 0.5) * 54,
+            oy: (rnd() - 0.35) * 13,
+            oz: (rnd() - 0.5) * 38,
+            w: w,
+            h: h
+          });
         }
-        cloudGroup.add(cluster);
-        cloudClusters.push({ group: cluster, puffs: puffs, speedX: 1.8 + rnd() * 2.4, speedZ: 0.4 + rnd() * 0.8 });
+        cloudClusters.push({ x: cx, y: cy, z: cz, puffs: puffs, speedX: 1.8 + rnd() * 2.4, speedZ: 0.4 + rnd() * 0.8 });
       }
-      group.add(cloudGroup);
+      cloudInstMesh = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), cloudMat, totalPuffs);
+      cloudInstMesh.name = 'VolumetricClouds';
+      cloudInstMesh.frustumCulled = false;
+      for (let i = 0; i < cloudClusters.length; i++) {
+        const cl = cloudClusters[i];
+        for (let p = 0; p < cl.puffs.length; p++) {
+          const pf = cl.puffs[p];
+          _cMat.compose(_cPos.set(cl.x + pf.ox, cl.y + pf.oy, cl.z + pf.oz), _cQuat, _cScale.set(pf.w, pf.h, 1));
+          cloudInstMesh.setMatrixAt(pf.instIdx, _cMat);
+        }
+      }
+      cloudInstMesh.instanceMatrix.needsUpdate = true;
+      group.add(cloudInstMesh);
     }
 
     // Soft radial overhead rain-canopy texture so looking straight up never reveals a 12-gon sky hole
@@ -258,6 +302,7 @@ import { clamp, lerp } from '../shared/math.js';
     const rainCapTex = makeOverheadRainCapTex();
     const rainMats = [];
     const rainCapMats = [];
+    const innerRainMeshes = [];
     const sprayPool = [];
 
     if (group && rainGroup && typeof THREE !== 'undefined') {
@@ -278,12 +323,16 @@ import { clamp, lerp } from '../shared/math.js';
           depthWrite: false,
           side: THREE.BackSide
         });
+        if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
+          registry.PSXPipeline.applyPSXDitherToMaterial(mat, 'rain');
+        }
         rainMats.push({ mat: mat, tex: tex, speed: 2.8 + i * 0.8 });
         const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 16, 1, true), mat);
         cyl.position.y = 0;
-        // Back-to-front explicit sorting across the 3 concentric rain cylinders (outer=10, mid=11, inner=12)
-        cyl.renderOrder = 10 + (radii.length - 1 - i);
+        // PROP-59: Back-to-front sorting across 3 concentric rain cylinders starting at 8 (sea=1, decals=2, smoke=5, rain=8..10)
+        cyl.renderOrder = 8 + (radii.length - 1 - i);
         rainGroup.add(cyl);
+        if (i === 0) innerRainMeshes.push(cyl);
 
         // Overhead rain canopy disc closing the top opening cleanly
         const capMat = new THREE.MeshBasicMaterial({
@@ -300,6 +349,7 @@ import { clamp, lerp } from '../shared/math.js';
         cap.position.y = heights[i] * 0.5;
         cap.renderOrder = cyl.renderOrder;
         rainGroup.add(cap);
+        if (i === 0) innerRainMeshes.push(cap);
       }
       group.add(rainGroup);
 
@@ -311,6 +361,9 @@ import { clamp, lerp } from '../shared/math.js';
         depthWrite: false,
         side: THREE.DoubleSide
       });
+      if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
+        registry.PSXPipeline.applyPSXDitherToMaterial(sprayMat, 'spray');
+      }
       for (let i = 0; i < 24; i++) {
         const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.2), sprayMat);
         m.visible = false;
@@ -370,6 +423,16 @@ import { clamp, lerp } from '../shared/math.js';
           scene.fog.near = lerp(scene.userData.weatherFogNear, scene.userData.weatherFogNear * 0.65, rainK);
           scene.fog.far = lerp(scene.userData.weatherFogFar, scene.userData.weatherFogFar * 0.72, rainK);
         }
+        const isPresetRain = scene.userData.weatherPreset === 'rain';
+        const effWet = Math.max(rainK, isPresetRain ? 0.85 : 0.0);
+        const effNight = scene.userData.weatherPreset === 'night' ? 1.0 : (scene.userData.weatherPreset === 'sunset' ? 0.35 : 0.0);
+        if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
+          registry.PSXPipeline.setAtmosphereUniforms({
+            skyHorizon: scene.fog ? scene.fog.color : undefined,
+            wetness: effWet,
+            nightFactor: effNight
+          });
+        }
         state.isDark = dayT >= 0.42 || scene.userData.weatherPreset === 'night';
         return;
       }
@@ -405,23 +468,56 @@ import { clamp, lerp } from '../shared/math.js';
 
       _cSky.setRGB(skyR, skyG, skyB);
       if (scene.background && scene.background.copy) scene.background.copy(_cSky);
+      const isFogMode = state.timeMode === 'fog';
+      if (isFogMode) {
+        skyR = lerp(skyR, 0.60, 0.72);
+        skyG = lerp(skyG, 0.64, 0.72);
+        skyB = lerp(skyB, 0.67, 0.72);
+        _cSky.setRGB(skyR, skyG, skyB);
+        if (scene.background && scene.background.copy) scene.background.copy(_cSky);
+      }
       if (scene.fog) {
         scene.fog.color.copy(_cSky);
         const fogK = scene.userData.fogScale || 1;
         const baseNear = typeof scene.userData.baseFogNear === 'number' ? scene.userData.baseFogNear : (48 * fogK);
         const baseFar = typeof scene.userData.baseFogFar === 'number' ? scene.userData.baseFogFar : (195 * fogK);
-        scene.fog.near = lerp(baseNear, baseNear * 0.48, rainK * 0.8 + (dayT > 0.7 ? 0.25 : 0));
-        scene.fog.far = lerp(baseFar, baseFar * 0.60, rainK * 0.75 + (dayT > 0.7 ? 0.2 : 0));
+        if (isFogMode) {
+          scene.fog.near = baseNear * 0.28;
+          scene.fog.far = baseFar * 0.42;
+        } else {
+          scene.fog.near = lerp(baseNear, baseNear * 0.48, Math.min(1, rainK * 0.8 + (dayT > 0.7 ? 0.25 : 0)));
+          scene.fog.far = lerp(baseFar, baseFar * 0.60, Math.min(1, rainK * 0.75 + (dayT > 0.7 ? 0.2 : 0)));
+        }
       }
       if (lights && lights.sun) {
         _cSun.setRGB(sunR, sunG, sunB);
         lights.sun.color.copy(_cSun);
-        lights.sun.intensity = sunInt;
-        if (scene.userData.sunOffset) scene.userData.sunOffset.y = sunY;
-        else lights.sun.position.y = sunY;
+        // PROP-27: Smooth twilight shadow/sun attenuation as sun dips near horizon
+        const sunFade = (typeof scene.userData.sunShadowFade === 'number') ? scene.userData.sunShadowFade : 1.0;
+        lights.sun.intensity = sunInt * lerp(0.72, 1.0, sunFade);
+        // PROP-26: Keep sunOffset normalized at constant SUN_DIST = 260 m even at sunset
+        const baseOx = 78, baseOz = 52;
+        const sunLen = Math.hypot(baseOx, sunY, baseOz) || 1;
+        const sunScale = 260.0 / sunLen;
+        if (scene.userData.sunOffset) {
+          scene.userData.sunOffset.x = baseOx * sunScale;
+          scene.userData.sunOffset.y = sunY * sunScale;
+          scene.userData.sunOffset.z = baseOz * sunScale;
+        } else {
+          lights.sun.position.set(baseOx * sunScale, sunY * sunScale, baseOz * sunScale);
+        }
       }
+      const nightK = clamp((dayT - 0.42) / 0.58, 0, 1);
       if (lights && lights.hemi) {
-        lights.hemi.intensity = lerp(0.56, 0.26, clamp((dayT - 0.35) / 0.65, 0, 1)) * (1 - rainK * 0.25);
+        // PROP-38: Keep night hemi bounce readable (never #000000 crush)
+        lights.hemi.intensity = lerp(0.56, 0.34, nightK) * (1 - rainK * 0.22);
+      }
+      if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
+        registry.PSXPipeline.setAtmosphereUniforms({
+          skyHorizon: _cSky,
+          wetness: rainK,
+          nightFactor: nightK
+        });
       }
       if (cloudMat) {
         _cCloud.setRGB(cloudR, cloudG, cloudB);
@@ -431,7 +527,24 @@ import { clamp, lerp } from '../shared/math.js';
       state.isDark = dayT >= 0.42;
     }
 
-    function update(dt, playerSim, camera, track) {
+    function isSheltered(x, y, z, track) {
+      if (!track || typeof track.collidersNear !== 'function') return false;
+      const cols = track.collidersNear(x, z);
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i];
+        if (!c) continue;
+        if (Math.abs(x - c.cx) <= c.hx && Math.abs(z - c.cz) <= c.hz) {
+          const roofBot = c.cy - c.hy;
+          const roofTop = c.cy + c.hy;
+          if (roofBot > y + 0.35 && roofBot < y + 32 && roofTop > y + 1.0) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function update(dt, playerSim, camera, track, camIndex) {
       const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
 
       // Smooth rain intensity transition
@@ -454,48 +567,62 @@ import { clamp, lerp } from '../shared/math.js';
       if (group) group.visible = true;
       applySkyPalette(dayT, state.rainIntensity);
 
-      // Drift volumetric 3D clouds & wrap toroidally beyond fogNear (radius ±960 m)
+      // PROP-46: Drift instanced volumetric 3D clouds & sync smooth distance fade before camera.far
       const windBoost = 1.0 + state.rainIntensity * 2.2;
       const camX = camera ? camera.position.x : (playerSim ? playerSim.pos.x : 0);
+      const camY = camera ? camera.position.y : (playerSim ? playerSim.pos.y : 0);
       const camZ = camera ? camera.position.z : (playerSim ? playerSim.pos.z : 0);
+      if (camera && camera.far > 100) {
+        cloudFadeUniforms.uCloudFadeStart.value = camera.far * 0.68;
+        cloudFadeUniforms.uCloudFadeEnd.value = camera.far * 0.92;
+      }
       const CLOUD_R = 960;
       const CLOUD_SPAN = 1920;
-      for (let i = 0; i < cloudClusters.length; i++) {
-        const cl = cloudClusters[i];
-        cl.group.position.x += cl.speedX * windBoost * stepDt;
-        cl.group.position.z += cl.speedZ * windBoost * stepDt;
-        const dx = cl.group.position.x - camX;
-        if (dx > CLOUD_R) cl.group.position.x -= Math.ceil((dx - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
-        else if (dx < -CLOUD_R) cl.group.position.x += Math.ceil((-CLOUD_R - dx) / CLOUD_SPAN) * CLOUD_SPAN;
-        const dz = cl.group.position.z - camZ;
-        if (dz > CLOUD_R) cl.group.position.z -= Math.ceil((dz - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
-        else if (dz < -CLOUD_R) cl.group.position.z += Math.ceil((-CLOUD_R - dz) / CLOUD_SPAN) * CLOUD_SPAN;
-        if (camera && camera.quaternion) {
+      if (cloudInstMesh && _cMat) {
+        if (camera && camera.quaternion) _cQuat.copy(camera.quaternion);
+        for (let i = 0; i < cloudClusters.length; i++) {
+          const cl = cloudClusters[i];
+          cl.x += cl.speedX * windBoost * stepDt;
+          cl.z += cl.speedZ * windBoost * stepDt;
+          const dx = cl.x - camX;
+          if (dx > CLOUD_R) cl.x -= Math.ceil((dx - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
+          else if (dx < -CLOUD_R) cl.x += Math.ceil((-CLOUD_R - dx) / CLOUD_SPAN) * CLOUD_SPAN;
+          const dz = cl.z - camZ;
+          if (dz > CLOUD_R) cl.z -= Math.ceil((dz - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
+          else if (dz < -CLOUD_R) cl.z += Math.ceil((-CLOUD_R - dz) / CLOUD_SPAN) * CLOUD_SPAN;
           for (let p = 0; p < cl.puffs.length; p++) {
-            cl.puffs[p].quaternion.copy(camera.quaternion);
+            const pf = cl.puffs[p];
+            _cMat.compose(_cPos.set(cl.x + pf.ox, cl.y + pf.oy, cl.z + pf.oz), _cQuat, _cScale.set(pf.w, pf.h, 1));
+            cloudInstMesh.setMatrixAt(pf.instIdx, _cMat);
           }
         }
+        cloudInstMesh.instanceMatrix.needsUpdate = true;
       }
 
-      // Update volumetric 3D rain curtains around camera/player including altitude Y
+      // PROP-89 & PROP-87: Anchor 3D rain curtains to camera.position, check isSheltered,
+      // and hide the inner 10 m cylinder in cockpit view (camIndex === 2) to prevent rain doubling
       if (rainGroup) {
+        const underRoof = state.rainIntensity > 0.03 ? isSheltered(camX, camY, camZ, track) : false;
+        state.isSheltered = underRoof;
+        const rainVisScale = underRoof ? 0.08 : 1.0;
         const showRain = state.rainIntensity > 0.03;
         rainGroup.visible = showRain;
+        const hideInner = (camIndex === 2) || underRoof;
+        for (let m = 0; m < innerRainMeshes.length; m++) {
+          innerRainMeshes[m].visible = !hideInner;
+        }
         if (showRain) {
-          const cx = playerSim ? playerSim.pos.x : (camera ? camera.position.x : 0);
-          const cy = camera ? camera.position.y : (playerSim ? playerSim.pos.y : 0);
-          const cz = playerSim ? playerSim.pos.z : (camera ? camera.position.z : 0);
-          rainGroup.position.set(cx, cy, cz);
+          rainGroup.position.set(camX, camY, camZ);
           for (let i = 0; i < rainMats.length; i++) {
             const rm = rainMats[i];
             if (rm.tex) {
               rm.tex.offset.y = (rm.tex.offset.y + stepDt * rm.speed) % 1.0;
               rm.tex.offset.x = (rm.tex.offset.x - stepDt * 0.25) % 1.0;
             }
-            rm.mat.opacity = (0.44 - i * 0.08) * state.rainIntensity;
+            rm.mat.opacity = (0.44 - i * 0.08) * state.rainIntensity * rainVisScale;
           }
           for (let i = 0; i < rainCapMats.length; i++) {
-            rainCapMats[i].mat.opacity = rainCapMats[i].baseOp * state.rainIntensity;
+            rainCapMats[i].mat.opacity = rainCapMats[i].baseOp * state.rainIntensity * (underRoof ? 0.0 : 1.0);
           }
         }
       }
@@ -546,6 +673,7 @@ import { clamp, lerp } from '../shared/math.js';
       setTimeMode: setTimeMode,
       setRainActive: setRainActive,
       setIndoorMode: setIndoorMode,
+      isSheltered: isSheltered,
       clearDecals: clearDecals,
       update: update,
       getState: function () { return state; }

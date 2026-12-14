@@ -10,8 +10,16 @@ import { clamp } from '../shared/math.js';
     group.name = 'RealismFXGroup';
     scene.add(group);
 
+    // Preallocated scratch objects for zero-allocation hot loops
+    const _mat4 = new THREE.Matrix4();
+    const _pos = new THREE.Vector3();
+    const _quat = new THREE.Quaternion();
+    const _euler = new THREE.Euler();
+    const _scale = new THREE.Vector3();
+    const _idQuat = new THREE.Quaternion();
+
     // =========================================================================
-    // 1. 3D SHATTERED GLASS SHARDS POOL (120 spinning translucent shards)
+    // 1. INSTANCED 3D SHATTERED GLASS SHARDS POOL (120 -> 1 InstancedMesh)
     // =========================================================================
     const MAX_SHARDS = 120;
     const shardGeo = new THREE.BufferGeometry();
@@ -31,19 +39,23 @@ import { clamp } from '../shared/math.js';
       depthWrite: false
     });
 
+    const shardMesh = new THREE.InstancedMesh(shardGeo, shardMat, MAX_SHARDS);
+    shardMesh.count = 0;
+    shardMesh.visible = false;
+    shardMesh.frustumCulled = false;
+    shardMesh.renderOrder = 5;
+    shardMesh.name = 'instanced-glass-shards';
+    group.add(shardMesh);
+
     const shards = [];
     for (let i = 0; i < MAX_SHARDS; i++) {
-      const m = new THREE.Mesh(shardGeo, shardMat);
-      m.visible = false;
-      group.add(m);
       shards.push({
-        mesh: m,
         active: false,
         x: 0, y: 0, z: 0,
         vx: 0, vy: 0, vz: 0,
         rx: 0, ry: 0, rz: 0,
         vrx: 0, vry: 0, vrz: 0,
-        life: 0, maxLife: 2.5
+        sc: 1, life: 0, maxLife: 2.5
       });
     }
     let shardCursor = 0;
@@ -70,68 +82,51 @@ import { clamp } from '../shared/math.js';
         sh.vrz = (Math.random() - 0.5) * 18;
         sh.life = 0;
         sh.maxLife = 1.8 + Math.random() * 1.4;
-        const sc = 0.65 + Math.random() * 1.15;
-        sh.mesh.scale.set(sc, sc, sc);
-        sh.mesh.position.set(sh.x, sh.y, sh.z);
-        sh.mesh.visible = true;
+        sh.sc = 0.65 + Math.random() * 1.15;
       }
     }
 
     // =========================================================================
-    // 2. PERSISTENT SKIDMARKS & FLUID PUDDLES POOL (260 terrain decals)
+    // 2. INSTANCED SKIDMARKS & FLUID PUDDLES POOL (260 -> 1 InstancedMesh)
     // =========================================================================
     const MAX_DECALS = 260;
     const decalGeo = new THREE.PlaneGeometry(0.32, 0.72);
     decalGeo.rotateX(-Math.PI * 0.5);
 
-    function makeFeatheredSkidTex() {
+    /** PROP-58: Combined 128x64 decal atlas (left half = feathered skidmark, right half = fluid puddle). */
+    function makeDecalAtlasTex() {
       if (typeof document === 'undefined') return null;
-      const W = 32, H = 64;
+      const W = 128, H = 64;
       const c = document.createElement('canvas');
       c.width = W; c.height = H;
       const ctx = c.getContext('2d');
+      if (!ctx) return null;
       const img = ctx.createImageData(W, H);
       const d = img.data;
+      // Left half [0..63]: feathered skidmark with tire tread ribs
       for (let y = 0; y < H; y++) {
         const ty = y / (H - 1);
         const endFade = Math.sin(Math.min(1, Math.max(0, ty)) * Math.PI);
         const lenMask = Math.pow(endFade, 0.45);
-        for (let x = 0; x < W; x++) {
-          const tx = (x / (W - 1)) * 2 - 1;
+        for (let x = 0; x < 64; x++) {
+          const tx = (x / 63) * 2 - 1;
           const edgeFade = Math.max(0, 1 - Math.pow(Math.abs(tx), 2.4));
-          // Subtle longitudinal tire tread ribs
           const rib = 0.78 + 0.22 * Math.cos(tx * Math.PI * 5);
           const a = Math.max(0, Math.min(1, edgeFade * lenMask * rib));
           const i = (y * W + x) * 4;
           d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = Math.round(a * 255);
         }
       }
-      ctx.putImageData(img, 0, 0);
-      const tex = new THREE.CanvasTexture(c);
-      tex.magFilter = THREE.LinearFilter;
-      tex.minFilter = THREE.LinearFilter;
-      tex.generateMipmaps = false;
-      tex.needsUpdate = true;
-      return tex;
-    }
-
-    function makeFeatheredPuddleTex() {
-      if (typeof document === 'undefined') return null;
-      const S = 64;
-      const c = document.createElement('canvas');
-      c.width = S; c.height = S;
-      const ctx = c.getContext('2d');
-      const img = ctx.createImageData(S, S);
-      const d = img.data;
-      for (let y = 0; y < S; y++) {
-        for (let x = 0; x < S; x++) {
-          const dx = (x - S * 0.5) / (S * 0.46);
-          const dy = (y - S * 0.5) / (S * 0.46);
+      // Right half [64..127]: organic fluid puddle
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < 64; x++) {
+          const dx = (x - 32) / (64 * 0.46);
+          const dy = (y - 32) / (64 * 0.46);
           const ang = Math.atan2(dy, dx);
           const wobble = 1.0 + 0.14 * Math.sin(ang * 3 + 0.5) + 0.08 * Math.cos(ang * 5 - 1.1);
           const r = Math.hypot(dx, dy) / wobble;
           const a = r >= 1.0 ? 0 : Math.pow(1.0 - r * r, 1.35);
-          const i = (y * S + x) * 4;
+          const i = (y * W + (64 + x)) * 4;
           d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = Math.round(a * 255);
         }
       }
@@ -144,37 +139,70 @@ import { clamp } from '../shared/math.js';
       return tex;
     }
 
-    const skidTex = makeFeatheredSkidTex();
-    const puddleTex = makeFeatheredPuddleTex();
+    const decalAtlasTex = makeDecalAtlasTex();
+    const decalColorAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_DECALS * 3), 3);
+    const decalAlphaAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_DECALS), 1);
+    const decalUvAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_DECALS * 2), 2);
+    decalGeo.setAttribute('aColor', decalColorAttr);
+    decalGeo.setAttribute('aAlpha', decalAlphaAttr);
+    decalGeo.setAttribute('aUvOffset', decalUvAttr);
 
-    const skidAsphaltMat = new THREE.MeshBasicMaterial({
-      color: 0x15171a, map: skidTex, transparent: true, opacity: 0.68, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
-    });
-    const skidDirtMat = new THREE.MeshBasicMaterial({
-      color: 0x4a3824, map: skidTex, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
-    });
-    const puddleOilMat = new THREE.MeshBasicMaterial({
-      color: 0x0c0e12, map: puddleTex, transparent: true, opacity: 0.80, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
-    });
-    const puddleFuelMat = new THREE.MeshBasicMaterial({
-      color: 0x3b2c1a, map: puddleTex, transparent: true, opacity: 0.70, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
+    const decalMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: decalAtlasTex },
+        uHasMap: { value: decalAtlasTex ? 1.0 : 0.0 }
+      },
+      vertexShader: [
+        'attribute vec3 aColor;',
+        'attribute float aAlpha;',
+        'attribute vec2 aUvOffset;',
+        'varying vec2 vUv;',
+        'varying vec3 vColor;',
+        'varying float vAlpha;',
+        'void main() {',
+        '  vUv = vec2(uv.x * 0.5 + aUvOffset.x, uv.y);',
+        '  vColor = aColor;',
+        '  vAlpha = aAlpha;',
+        '  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform sampler2D uMap;',
+        'uniform float uHasMap;',
+        'varying vec2 vUv;',
+        'varying vec3 vColor;',
+        'varying float vAlpha;',
+        'void main() {',
+        '  vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(1.0);',
+        '  float a = tex.a * vAlpha;',
+        '  if (a <= 0.01) discard;',
+        '  gl_FragColor = vec4(tex.rgb * vColor, a);',
+        '}'
+      ].join('\n'),
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -4
     });
 
-    const decals = [];
-    for (let i = 0; i < MAX_DECALS; i++) {
-      const m = new THREE.Mesh(decalGeo, skidAsphaltMat);
-      m.visible = false;
-      group.add(m);
-      decals.push({ mesh: m, active: false });
-    }
+    const decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_DECALS);
+    decalMesh.count = 0;
+    decalMesh.visible = false;
+    decalMesh.frustumCulled = false;
+    decalMesh.renderOrder = 2; // PROP-59: sea(1) < decals(2) < smoke/fire(5) < rain(8)
+    decalMesh.name = 'instanced-decals';
+    group.add(decalMesh);
+
     let decalCursor = 0;
+    let decalCount = 0;
 
     const _decalUp = new THREE.Vector3(0, 1, 0);
     const _decalNorm = new THREE.Vector3();
     const _decalQAlign = new THREE.Quaternion();
     const _decalQYaw = new THREE.Quaternion();
 
-    function placeDecal(mesh, wx, wy, wz, yaw, offset, normal) {
+    function writeDecalInstance(slot, wx, wy, wz, yaw, offset, normal, sx, sz, r, g, b, alpha, uOff) {
       _decalQYaw.setFromAxisAngle(_decalUp, yaw);
       if (normal && Number.isFinite(normal.x) && Number.isFinite(normal.y) && Number.isFinite(normal.z)) {
         _decalNorm.set(normal.x, normal.y, normal.z);
@@ -182,62 +210,83 @@ import { clamp } from '../shared/math.js';
         if (lenSq > 0.0001) {
           _decalNorm.multiplyScalar(1 / Math.sqrt(lenSq));
           _decalQAlign.setFromUnitVectors(_decalUp, _decalNorm);
-          mesh.quaternion.copy(_decalQAlign).multiply(_decalQYaw);
-          mesh.position.set(wx + _decalNorm.x * offset, wy + _decalNorm.y * offset, wz + _decalNorm.z * offset);
-          return;
+          _quat.copy(_decalQAlign).multiply(_decalQYaw);
+          _pos.set(wx + _decalNorm.x * offset, wy + _decalNorm.y * offset, wz + _decalNorm.z * offset);
+        } else {
+          _quat.copy(_decalQYaw);
+          _pos.set(wx, wy + offset, wz);
         }
+      } else {
+        _quat.copy(_decalQYaw);
+        _pos.set(wx, wy + offset, wz);
       }
-      mesh.quaternion.copy(_decalQYaw);
-      mesh.position.set(wx, wy + offset, wz);
+      _mat4.compose(_pos, _quat, _scale.set(sx, 1, sz));
+      decalMesh.setMatrixAt(slot, _mat4);
+      decalColorAttr.array[slot * 3] = r;
+      decalColorAttr.array[slot * 3 + 1] = g;
+      decalColorAttr.array[slot * 3 + 2] = b;
+      decalAlphaAttr.array[slot] = alpha;
+      decalUvAttr.array[slot * 2] = uOff;
+      decalUvAttr.array[slot * 2 + 1] = 0;
+      if (slot + 1 > decalCount) decalCount = slot + 1;
+      decalMesh.count = decalCount;
+      decalMesh.visible = true;
+      decalMesh.instanceMatrix.needsUpdate = true;
+      decalColorAttr.needsUpdate = true;
+      decalAlphaAttr.needsUpdate = true;
+      decalUvAttr.needsUpdate = true;
     }
 
     function spawnSkidmark(wx, wy, wz, yaw, surface, widthScale, normal) {
-      const d = decals[decalCursor];
+      const slot = decalCursor;
       decalCursor = (decalCursor + 1) % MAX_DECALS;
-      d.active = true;
-      d.mesh.material = surface === 'dirt' ? skidDirtMat : skidAsphaltMat;
-      placeDecal(d.mesh, wx, wy, wz, yaw, 0.018, normal);
-      const ws = widthScale || 1.0;
-      d.mesh.scale.set(ws, 1, 1.0);
-      d.mesh.visible = true;
+      const isDirt = surface === 'dirt';
+      writeDecalInstance(
+        slot, wx, wy, wz, yaw, 0.018, normal, widthScale || 1.0, 1.0,
+        isDirt ? 0.29 : 0.082, isDirt ? 0.22 : 0.090, isDirt ? 0.14 : 0.102,
+        isDirt ? 0.62 : 0.68, 0.0
+      );
     }
 
     function spawnFluidPuddle(wx, wy, wz, kind, normal) {
-      const d = decals[decalCursor];
+      const slot = decalCursor;
       decalCursor = (decalCursor + 1) % MAX_DECALS;
-      d.active = true;
-      d.mesh.material = kind === 'fuel' ? puddleFuelMat : puddleOilMat;
-      placeDecal(d.mesh, wx, wy, wz, Math.random() * Math.PI * 2, 0.024, normal);
+      const isFuel = kind === 'fuel';
       const sc = 1.4 + Math.random() * 1.1;
-      d.mesh.scale.set(sc, 1, sc * 0.75);
-      d.mesh.visible = true;
+      writeDecalInstance(
+        slot, wx, wy, wz, Math.random() * Math.PI * 2, 0.024, normal, sc, sc * 0.75,
+        isFuel ? 0.23 : 0.047, isFuel ? 0.17 : 0.055, isFuel ? 0.10 : 0.071,
+        isFuel ? 0.70 : 0.80, 0.5
+      );
     }
 
     // =========================================================================
-    // 3. ANIMATED ENGINE/FUEL FIRE FLAMES POOL (64 rising pixel flames)
+    // 3. INSTANCED ENGINE/FUEL FIRE FLAMES POOL (64 -> 1 InstancedMesh)
     // =========================================================================
     const MAX_FLAMES = 64;
     const flameGeo = new THREE.PlaneGeometry(0.45, 0.55);
-    const flameMatHot = new THREE.MeshBasicMaterial({
-      color: 0xffd042, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.86, side: THREE.DoubleSide, depthWrite: false
     });
-    const flameMatOrange = new THREE.MeshBasicMaterial({
-      color: 0xff5a18, transparent: true, opacity: 0.84, side: THREE.DoubleSide, depthWrite: false
-    });
-    const flameMatRed = new THREE.MeshBasicMaterial({
-      color: 0xc82210, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false
-    });
+    const flameMesh = new THREE.InstancedMesh(flameGeo, flameMat, MAX_FLAMES);
+    flameMesh.setColorAt(0, new THREE.Color(1, 0.5, 0.1));
+    flameMesh.count = 0;
+    flameMesh.visible = false;
+    flameMesh.frustumCulled = false;
+    flameMesh.renderOrder = 5;
+    flameMesh.name = 'instanced-flames';
+    group.add(flameMesh);
+
+    const _flameHot = new THREE.Color(0xffd042);
+    const _flameOrange = new THREE.Color(0xff5a18);
+    const _flameRed = new THREE.Color(0xc82210);
 
     const flames = [];
     for (let i = 0; i < MAX_FLAMES; i++) {
-      const m = new THREE.Mesh(flameGeo, flameMatOrange);
-      m.visible = false;
-      group.add(m);
       flames.push({
-        mesh: m, active: false,
-        x: 0, y: 0, z: 0,
+        active: false, x: 0, y: 0, z: 0,
         vx: 0, vy: 0, vz: 0,
-        life: 0, maxLife: 0.45, baseSize: 0.8
+        life: 0, maxLife: 0.45, baseSize: 0.8, color: _flameOrange
       });
     }
     let flameCursor = 0;
@@ -253,10 +302,7 @@ import { clamp } from '../shared/math.js';
       f.life = 0;
       f.maxLife = 0.28 + Math.random() * 0.26;
       f.baseSize = size || 0.9;
-      f.mesh.material = hot ? flameMatHot : (Math.random() > 0.35 ? flameMatOrange : flameMatRed);
-      f.mesh.position.set(wx, wy, wz);
-      f.mesh.scale.set(f.baseSize, f.baseSize, f.baseSize);
-      f.mesh.visible = true;
+      f.color = hot ? _flameHot : (Math.random() > 0.35 ? _flameOrange : _flameRed);
     }
 
     function emitExplosionFireball(wx, wy, wz, particlePool) {
@@ -271,6 +317,53 @@ import { clamp } from '../shared/math.js';
       }
       if (particlePool && particlePool.emitSparkBurst) {
         particlePool.emitSparkBurst(wx, wy + 0.5, wz, 28, 1.0);
+      }
+    }
+
+    // =========================================================================
+    // 4. INSTANCED WATER SPLASH FOAM POOL (64 -> 1 InstancedMesh)
+    // =========================================================================
+    const MAX_SPLASH = 64;
+    const splashGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    const splashMat = new THREE.MeshBasicMaterial({
+      color: 0xdcf4ff, transparent: true, opacity: 0.82, depthWrite: false
+    });
+    const splashMesh = new THREE.InstancedMesh(splashGeo, splashMat, MAX_SPLASH);
+    splashMesh.count = 0;
+    splashMesh.visible = false;
+    splashMesh.frustumCulled = false;
+    splashMesh.renderOrder = 5;
+    splashMesh.name = 'instanced-water-splashes';
+    group.add(splashMesh);
+
+    const splashes = [];
+    for (let i = 0; i < MAX_SPLASH; i++) {
+      splashes.push({
+        active: false, x: 0, y: 0, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        life: 0, maxLife: 0.9, baseSize: 1.0
+      });
+    }
+    let splashCursor = 0;
+
+    function spawnWaterSplash(wx, wy, wz, intensity) {
+      const pwr = clamp((intensity || 3.0) / 5.0, 0.5, 2.2);
+      const n = Math.min(18, Math.max(8, Math.round(10 * pwr)));
+      for (let i = 0; i < n; i++) {
+        const sp = splashes[splashCursor];
+        splashCursor = (splashCursor + 1) % MAX_SPLASH;
+        sp.active = true;
+        const ang = (i / n) * Math.PI * 2 + Math.random() * 0.4;
+        const spd = (1.2 + Math.random() * 2.6) * pwr;
+        sp.x = wx + (Math.random() - 0.5) * 0.4;
+        sp.y = (wy != null ? wy : -0.05) + 0.08;
+        sp.z = wz + (Math.random() - 0.5) * 0.4;
+        sp.vx = Math.cos(ang) * spd;
+        sp.vy = (2.2 + Math.random() * 3.0) * pwr;
+        sp.vz = Math.sin(ang) * spd;
+        sp.life = 0;
+        sp.maxLife = 0.55 + Math.random() * 0.45;
+        sp.baseSize = 0.7 + Math.random() * 1.1;
       }
     }
 
@@ -299,7 +392,6 @@ import { clamp } from '../shared/math.js';
         if (!sim || !sim.getTelemetry) continue;
         const tel = sim.getTelemetry();
 
-        // 1. Skidmarks on road/dirt from slipping or locked wheels
         if (doSkid && tel.wheelSkid && tel.wheelWorldPos && tel.speedKmh > 6) {
           for (let w = 0; w < 4; w++) {
             if (tel.wheelSkid[w] > 0.25 && !(tel.wheelDetached && tel.wheelDetached[w])) {
@@ -312,7 +404,6 @@ import { clamp } from '../shared/math.js';
           }
         }
 
-        // 2. Oil / fuel puddles dripping onto ground
         if (doPuddle && (tel.oilLeak > 0.25 || tel.fuelLeak > 0.25)) {
           const cy = Math.cos(sim.yaw || 0);
           const sy = Math.sin(sim.yaw || 0);
@@ -331,7 +422,6 @@ import { clamp } from '../shared/math.js';
           }
         }
 
-        // 3. Engine / Fuel volumetric fire + thick dark smoke
         if (doFlame && tel.fireIntensity > 0.05) {
           const cy = Math.cos(sim.yaw || 0);
           const sy = Math.sin(sim.yaw || 0);
@@ -359,7 +449,6 @@ import { clamp } from '../shared/math.js';
           }
         }
 
-        // 4. Continuous metal scraping / bare-rim spark jets
         if (doScrape && particlePool && particlePool.emitSparkBurst) {
           const scrape = Math.max(tel.scrapeIntensity || 0, tel.rimGrindIntensity || 0);
           if (scrape > 0.12 && tel.scrapePoint) {
@@ -377,16 +466,14 @@ import { clamp } from '../shared/math.js';
 
     function step(dt, track, camera) {
       const g = 14.5;
-      // Step 3D glass shards
+
+      // 1. Step & pack 3D glass shards
+      let activeShards = 0;
       for (let i = 0; i < MAX_SHARDS; i++) {
         const sh = shards[i];
         if (!sh.active) continue;
         sh.life += dt;
-        if (sh.life >= sh.maxLife) {
-          sh.active = false;
-          sh.mesh.visible = false;
-          continue;
-        }
+        if (sh.life >= sh.maxLife) { sh.active = false; continue; }
         sh.vy -= g * dt;
         sh.x += sh.vx * dt;
         sh.y += sh.vy * dt;
@@ -395,55 +482,87 @@ import { clamp } from '../shared/math.js';
         if (sh.y < gh + 0.04) {
           sh.y = gh + 0.04;
           sh.vy = Math.abs(sh.vy) * 0.28;
-          sh.vx *= 0.68;
-          sh.vz *= 0.68;
-          sh.vrx *= 0.5;
-          sh.vry *= 0.5;
-          sh.vrz *= 0.5;
+          sh.vx *= 0.68; sh.vz *= 0.68;
+          sh.vrx *= 0.5; sh.vry *= 0.5; sh.vrz *= 0.5;
         }
         sh.rx += sh.vrx * dt;
         sh.ry += sh.vry * dt;
         sh.rz += sh.vrz * dt;
-        sh.mesh.position.set(sh.x, sh.y, sh.z);
-        sh.mesh.rotation.set(sh.rx, sh.ry, sh.rz);
+        _quat.setFromEuler(_euler.set(sh.rx, sh.ry, sh.rz));
+        _mat4.compose(_pos.set(sh.x, sh.y, sh.z), _quat, _scale.set(sh.sc, sh.sc, sh.sc));
+        shardMesh.setMatrixAt(activeShards++, _mat4);
+      }
+      if (activeShards > 0) {
+        shardMesh.count = activeShards;
+        shardMesh.visible = true;
+        shardMesh.instanceMatrix.needsUpdate = true;
+      } else {
+        shardMesh.count = 0;
+        shardMesh.visible = false;
       }
 
-      // Step animated flames (billboard toward camera)
+      // 2. Step & pack animated flames (billboard toward camera)
+      let activeFlames = 0;
+      const camQ = camera && camera.quaternion ? camera.quaternion : _idQuat;
       for (let i = 0; i < MAX_FLAMES; i++) {
         const f = flames[i];
         if (!f.active) continue;
         f.life += dt;
-        if (f.life >= f.maxLife) {
-          f.active = false;
-          f.mesh.visible = false;
-          continue;
-        }
+        if (f.life >= f.maxLife) { f.active = false; continue; }
         f.x += f.vx * dt;
         f.y += f.vy * dt;
         f.z += f.vz * dt;
         const t = f.life / f.maxLife;
         const sc = f.baseSize * (1.0 - t * 0.65);
-        f.mesh.position.set(f.x, f.y, f.z);
-        f.mesh.scale.set(sc, sc * 1.25, sc);
-        if (camera && camera.quaternion) {
-          f.mesh.quaternion.copy(camera.quaternion);
-        }
+        _mat4.compose(_pos.set(f.x, f.y, f.z), camQ, _scale.set(sc, sc * 1.25, sc));
+        flameMesh.setMatrixAt(activeFlames, _mat4);
+        flameMesh.setColorAt(activeFlames, f.color);
+        activeFlames++;
+      }
+      if (activeFlames > 0) {
+        flameMesh.count = activeFlames;
+        flameMesh.visible = true;
+        flameMesh.instanceMatrix.needsUpdate = true;
+        if (flameMesh.instanceColor) flameMesh.instanceColor.needsUpdate = true;
+      } else {
+        flameMesh.count = 0;
+        flameMesh.visible = false;
+      }
+
+      // 3. Step & pack water splash foam particles
+      let activeSplash = 0;
+      for (let i = 0; i < MAX_SPLASH; i++) {
+        const sp = splashes[i];
+        if (!sp.active) continue;
+        sp.life += dt;
+        if (sp.life >= sp.maxLife) { sp.active = false; continue; }
+        sp.vy -= g * 0.85 * dt;
+        sp.x += sp.vx * dt;
+        sp.y += sp.vy * dt;
+        sp.z += sp.vz * dt;
+        const t = sp.life / sp.maxLife;
+        const sc = Math.max(0.05, sp.baseSize * (1.0 - t * 0.75));
+        _mat4.compose(_pos.set(sp.x, sp.y, sp.z), _idQuat, _scale.set(sc, sc, sc));
+        splashMesh.setMatrixAt(activeSplash++, _mat4);
+      }
+      if (activeSplash > 0) {
+        splashMesh.count = activeSplash;
+        splashMesh.visible = true;
+        splashMesh.instanceMatrix.needsUpdate = true;
+      } else {
+        splashMesh.count = 0;
+        splashMesh.visible = false;
       }
     }
 
     function clear() {
-      for (let i = 0; i < MAX_SHARDS; i++) {
-        shards[i].active = false;
-        shards[i].mesh.visible = false;
-      }
-      for (let i = 0; i < MAX_DECALS; i++) {
-        decals[i].active = false;
-        decals[i].mesh.visible = false;
-      }
-      for (let i = 0; i < MAX_FLAMES; i++) {
-        flames[i].active = false;
-        flames[i].mesh.visible = false;
-      }
+      for (let i = 0; i < MAX_SHARDS; i++) shards[i].active = false;
+      for (let i = 0; i < MAX_FLAMES; i++) flames[i].active = false;
+      for (let i = 0; i < MAX_SPLASH; i++) splashes[i].active = false;
+      shardMesh.count = 0; shardMesh.visible = false;
+      decalCount = 0; decalCursor = 0; decalMesh.count = 0; decalMesh.visible = false;
+      flameMesh.count = 0; flameMesh.visible = false;
+      splashMesh.count = 0; splashMesh.visible = false;
     }
 
     return {
@@ -451,6 +570,7 @@ import { clamp } from '../shared/math.js';
       spawnSkidmark: spawnSkidmark,
       spawnFluidPuddle: spawnFluidPuddle,
       emitExplosionFireball: emitExplosionFireball,
+      spawnWaterSplash: spawnWaterSplash,
       updateVehiclesFX: updateVehiclesFX,
       step: step,
       clear: clear

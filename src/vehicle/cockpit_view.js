@@ -437,7 +437,7 @@ import { clamp } from '../shared/math.js';
       ctx.restore();
     }
 
-    function update(dt, specKey, tel, playerSim, aiVehicles, nightMode) {
+    function update(dt, specKey, tel, playerSim, aiVehicles, nightMode, thermalActive) {
       if (!visible) return;
       if (typeof window !== 'undefined' && (window.innerWidth !== lastVw || window.innerHeight !== lastVh)) {
         resize(window.innerWidth, window.innerHeight);
@@ -575,6 +575,26 @@ import { clamp } from '../shared/math.js';
         ctx.fillRect(ventX + 4, dashY + 31 + vy * 4, 48, 2);
       }
 
+      // PROP-87: Nighttime multiplicative darkening & FLIR thermal pass on cockpit structure
+      // Applied via source-atop BEFORE illuminated dials/lamps so windshield stays clear and gauges glow
+      const isThermal = Boolean(thermalActive || (tel && tel.thermalActive));
+      const nightAlpha = typeof nightMode === 'number'
+        ? clamp(nightMode, 0, 1)
+        : (nightMode ? 1.0 : 0.0);
+      if (isThermal) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-atop';
+        ctx.fillStyle = 'rgba(10, 24, 58, 0.74)';
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+      } else if (nightAlpha > 0.01) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-atop';
+        ctx.fillStyle = 'rgba(6, 10, 22, ' + (0.58 * nightAlpha).toFixed(3) + ')';
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+      }
+
       // Speedometer (left) and Tachometer (right) visible cleanly through upper steering wheel arc
       const spdFrac = (tel.speedKmh || 0) / theme.maxSpeed;
       drawPixelDial(cx - 38 + ox, dashY + 28, 23, spdFrac, 0.85, theme, 'KM/H');
@@ -610,6 +630,16 @@ import { clamp } from '../shared/math.js';
 
       // Animated steering wheel positioned low enough to frame dials without blocking them
       drawSteeringWheel(cx + ox, theme.wheelY + oy, theme.wheelRadius, tel.steerAngle || 0, theme);
+      if (isThermal || nightAlpha > 0.01) {
+        // Subtle shadow veil over lower steering wheel rim only (below gauge cluster)
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-atop';
+        ctx.fillStyle = isThermal
+          ? 'rgba(10, 24, 58, 0.62)'
+          : ('rgba(6, 10, 22, ' + (0.48 * nightAlpha).toFixed(3) + ')');
+        ctx.fillRect(cx - theme.wheelRadius - 12 + ox, dashY + 44, (theme.wheelRadius + 12) * 2, H - (dashY + 44));
+        ctx.restore();
+      }
     }
 
     return {

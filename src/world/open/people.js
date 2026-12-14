@@ -143,8 +143,20 @@ export function walkRoute(region, from, to, off = 0) {
     for (let k = 1; k < P.length; k++) {
       const A = nf[P[k - 1]], B = nf[P[k]];
       const lk = g.adj[P[k - 1]].find((l) => l.to === P[k]);
-      if (lk.kind === 'run') { run(g.info.get(A.edge), A.side, A.a, B.a, crossNext); crossNext = false; }
-      else if (lk.kind === 'cross') crossNext = true;
+      if (lk.kind === 'run') {
+        run(g.info.get(A.edge), A.side, A.a, B.a, crossNext);
+        crossNext = false;
+      } else if (lk.kind === 'cross') {
+        // PROP-13: Emit explicit entry & exit corner waypoints so consecutive crossings
+        // form two perpendicular crosswalks instead of cutting diagonally across the road.
+        add(A.x, A.z, crossNext);
+        add(B.x, B.z, true);
+        crossNext = false;
+      } else if (lk.kind === 'corner') {
+        add(A.x, A.z, crossNext);
+        add(B.x, B.z, false);
+        crossNext = false;
+      }
     }
     const last = nf[P[P.length - 1]];
     run(g.info.get(to.edge), to.side, last.a, to.a, crossNext);
@@ -279,18 +291,41 @@ export function residentsOf(door, seed) {
     const propR = rng();
     const carryProp = propR < 0.22 ? 'coffee' : propR < 0.46 ? 'bag' : 'none';
     const hasUmbrella = rng() < 0.58;
-    const sociable = 0.25 + rng() * 0.65;
+    // PROP-11: Active Big-3 behavioral personality traits
+    const sociable = 0.15 + rng() * 0.80;
+    const bravery = rng();
+    const hurry = rng();
     out.push({
       id,
       home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door },
       role,
-      speed: 1.12 + rng() * 0.44,
+      speed: 0.85 + hurry * 0.60,
       off: (rng() - 0.5) * 0.36,
       look: id,
       carryProp,
       hasUmbrella,
       sociable,
+      bravery,
+      hurry,
+      pairGroupId: null,
+      pairPartnerId: null,
+      pairSide: 0,
     });
+  }
+  // PROP-12: Pair ~18% of co-residents into persistent friend/family walking pairs (±0.38 m offset)
+  for (let k = 0; k + 1 < out.length; k += 2) {
+    if (rng() < 0.18) {
+      const a = out[k], b = out[k + 1];
+      const baseOff = Math.max(-0.08, Math.min(0.08, (a.off + b.off) * 0.5));
+      const sharedSpeed = (a.speed + b.speed) * 0.5;
+      a.pairGroupId = a.id; a.pairPartnerId = b.id; a.pairSide = -1;
+      b.pairGroupId = a.id; b.pairPartnerId = a.id; b.pairSide = 1;
+      a.off = Math.max(-0.46, Math.min(0.46, baseOff - 0.38));
+      b.off = Math.max(-0.46, Math.min(0.46, baseOff + 0.38));
+      a.speed = sharedSpeed;
+      b.speed = sharedSpeed;
+      b.role = a.role;
+    }
   }
   return out;
 }
@@ -305,7 +340,8 @@ const toGame = (sec) => (sec * CLOCK_RATE) / 60;
  * night; between stays they walk, and `until` leaves time for the walk to the place.
  */
 export function daySchedule(region, res, day) {
-  const C = city(region), rng = makeRng((region.seed ^ Math.imul(res.id + 7, 0x51ed27) ^ Math.imul(day + 3, 0x6c8e9cf5)) >>> 0);
+  const schedKey = res.pairGroupId != null ? res.pairGroupId : res.id;
+  const C = city(region), rng = makeRng((region.seed ^ Math.imul(schedKey + 7, 0x51ed27) ^ Math.imul(day + 3, 0x6c8e9cf5)) >>> 0);
   const H = res.home, acts = [];
   let t = 0, here = H;
   const R = 300;
@@ -315,7 +351,7 @@ export function daySchedule(region, res, day) {
     if (!p || (p !== H && t > 21.5 * 60)) return; // late: straight home instead
     t += toGame(walkSecs(here, p, res.speed));
     t = Math.max(t + dwell, until || 0);
-    acts.push({ place: p, until: t, stay: stayOf(p) });
+    acts.push({ place: p, until: t, stay: stayOf(p), pairGroup: res.pairGroupId != null ? res.pairGroupId : null });
     here = p;
   };
   const near = (kind, r = R) => pick(C, kind, here.x, here.z, r, rng, here);
@@ -427,6 +463,55 @@ export function obstacleGrid(region) {
       // Buildings as full OBBs matching streamer.js (-b.yaw) convention
       for (const b of lots.buildings) addObb(b.x, b.z, b.hx, b.hz, -(b.yaw || 0));
       for (const p of lots.props) if (p.kind === 'streetlight' || p.kind === 'trafficlight') add(p.x, p.z, 0.2);
+    }
+    // PROP-03: Sample coastal elevation in this chunk and insert virtual repulsion circles
+    // along the shoreline (h < -0.35 bordering dry land) so lookaheadSteer glides along beaches.
+    const sampleH = (region.ground && typeof region.ground.sampleHeight === 'function')
+      ? region.ground.sampleHeight
+      : (region.terrain && typeof region.terrain.sample === 'function' ? region.terrain.sample : null);
+    if (sampleH) {
+      const x0 = cx * lotSize, z0 = cz * lotSize;
+      const step = 8;
+      const n = Math.max(1, Math.round(lotSize / step));
+      // Quick coarse check to skip fully inland mountain/city chunks
+      let maybeCoast = false;
+      for (let ci = 0; ci <= 2 && !maybeCoast; ci++) {
+        for (let cj = 0; cj <= 2 && !maybeCoast; cj++) {
+          if (sampleH(x0 + ci * (lotSize * 0.5), z0 + cj * (lotSize * 0.5)) < 6.0) maybeCoast = true;
+        }
+      }
+      if (maybeCoast) {
+        const pn = n + 2;
+        const hGrid = new Float32Array(pn * pn);
+        for (let iz = 0; iz < pn; iz++) {
+          const wz = z0 + (iz - 1) * step + step * 0.5;
+          for (let ix = 0; ix < pn; ix++) {
+            const wx = x0 + (ix - 1) * step + step * 0.5;
+            hGrid[iz * pn + ix] = sampleH(wx, wz);
+          }
+        }
+        const COAST_THRESH = -0.35;
+        for (let iz = 1; iz <= n; iz++) {
+          for (let ix = 1; ix <= n; ix++) {
+            const h = hGrid[iz * pn + ix];
+            if (h >= COAST_THRESH) continue;
+            // Only insert circles along the coastal boundary (adjacent to dry land)
+            if (
+              hGrid[iz * pn + (ix - 1)] >= COAST_THRESH ||
+              hGrid[iz * pn + (ix + 1)] >= COAST_THRESH ||
+              hGrid[(iz - 1) * pn + ix] >= COAST_THRESH ||
+              hGrid[(iz + 1) * pn + ix] >= COAST_THRESH
+            ) {
+              const wx = x0 + (ix - 1) * step + step * 0.5;
+              const wz = z0 + (iz - 1) * step + step * 0.5;
+              const obj = { x: wx, z: wz, r: 4.5, isObb: false, isCoast: true, _qStamp: 0 };
+              const gx0 = Math.floor((wx - 4.5) / 8), gx1 = Math.floor((wx + 4.5) / 8);
+              const gz0 = Math.floor((wz - 4.5) / 8), gz1 = Math.floor((wz + 4.5) / 8);
+              for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
+            }
+          }
+        }
+      }
     }
   }
   // Reusable zero-allocation scratch array + monotonic deduplication stamp for 3x3 cell queries

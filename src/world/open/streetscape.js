@@ -128,7 +128,120 @@ export function sidewalkLayout(roads) {
     }
   }
   for (const list of corners.values()) list.sort((p, q) => p.ang - q.ang);
-  const out = { info, corners, atNode, outDir };
+
+  // PROP-73 & PROP-74: Unified corner polygons (3-segment curved curb arc + T-junction bridges)
+  // computed once here and shared 1:1 by buildSidewalks() and makeCurbQuery().
+  const intersect2D = (ox1, oz1, dx1, dz1, ox2, oz2, dx2, dz2) => {
+    const det = dx1 * dz2 - dz1 * dx2;
+    if (Math.abs(det) < 1e-4) return null;
+    const t = ((ox2 - ox1) * dz2 - (oz2 - oz1) * dx2) / det;
+    return { x: ox1 + dx1 * t, z: oz1 + dz1 * t, t };
+  };
+  const cornerPolys = [];
+  for (const [id, edgeList] of atNode) {
+    if (!edgeList || edgeList.length < 2) continue;
+    const n = nodes[id];
+    if (!n) continue;
+    const dirs = [];
+    for (let k = 0; k < edgeList.length; k++) {
+      const e = edgeList[k];
+      const [dx, dz] = outDir(e, id);
+      dirs.push({ e, dx, dz, ang: Math.atan2(dz, dx) });
+    }
+    dirs.sort((a, b) => a.ang - b.ang);
+    for (let k = 0; k < dirs.length; k++) {
+      const d1 = dirs[k], d2 = dirs[(k + 1) % dirs.length];
+      let dAng = d2.ang - d1.ang;
+      if (dAng <= 0) dAng += Math.PI * 2;
+      if (dAng < 0.22) continue;
+      const I1 = info.get(d1.e.id), I2 = info.get(d2.e.id);
+      if (!I1 || !I2) continue;
+      const end1 = d1.e.a === id ? 'a' : 'b';
+      const end2 = d2.e.a === id ? 'a' : 'b';
+      const t1x = end1 === 'a' ? d1.dx : -d1.dx, t1z = end1 === 'a' ? d1.dz : -d1.dz;
+      const t2x = end2 === 'a' ? d2.dx : -d2.dx, t2z = end2 === 'a' ? d2.dz : -d2.dz;
+
+      // PROP-74: Direct bridge on continuous side of T-junctions (dAng > PI - 0.15)
+      if (dAng > Math.PI - 0.15) {
+        if (dAng > Math.PI + 0.22) continue; // reflex side > ~192 deg is not a straight T-side
+        // Both edges point roughly opposite; pick the outward side away from the T-stem
+        const s1 = (t1x * d1.dx + t1z * d1.dz) > 0 ? 1 : -1;
+        // Choose side facing the sector midpoint (d1.ang + dAng * 0.5)
+        const midAng = d1.ang + dAng * 0.5;
+        const mx = Math.cos(midAng), mz = Math.sin(midAng);
+        const side1 = (mx * (-t1z) + mz * t1x) >= 0 ? 1 : -1;
+        const side2 = (mx * (-t2z) + mz * t2x) >= 0 ? 1 : -1;
+        const a1 = end1 === 'a' ? I1.trim.a[side1] : I1.len - I1.trim.b[side1];
+        const a2 = end2 === 'a' ? I2.trim.a[side2] : I2.len - I2.trim.b[side2];
+        const qi1 = edgePoint(I1, a1, side1 * I1.hw), qo1 = edgePoint(I1, a1, side1 * (I1.hw + I1.sw));
+        const qi2 = edgePoint(I2, a2, side2 * I2.hw), qo2 = edgePoint(I2, a2, side2 * (I2.hw + I2.sw));
+        const span = Math.hypot(qi2.x - qi1.x, qi2.z - qi1.z);
+        if (span < 0.08 || span > 44) continue;
+        const n1x = -t1z * side1, n1z = t1x * side1;
+        const n2x = -t2z * side2, n2z = t2x * side2;
+        const poly = [qi1, qi2, qo2, qo1];
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const pt of poly) {
+          if (pt.x < minX) minX = pt.x; if (pt.x > maxX) maxX = pt.x;
+          if (pt.z < minZ) minZ = pt.z; if (pt.z > maxZ) maxZ = pt.z;
+        }
+        cornerPolys.push({
+          type: 'tbridge', nodeId: id, nx: n.x, nz: n.z,
+          qi1, qo1, qo2, qi2, pIn: null, pOut: null,
+          arcPts: [qi1, qi2], n1x, n1z, n2x, n2z, poly,
+          minX, maxX, minZ, maxZ,
+        });
+        continue;
+      }
+
+      const s1 = (d2.dx * (-t1z) + d2.dz * t1x) >= 0 ? 1 : -1;
+      const s2 = (d1.dx * (-t2z) + d1.dz * t2x) >= 0 ? 1 : -1;
+      const n1x = -t1z * s1, n1z = t1x * s1;
+      const n2x = -t2z * s2, n2z = t2x * s2;
+
+      const pIn = intersect2D(
+        n.x + n1x * I1.hw, n.z + n1z * I1.hw, d1.dx, d1.dz,
+        n.x + n2x * I2.hw, n.z + n2z * I2.hw, d2.dx, d2.dz
+      );
+      const pOut = intersect2D(
+        n.x + n1x * (I1.hw + I1.sw), n.z + n1z * (I1.hw + I1.sw), d1.dx, d1.dz,
+        n.x + n2x * (I2.hw + I2.sw), n.z + n2z * (I2.hw + I2.sw), d2.dx, d2.dz
+      );
+      if (!pIn || !pOut) continue;
+      if (Math.hypot(pIn.x - n.x, pIn.z - n.z) > 36 || Math.hypot(pOut.x - n.x, pOut.z - n.z) > 44) continue;
+
+      const a1 = end1 === 'a' ? I1.trim.a[s1] : I1.len - I1.trim.b[s1];
+      const a2 = end2 === 'a' ? I2.trim.a[s2] : I2.len - I2.trim.b[s2];
+      const qi1 = edgePoint(I1, a1, s1 * I1.hw), qo1 = edgePoint(I1, a1, s1 * (I1.hw + I1.sw));
+      const qi2 = edgePoint(I2, a2, s2 * I2.hw), qo2 = edgePoint(I2, a2, s2 * (I2.hw + I2.sw));
+
+      // PROP-74: 3-segment curved inner curb chamfer (quadratic Bezier qi1 -> pIn -> qi2)
+      const qBez = (t) => {
+        const mt = 1 - t;
+        return {
+          x: mt * mt * qi1.x + 2 * mt * t * pIn.x + t * t * qi2.x,
+          z: mt * mt * qi1.z + 2 * mt * t * pIn.z + t * t * qi2.z,
+        };
+      };
+      const arc1 = qBez(1 / 3);
+      const arc2 = qBez(2 / 3);
+      const arcPts = [qi1, arc1, arc2, qi2];
+      const poly = [qi1, arc1, arc2, qi2, qo2, pOut, qo1];
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const pt of poly) {
+        if (pt.x < minX) minX = pt.x; if (pt.x > maxX) maxX = pt.x;
+        if (pt.z < minZ) minZ = pt.z; if (pt.z > maxZ) maxZ = pt.z;
+      }
+      cornerPolys.push({
+        type: 'corner', nodeId: id, nx: n.x, nz: n.z,
+        qi1, qo1, pOut, qo2, qi2, pIn,
+        arcPts, n1x, n1z, n2x, n2z, poly,
+        minX, maxX, minZ, maxZ,
+      });
+    }
+  }
+
+  const out = { info, corners, atNode, outDir, cornerPolys };
   layouts.set(roads, out);
   return out;
 }
@@ -165,27 +278,82 @@ export function makeCurbQuery(roads) {
       }
     }
   }
+  // PROP-73: Index unified corner polygons into 32 m spatial hash for exact 1:1 visual/physics parity
+  const cornerCells = new Map();
+  const cPolys = L.cornerPolys || [];
+  for (let ci = 0; ci < cPolys.length; ci++) {
+    const cp = cPolys[ci];
+    const i0 = Math.floor((cp.minX - 0.5) / CELL), i1 = Math.floor((cp.maxX + 0.5) / CELL);
+    const j0 = Math.floor((cp.minZ - 0.5) / CELL), j1 = Math.floor((cp.maxZ + 0.5) / CELL);
+    for (let gx = i0; gx <= i1; gx++) for (let gz = j0; gz <= j1; gz++) {
+      const k = key(gx, gz);
+      let arr = cornerCells.get(k);
+      if (!arr) { arr = []; cornerCells.set(k, arr); }
+      arr.push(cp);
+    }
+  }
+  function pointInPoly(x, z, poly) {
+    let inside = false;
+    const len = poly.length;
+    for (let i = 0, j = len - 1; i < len; j = i++) {
+      const xi = poly[i].x, zi = poly[i].z;
+      const xj = poly[j].x, zj = poly[j].z;
+      if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / ((zj - zi) || 1e-9) + xi)) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  }
+  function distToPolyline(x, z, pts) {
+    let bestSq = Infinity;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const dx = b.x - a.x, dz = b.z - a.z, l2 = dx * dx + dz * dz;
+      let t = l2 > 1e-8 ? ((x - a.x) * dx + (z - a.z) * dz) / l2 : 0;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      const px = a.x + dx * t - x, pz = a.z + dz * t - z;
+      const d2 = px * px + pz * pz;
+      if (d2 < bestSq) bestSq = d2;
+    }
+    return Math.sqrt(bestSq);
+  }
   const CURB_RAMP = 0.30; // 30 cm chamfered smoothstep ramp (eliminates discontinuous curb impact spike)
   return function curbAt(x, z, roadHit) {
     if (roadHit) return 0;
-    const list = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
-    if (!list) return 0;
+    const ck = key(Math.floor(x / CELL), Math.floor(z / CELL));
     let best = 0;
-    for (let n = 0; n < list.length; n++) {
-      const g = list[n];
-      let t = ((x - g.ax) * g.dx + (z - g.az) * g.dz) / g.L2;
-      if (t < 0 || t > 1) continue;
-      const lat = cross(g.dx, g.dz, x - g.ax, z - g.az) / g.L; // + on the +1 side
-      const d = Math.abs(lat);
-      if (d <= g.I.hw || d > g.I.hw + g.I.sw) continue;
-      const s = lat > 0 ? 1 : -1;
-      const a = g.I.cum[g.i - 1] + t * g.L;
-      if (a < g.I.trim.a[s] || a > g.I.len - g.I.trim.b[s]) continue;
-      const distIn = d - g.I.hw;
-      if (distIn >= CURB_RAMP) return CURB;
-      const k = distIn / CURB_RAMP;
-      const h = CURB * (k * k * (3 - 2 * k));
-      if (h > best) best = h;
+    const list = cells.get(ck);
+    if (list) {
+      for (let n = 0; n < list.length; n++) {
+        const g = list[n];
+        let t = ((x - g.ax) * g.dx + (z - g.az) * g.dz) / g.L2;
+        if (t < 0 || t > 1) continue;
+        const lat = cross(g.dx, g.dz, x - g.ax, z - g.az) / g.L; // + on the +1 side
+        const d = Math.abs(lat);
+        if (d <= g.I.hw || d > g.I.hw + g.I.sw) continue;
+        const s = lat > 0 ? 1 : -1;
+        const a = g.I.cum[g.i - 1] + t * g.L;
+        if (a < g.I.trim.a[s] || a > g.I.len - g.I.trim.b[s]) continue;
+        const distIn = d - g.I.hw;
+        if (distIn >= CURB_RAMP) return CURB;
+        const k = distIn / CURB_RAMP;
+        const h = CURB * (k * k * (3 - 2 * k));
+        if (h > best) best = h;
+      }
+    }
+    // Check unified corner & T-bridge polygons (eliminates 21 cm corner sinking)
+    const cList = cornerCells.get(ck);
+    if (cList) {
+      for (let n = 0; n < cList.length; n++) {
+        const cp = cList[n];
+        if (x < cp.minX || x > cp.maxX || z < cp.minZ || z > cp.maxZ) continue;
+        if (!pointInPoly(x, z, cp.poly)) continue;
+        const distIn = distToPolyline(x, z, cp.arcPts);
+        if (distIn >= CURB_RAMP) return CURB;
+        const k = distIn / CURB_RAMP;
+        const h = CURB * (k * k * (3 - 2 * k));
+        if (h > best) best = h;
+      }
     }
     return best;
   };
@@ -604,7 +772,7 @@ export function streetscape(region) {
         const du = (rng() - 0.5) * 2 * Math.max(0, b.hx - 1.2), storey = 1 + Math.floor(rng() * Math.max(1, Math.floor(b.h / 3.2) - 1));
         const p = atFront(du, 0.32);
         if (Math.abs(du - d.u) < 1.4 && storey === 1) continue;
-        bucket(p.x, p.z).props.push({ kind: 'ac', x: p.x, z: p.z, yaw: yRoad, y: storey * 3.2 + 0.9 });
+        bucket(p.x, p.z).props.push({ kind: 'ac', x: p.x, z: p.z, yaw: yRoad, y: storey * 3.2 + 0.9, bx: b.x, bz: b.z });
       }
     }
   }

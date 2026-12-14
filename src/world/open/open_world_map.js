@@ -14,8 +14,72 @@ const BOUND = 4400;
 const RIDGE = -3900;
 const SPAWN_REFRESH = 100;
 
+/** PROP-52: Single-draw-call low-resolution terrain shell spanning +-4500 m, sunk -3.2 m under streamed chunks. */
+function buildDistantTerrainRing(region, terrainMat) {
+  const N = 64;
+  const vn = N + 1;
+  const half = region.terrain.half || 4500;
+  const step = (half * 2) / N;
+  const pos = new Float32Array(vn * vn * 3);
+  const nor = new Float32Array(vn * vn * 3);
+  const uv = new Float32Array(vn * vn * 2);
+  const col = new Float32Array(vn * vn * 3);
+  const hGrid = new Float32Array(vn * vn);
+  for (let j = 0; j < vn; j++) {
+    const z = -half + j * step;
+    for (let i = 0; i < vn; i++) {
+      const x = -half + i * step;
+      hGrid[j * vn + i] = region.terrain.sample(x, z);
+    }
+  }
+  for (let j = 0; j < vn; j++) {
+    const z = -half + j * step;
+    for (let i = 0; i < vn; i++) {
+      const k = j * vn + i;
+      const x = -half + i * step;
+      const h = hGrid[k];
+      pos[k * 3] = x;
+      pos[k * 3 + 1] = h - 3.2;
+      pos[k * 3 + 2] = z;
+      const hL = hGrid[j * vn + Math.max(0, i - 1)];
+      const hR = hGrid[j * vn + Math.min(N, i + 1)];
+      const hD = hGrid[Math.max(0, j - 1) * vn + i];
+      const hU = hGrid[Math.min(N, j + 1) * vn + i];
+      const nx = hL - hR, nz = hD - hU, ny = 2 * step;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nor[k * 3] = nx / nl; nor[k * 3 + 1] = ny / nl; nor[k * 3 + 2] = nz / nl;
+      uv[k * 2] = x / 64; uv[k * 2 + 1] = z / 64;
+      let r = 0.34, g = 0.41, b = 0.24;
+      if (h < 0) { r = 0.32; g = 0.38; b = 0.36; }
+      else if (h < 3) { r = 0.76; g = 0.70; b = 0.54; }
+      else if (h > 220) { r = 0.80; g = 0.80; b = 0.82; }
+      else if (h > 110) { r = 0.48; g = 0.46; b = 0.43; }
+      col[k * 3] = r; col[k * 3 + 1] = g; col[k * 3 + 2] = b;
+    }
+  }
+  const idx = new Uint16Array(N * N * 6);
+  let p = 0;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const a = j * vn + i, b = a + 1, c = a + vn, d = c + 1;
+    idx[p++] = a; idx[p++] = c; idx[p++] = b;
+    idx[p++] = b; idx[p++] = c; idx[p++] = d;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, terrainMat);
+  mesh.name = 'distant-terrain-ring';
+  mesh.receiveShadow = false;
+  mesh.castShadow = false;
+  return mesh;
+}
+
 function seaMaterial() {
-  const opts = { color: 0x2f5f78, transparent: true, opacity: 0.82, depthWrite: false };
+  const opts = { color: 0x2f5f78, transparent: true, opacity: 0.82, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
   const p = registry.PSXPipeline;
   return p && typeof p.makePSXMaterial === 'function' ? p.makePSXMaterial(opts) : new THREE.MeshLambertMaterial(opts);
 }
@@ -32,16 +96,39 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const group = new THREE.Group();
   group.name = 'Map_OpenWorld';
   const mats = createOpenMaterials(texFactory);
-  const lod0Radius = detail === 'low' ? 240 : 380;
-  const streamer = createStreamer(region, group, mats, detail === 'low'
-    ? { lod0Radius, lod1Radius: 740, buildsPerUpdate: 2 }
-    : { lod0Radius, lod1Radius: 1040, buildsPerUpdate: 2 });
+  // PROP-47 & PROP-51: 3-tier LoD radii with strict fog coupling (fogFar <= guaranteedChunkEdge - 32 m)
+  const lod0Radius = detail === 'low' ? 240 : 320;
+  const lod1Radius = detail === 'low' ? 520 : 640;
+  const lod2Radius = detail === 'low' ? 880 : 1280;
+  const guaranteedChunkEdge = lod2Radius - 256;
+  const safeFogFar = detail === 'low' ? Math.min(580, guaranteedChunkEdge - 32) : Math.min(960, guaranteedChunkEdge - 32);
+  const fogConfig = {
+    far: detail === 'low' ? 1000 : 1400,
+    fogNear: Math.round(safeFogFar * 0.42),
+    fogFar: safeFogFar,
+    guaranteedChunkEdge,
+    lod0Radius,
+    lod1Radius,
+    lod2Radius,
+  };
+  const streamer = createStreamer(region, group, mats, {
+    lod0Radius,
+    lod1Radius,
+    lod2Radius,
+    buildsPerUpdate: detail === 'low' ? 3 : 4,
+    budgetMs: 3.5,
+  });
+
+  // PROP-52: Continuous low-res distant terrain shell (1 draw call) spanning +-4500 m
+  const distantTerrain = buildDistantTerrainRing(region, mats.terrain);
+  group.add(distantTerrain);
 
   const SEA_SIZE = 3600;
   const SEA_REPEAT = 70;
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_SIZE, SEA_SIZE, 32, 32), mats.water || seaMaterial());
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = 0;
+  sea.renderOrder = 1; // PROP-59: sea (1) < decals (2) < smoke (5) < rain (8)
   sea.name = 'sea';
   group.add(sea);
 
@@ -322,10 +409,14 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       mats.glow.color.setRGB(Math.min(1, boost), Math.min(1, 0.94 * boost), Math.min(1, 0.78 * boost));
     }
     if (mats.office && mats.office.emissive) mats.office.emissive.setRGB(0.92 * n, 0.78 * n, 0.46 * n);
+    if (mats.urbanMassing && mats.urbanMassing.emissive) mats.urbanMassing.emissive.setRGB(0.78 * n, 0.66 * n, 0.40 * n);
     if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.32 * n, 0.25 * n, 0.14 * n);
     if (mats.house && mats.house.emissive) mats.house.emissive.setRGB(0.86 * n, 0.72 * n, 0.40 * n);
     if (mats.glass && mats.glass.emissive) mats.glass.emissive.setRGB(0.55 * n, 0.68 * n, 0.85 * n);
     if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(0.68 * n, 0.54 * n, 0.22 * n);
+    if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
+      registry.PSXPipeline.setAtmosphereUniforms({ nightFactor: n });
+    }
   }
 
   let waterDriftX = 0;
@@ -341,11 +432,16 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     sea.position.x = sx;
     sea.position.z = sz;
     if (mats.water && mats.water.map) {
-      waterDriftX = (waterDriftX + 0.0004) % 1;
-      waterDriftY = (waterDriftY + 0.00025) % 1;
+      // PROP-55: Framerate-independent ocean UV scroll (dt clamped <= 0.05 s)
+      const safeDt = Math.min(0.05, Math.max(0, dt > 0 ? dt : (1 / 60)));
+      waterDriftX = (waterDriftX + 0.024 * safeDt) % 1;
+      waterDriftY = (waterDriftY + 0.015 * safeDt) % 1;
       const uvPerM = SEA_REPEAT / SEA_SIZE;
-      mats.water.map.offset.x = ((sx * uvPerM + waterDriftX) % 1 + 1) % 1;
-      mats.water.map.offset.y = ((-sz * uvPerM + waterDriftY) % 1 + 1) % 1;
+      const wox = ((sx * uvPerM + waterDriftX) % 1 + 1) % 1;
+      const woy = ((-sz * uvPerM + waterDriftY) % 1 + 1) % 1;
+      mats.water.map.offset.set(wox, woy);
+      if (mats.water.bumpMap) mats.water.bumpMap.offset.set(wox, woy);
+      if (mats.water.specularMap) mats.water.specularMap.offset.set(wox, woy);
     }
     syncAtmosphere(null);
     if (!lastRefresh || Math.hypot(px - lastRefresh.x, pz - lastRefresh.z) > SPAWN_REFRESH) refreshSpawns(px, pz);
@@ -380,6 +476,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     routeToward: router.routeToward,
     isOutOfBounds,
     mats,
+    fogConfig,
     /** Doors of shops, homes and lobbies in the chunks around a point. */
     doorsNear(x, z) {
       const S = streetscape(region), cx = Math.floor(x / 256), cz = Math.floor(z / 256), out = [];
@@ -394,6 +491,8 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
         signalMesh.material.dispose();
         signalMesh = null;
       }
+      group.remove(distantTerrain);
+      distantTerrain.geometry.dispose();
       group.remove(sea);
       sea.geometry.dispose();
       if (sea.material !== mats.water) sea.material.dispose();

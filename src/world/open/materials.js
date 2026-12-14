@@ -3,12 +3,13 @@ import { registry } from '../../registry.js';
 
 // Shared materials for open-world chunks. Created once per map build; chunks never dispose them.
 // Textures are painted in code into pixel arrays (testable without a DOM), then uploaded as
-// nearest-filtered canvas textures. Texel density matches the other maps: about 6 cm per texel.
+// mipmapped canvas/data textures with heightfield-derived bump & specular maps.
 
 function makeMat(opts) {
   const p = registry.PSXPipeline;
   if (p && typeof p.makePSXMaterial === 'function') return p.makePSXMaterial(opts);
-  return new THREE.MeshLambertMaterial(opts);
+  const usePhong = Boolean(opts && (opts.usePhong || opts.bumpMap || opts.specularMap || opts.shininess !== undefined));
+  return usePhong ? new THREE.MeshPhongMaterial(opts) : new THREE.MeshLambertMaterial(opts);
 }
 
 const own = new Set(); // textures this module drew; factory textures are shared with other maps
@@ -22,22 +23,24 @@ const hashi = (x, y, s) => {
   h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
-/** Value noise that wraps every `period` cells, so tiles have no seam. */
-function pnoise(x, y, period, seed) {
+/** Value noise that wraps every `periodX` / `periodY` cells, so tiles have no seam. */
+function pnoise(x, y, periodX, seed, periodY = periodX) {
   const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
-  const w = (v) => ((v % period) + period) % period;
-  const g = (a, b) => hashi(w(a), w(b), seed);
+  const wx = (v) => ((v % periodX) + periodX) % periodX;
+  const wy = (v) => ((v % periodY) + periodY) % periodY;
+  const g = (a, b) => hashi(wx(a), wy(b), seed);
   const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
   const top = g(xi, yi) + (g(xi + 1, yi) - g(xi, yi)) * sx;
   const bot = g(xi, yi + 1) + (g(xi + 1, yi + 1) - g(xi, yi + 1)) * sx;
   return top + (bot - top) * sy;
 }
-/** Seamless fBm over a size×size tile, roughly 0..1. `base` = cells across the tile at octave 0. */
-function tileFbm(x, y, size, base, octaves, seed) {
+/** Seamless fBm over a w×h tile, roughly 0..1. */
+function tileFbm(x, y, size, base, octaves, seed, sizeY = size, baseY = base) {
   let sum = 0, amp = 0.5, norm = 0;
   for (let o = 0; o < octaves; o++) {
-    const cells = base << o;
-    sum += pnoise((x / size) * cells, (y / size) * cells, cells, seed + o * 101) * amp;
+    const cx = base << o;
+    const cy = baseY << o;
+    sum += pnoise((x / size) * cx, (y / sizeY) * cy, cx, seed + o * 101, cy) * amp;
     norm += amp; amp *= 0.5;
   }
   return sum / norm;
@@ -51,13 +54,17 @@ function rect(img, x, y, w, h, c, a = 1) { for (let j = y; j < y + h; j++) for (
 const shade = (c, k) => c.map((v) => Math.max(0, Math.min(255, v * k)));
 
 /**
- * Seamless heightfield + directional top-left gradient relief (matches psx_pipeline.js craft).
- * Modulates existing pixel luminance in place so tiling stays seamless while surfaces feel tactile.
+ * PROP-34: Seamless heightfield + directional top-left gradient relief.
+ * Retains `img.hf` (Float32Array) so bumpMap and specularMap can be generated at zero extra noise cost.
  */
-export function applyDirectionalRelief(img, strength, base, octaves, seed) {
+export function applyDirectionalRelief(img, strength, base, octaves, seed, baseY = base) {
   const { w, h, data } = img;
   const hf = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) hf[y * w + x] = tileFbm(x, y, w, base, octaves, seed);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      hf[y * w + x] = tileFbm(x, y, w, base, octaves, seed, h, baseY);
+    }
+  }
   for (let y = 0; y < h; y++) {
     const yn = (y + 1) % h;
     for (let x = 0; x < w; x++) {
@@ -65,7 +72,6 @@ export function applyDirectionalRelief(img, strength, base, octaves, seed) {
       const h0 = hf[y * w + x];
       const gx = hf[y * w + xn] - h0;
       const gy = hf[yn * w + x] - h0;
-      // light from top-left (-1, -1): rising slope toward +x/+y catches shadow, falling catches light
       const k = 1 - (gx + gy) * strength;
       const i = (y * w + x) * 4;
       data[i] = Math.max(0, Math.min(255, data[i] * k));
@@ -73,12 +79,14 @@ export function applyDirectionalRelief(img, strength, base, octaves, seed) {
       data[i + 2] = Math.max(0, Math.min(255, data[i + 2] * k));
     }
   }
+  img.hf = hf;
+  return hf;
 }
 
 /** Fill with a colour broken up by seamless low-frequency blotches and per-pixel grain. */
 function weathered(img, c, blotch, grain, seed) {
   for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++) {
-    const n = tileFbm(x, y, img.w, 4, 4, seed) - 0.5;
+    const n = tileFbm(x, y, img.w, 4, 4, seed, img.h, 4) - 0.5;
     const k = 1 + n * blotch + (hashi(x, y, seed + 7) - 0.5) * grain;
     setPx(img, x, y, shade(c, k));
   }
@@ -89,14 +97,11 @@ export function paintGround(size = 256) {
   const img = newImg(size, size);
   weathered(img, [206, 206, 206], 0.24, 0.16, 11);
   applyDirectionalRelief(img, 0.85, 6, 4, 15);
-  // grass tufts: short upright strokes, a dark stem under a lit tip, so meadows read as grass
-  // and not as a dyed sheet; subtle enough to pass as grit where the tint is pavement grey
   for (let k = 0; k < size * size / 40; k++) {
     const x = Math.floor(hashi(k, 5, 13) * size), y = Math.floor(hashi(k, 6, 13) * size);
     const len = 2 + Math.floor(hashi(k, 7, 13) * 2);
     for (let j = 0; j < len; j++) setPx(img, x, y - j, j === len - 1 ? [236, 236, 228] : [140, 140, 136], 0.35);
   }
-  // small stones and clods: 1-2 px dots, light and dark
   for (let k = 0; k < size * size / 90; k++) {
     const x = Math.floor(hashi(k, 1, 12) * size), y = Math.floor(hashi(k, 2, 12) * size);
     const light = hashi(k, 3, 12) > 0.5;
@@ -112,11 +117,11 @@ export function paintPlainAsphalt(size = 256) {
   const img = newImg(size, size);
   weathered(img, [74, 76, 80], 0.28, 0.2, 21);
   applyDirectionalRelief(img, 0.75, 8, 4, 29);
-  for (let k = 0; k < size * size / 14; k++) { // mineral aggregate
+  for (let k = 0; k < size * size / 14; k++) {
     const x = Math.floor(hashi(k, 1, 22) * size), y = Math.floor(hashi(k, 2, 22) * size);
     setPx(img, x, y, hashi(k, 3, 22) > 0.35 ? [128, 128, 126] : [40, 41, 44], 0.55);
   }
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // oil and tyre polish, seamless
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const n = tileFbm(x, y, size, 2, 3, 23);
     if (n > 0.62) setPx(img, x, y, [30, 31, 34], Math.min(0.35, (n - 0.62) * 2.2));
   }
@@ -124,32 +129,57 @@ export function paintPlainAsphalt(size = 256) {
 }
 
 /**
- * Multi-lane asphalt for wide avenues (16 m) and highways/rings (18-22 m) with proportional
- * ~12-15 cm lane markings (2 px at 256 px) so stripes never look 50 cm wide when mapped across u=0..1.
+ * PROP-41: Multi-lane asphalt for avenues (256 px) and highways/rings (512×512 with 3 px = ~13 cm stripes,
+ * branching tar-sealed cracks, and polished wheel-rut wear tracks).
  */
-export function paintMultiLaneAsphalt(kind = 'avenue', size = 256) {
+export function paintMultiLaneAsphalt(kind = 'avenue', size = (kind === 'highway' ? 512 : 256)) {
   const img = newImg(size, size);
   const seed = kind === 'highway' ? 25 : 24;
   weathered(img, [68, 70, 75], 0.24, 0.2, seed);
-  applyDirectionalRelief(img, 0.7, 8, 4, seed + 17);
+  applyDirectionalRelief(img, 0.72, 8, 4, seed + 17);
+  const specMask = new Float32Array(size * size);
+  for (let i = 0; i < specMask.length; i++) specMask[i] = 0.22 + img.hf[i] * 0.16;
+
   // mineral aggregate
-  for (let k = 0; k < size * size / 14; k++) {
+  for (let k = 0; k < size * size / 16; k++) {
     const x = Math.floor(hashi(k, 1, seed + 1) * size), y = Math.floor(hashi(k, 2, seed + 1) * size);
-    setPx(img, x, y, hashi(k, 3, seed + 1) > 0.35 ? [122, 122, 120] : [36, 38, 41], 0.52);
+    setPx(img, x, y, hashi(k, 3, seed + 1) > 0.35 ? [122, 122, 120] : [36, 38, 41], 0.5);
   }
-  // subtle tyre-wear tracks in the travel lanes (seamless along Y)
+  // wheel-rut tyre-wear tracks in the travel lanes (seamless along Y, subtly polished in specular)
   const tracks = kind === 'highway' ? [0.18, 0.35, 0.65, 0.82] : [0.28, 0.36, 0.64, 0.72];
+  const rutHalf = Math.max(5, Math.round(size * 0.022));
   for (let y = 0; y < size; y++) {
     for (const tr of tracks) {
       const cx = Math.round(tr * size);
-      for (let dx = -5; dx <= 5; dx++) {
-        const fall = 1 - Math.abs(dx) / 6;
-        setPx(img, cx + dx, y, [42, 44, 48], 0.14 * fall);
+      for (let dx = -rutHalf; dx <= rutHalf; dx++) {
+        const fall = 1 - Math.abs(dx) / (rutHalf + 1);
+        const px = ((cx + dx) % size + size) % size;
+        setPx(img, px, y, [40, 42, 46], 0.16 * fall);
+        specMask[y * size + px] = Math.min(1, specMask[y * size + px] + 0.18 * fall);
       }
     }
   }
+  // PROP-41: Procedural tar-sealed asphalt cracks (glossy dark tar seams)
+  const crackCount = kind === 'highway' ? 14 : 7;
+  for (let c = 0; c < crackCount; c++) {
+    let cx = Math.floor(hashi(c, 1, seed + 41) * size);
+    let cy = Math.floor(hashi(c, 2, seed + 41) * size);
+    const steps = Math.floor(size * (0.14 + hashi(c, 3, seed + 41) * 0.24));
+    for (let s = 0; s < steps; s++) {
+      const px = ((cx % size) + size) % size;
+      const py = ((cy % size) + size) % size;
+      setPx(img, px, py, [22, 23, 26], 0.78);
+      setPx(img, (px + 1) % size, py, [28, 29, 32], 0.35);
+      specMask[py * size + px] = Math.min(1, specMask[py * size + px] + 0.35);
+      const r = hashi(c * 131 + s, 4, seed + 43);
+      cy += r > 0.25 ? 1 : 0;
+      cx += r < 0.32 ? -1 : (r > 0.68 ? 1 : 0);
+    }
+  }
+
   const S = (v) => Math.max(1, Math.round((v * size) / 256));
-  const lineW = S(4);
+  // Highway 512px uses lineW = 3 px (~12.9 cm on 22 m highway); Avenue 256px uses lineW = 2 px (~12.5 cm)
+  const lineW = kind === 'highway' ? Math.max(2, Math.round((3 * size) / 512)) : Math.max(2, Math.round((2 * size) / 256));
   const white = [226, 224, 214];
   const yellow = [222, 182, 58];
   const paintLine = (x0, y0, w, h, col) => {
@@ -158,15 +188,12 @@ export function paintMultiLaneAsphalt(kind = 'avenue', size = 256) {
       setPx(img, x, y, col, wear);
     }
   };
-  // outer edge lines (shoulder / parking boundary)
   const edgeOff = kind === 'highway' ? S(14) : S(26);
   paintLine(edgeOff, 0, lineW, size, white);
   paintLine(size - edgeOff - lineW, 0, lineW, size, white);
-  // double yellow centre divider
   const mid = Math.floor(size / 2);
   paintLine(mid - lineW - 1, 0, lineW, size, yellow);
   paintLine(mid + 2, 0, lineW, size, yellow);
-  // dashed white lane dividers on highways / rings
   if (kind === 'highway') {
     const laneXs = [Math.round(size * 0.28), Math.round(size * 0.72)];
     const dashPeriod = Math.floor(size / 4);
@@ -175,45 +202,94 @@ export function paintMultiLaneAsphalt(kind = 'avenue', size = 256) {
       for (let y = 0; y < size; y += dashPeriod) paintLine(lx, y, lineW, dashLen, white);
     }
   }
+  img.specMask = specMask;
   return img;
 }
 
-/** Leaf-cluster foliage texture for rural trees and hedges (tinted by vertex/instance color). */
-export function paintFoliage(size = 64) {
+/**
+ * PROP-32: Dedicated 128×128 tree bark texture with anisotropic vertical furrows,
+ * lichen spots, and base Ambient Occlusion.
+ */
+export function paintBark(size = 128) {
   const img = newImg(size, size);
-  // Paint seamless leafy RGB across the full tile so mipmaps never bleed black into cutout edges
-  weathered(img, [168, 184, 152], 0.28, 0.14, 131);
-  applyDirectionalRelief(img, 1.1, 4, 3, 132);
-  for (let k = 0; k < size * size / 20; k++) {
-    const cx = Math.floor(hashi(k, 1, 133) * size), cy = Math.floor(hashi(k, 2, 133) * size);
-    const r = 1 + Math.floor(hashi(k, 3, 133) * 2.5);
-    const lit = hashi(k, 4, 133) > 0.45;
-    const col = lit ? [224, 236, 200] : [92, 112, 82];
-    for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      if (dx * dx + dy * dy <= r * r) setPx(img, cx + dx, cy + dy, col, 0.48);
+  for (let y = 0; y < size; y++) {
+    const v = y / size; // 0 = top, 1 = ground base
+    const baseAO = v > 0.75 ? (1.0 - ((v - 0.75) / 0.25) * 0.28) : 1.0;
+    for (let x = 0; x < size; x++) {
+      // Anisotropic vertical furrows: high X frequency (10), low Y frequency (2)
+      const furrow = tileFbm(x, y, size, 10, 4, 171, size, 2);
+      const ridge = Math.sin((x / size) * Math.PI * 2 * 11 + furrow * 5.2) * 0.5 + 0.5;
+      const micro = (hashi(x, y, 173) - 0.5) * 0.12;
+      const k = (0.58 + 0.42 * furrow + 0.24 * ridge + micro) * baseAO;
+      let col = shade([108, 82, 58], k);
+      // Deep bark fissures
+      if (furrow < 0.36 && ridge < 0.38) {
+        col = shade([52, 38, 26], baseAO);
+      }
+      setPx(img, x, y, col);
+      // Subtle pale-green lichen blotches on upper/mid trunk
+      const lichen = tileFbm(x, y, size, 6, 3, 179);
+      if (lichen > 0.74 && v < 0.78) {
+        setPx(img, x, y, [136, 152, 118], Math.min(0.45, (lichen - 0.74) * 2.4));
+      }
     }
   }
-  // Carve an organic leafy tree-crown alpha silhouette (transparent corners & edges for LOD1 quads)
+  applyDirectionalRelief(img, 1.15, 10, 4, 181, 3);
+  return img;
+}
+
+/**
+ * PROP-32: 128×128 organic leaf-cluster foliage texture with internal twigs/branches
+ * and crisp leafy silhouette (uploaded with alpha-preserving mipmaps).
+ */
+export function paintFoliage(size = 128) {
+  const img = newImg(size, size);
+  weathered(img, [160, 178, 144], 0.30, 0.14, 131);
+  applyDirectionalRelief(img, 1.05, 6, 4, 132);
+  // Subtle dark internal branches radiating upward from lower-center
+  const cx0 = size >> 1;
+  for (let b = 0; b < 5; b++) {
+    const ang = -Math.PI * 0.5 + (b - 2) * 0.36;
+    const len = size * (0.34 + (b % 2) * 0.10);
+    for (let s = 0; s < len; s++) {
+      const bx = Math.round(cx0 + Math.cos(ang) * s);
+      const by = Math.round(size * 0.80 + Math.sin(ang) * s);
+      const w = s < len * 0.4 ? 2 : 1;
+      rect(img, bx, by, w, w, [74, 58, 42], 0.55);
+    }
+  }
+  // Layered organic leaf clusters (shadow base -> mid leaf -> sunlit crown tip)
+  const leafCount = Math.floor((size * size) / 14);
+  for (let k = 0; k < leafCount; k++) {
+    const cx = Math.floor(hashi(k, 1, 133) * size), cy = Math.floor(hashi(k, 2, 133) * size);
+    const rx = 2 + Math.floor(hashi(k, 3, 133) * (size / 26));
+    const ry = Math.max(1, Math.floor(rx * (0.6 + hashi(k, 5, 133) * 0.5)));
+    const tone = hashi(k, 4, 133);
+    const col = tone > 0.62 ? [228, 240, 198] : (tone > 0.28 ? [162, 186, 136] : [86, 108, 76]);
+    for (let dy = -ry; dy <= ry; dy++) for (let dx = -rx; dx <= rx; dx++) {
+      if ((dx * dx) / (rx * rx + 0.1) + (dy * dy) / (ry * ry + 0.1) <= 1.0) {
+        setPx(img, cx + dx, cy + dy, col, 0.52);
+      }
+    }
+  }
+  // Organic leafy tree-crown alpha silhouette
   const d = img.data;
   for (let y = 0; y < size; y++) {
-    const ny = (y + 0.5) / size; // 0 = top of crown (v=1), 1 = base (v=0)
-    // Tapered organic multi-tiered canopy width + narrow trunk stub at the base
+    const ny = (y + 0.5) / size;
     let halfW;
-    if (ny < 0.06) {
+    if (ny < 0.05) {
       halfW = 0;
     } else if (ny < 0.84) {
-      const t = (ny - 0.06) / 0.78;
-      // Wide leafy dome peaking around mid-lower crown with organic bough lobes
+      const t = (ny - 0.05) / 0.79;
       const dome = Math.sin(Math.pow(t, 0.72) * Math.PI);
       const bough = 0.09 * Math.sin(ny * Math.PI * 7.0);
-      halfW = Math.max(0.08, 0.44 * dome + bough + 0.05);
+      halfW = Math.max(0.08, 0.45 * dome + bough + 0.05);
     } else {
-      // Narrow trunk base at bottom of quad
-      halfW = 0.09;
+      halfW = 0.08;
     }
     for (let x = 0; x < size; x++) {
       const nx = Math.abs((x + 0.5) / size - 0.5);
-      const jitter = (tileFbm(x, y, size, 8, 2, 137) - 0.5) * 0.14;
+      const jitter = (tileFbm(x, y, size, 10, 3, 137) - 0.5) * 0.16;
       const inside = nx <= (halfW + (ny < 0.84 ? jitter : 0));
       const idx = (y * size + x) * 4;
       d[idx + 3] = inside ? 255 : 0;
@@ -222,7 +298,7 @@ export function paintFoliage(size = 64) {
   return img;
 }
 
-/** Seamless coastal water with multi-frequency cross-swell and organic PSX glints (no wallpaper grid). */
+/** Seamless coastal water with multi-frequency cross-swell and organic PSX glints. */
 export function paintWater(size = 256) {
   const img = newImg(size, size);
   const TAU = Math.PI * 2;
@@ -233,7 +309,6 @@ export function paintWater(size = 256) {
       const n1 = tileFbm(x, y, size, 3, 4, 141);
       const n2 = tileFbm(x, y, size, 7, 3, 149);
       const warp = (n1 - 0.5) * 1.45 + (n2 - 0.5) * 0.55;
-      // Three non-axis-aligned periodic swell directions eliminate visible tiling bands
       const w1 = Math.sin((v * 5 + u * 2) * TAU + warp * 3.2) * 0.5 + 0.5;
       const w2 = Math.sin((v * 3 - u * 4) * TAU + warp * 2.4 + 1.3) * 0.5 + 0.5;
       const w3 = Math.sin((v * 9 + u * 6) * TAU - warp * 2.1 + 0.7) * 0.5 + 0.5;
@@ -249,20 +324,29 @@ export function paintWater(size = 256) {
       }
     }
   }
-  applyDirectionalRelief(img, 0.42, 6, 3, 142);
+  applyDirectionalRelief(img, 0.48, 6, 3, 142);
   return img;
 }
 
-/** Brushed painted metal / weathered surface for generic props and lamps (tinted by vertex color). */
-export function paintProps(size = 64) {
+/** PROP-33: 128×128 brushed painted metal / weathered surface for generic props and lamps. */
+export function paintProps(size = 128) {
   const img = newImg(size, size);
   weathered(img, [224, 224, 222], 0.16, 0.12, 151);
   applyDirectionalRelief(img, 0.6, 4, 3, 152);
-  for (let k = 0; k < size * 2; k++) {
+  // Horizontal brushed metal streaks
+  for (let k = 0; k < size * 3; k++) {
     const x = Math.floor(hashi(k, 1, 153) * size), y = Math.floor(hashi(k, 2, 153) * size);
-    const len = 3 + Math.floor(hashi(k, 3, 153) * 6);
+    const len = 6 + Math.floor(hashi(k, 3, 153) * 14);
     const c = hashi(k, 4, 153) > 0.5 ? [246, 246, 244] : [168, 168, 166];
-    for (let i = 0; i < len; i++) setPx(img, x + i, y, c, 0.25);
+    for (let i = 0; i < len; i++) setPx(img, x + i, y, c, 0.24);
+  }
+  // Subtle panel seam & corner bolts
+  const half = size >> 1;
+  rect(img, 0, 0, size, 1, [148, 148, 146], 0.5);
+  rect(img, 0, half, size, 1, [148, 148, 146], 0.45);
+  for (const [bx, by] of [[5, 5], [size - 7, 5], [5, half + 5], [size - 7, half + 5]]) {
+    rect(img, bx, by, 2, 2, [120, 122, 126], 0.75);
+    setPx(img, bx, by, [244, 244, 242], 0.65);
   }
   return img;
 }
@@ -277,172 +361,333 @@ const FACADE = {
   wood: { wall: '#9a3a2a' },
 };
 
-/** A bevelled window: light top-left edge, dark bottom-right edge, sill with a shadow under it. */
-function windowAt(img, x, y, w, h, c, lit, panes) {
-  const frame = rgb(c.frame), glass = rgb(c.glass);
+/** Bevelled window cell with variable blinds, interior silhouette, optional AC unit, and sill drip stains. */
+function windowCell(img, x, y, w, h, c, panes, seed, kind) {
+  const frame = rgb(c.frame), glass = rgb(c.glass), wall = rgb(c.wall);
   rect(img, x - 1, y - 1, w + 2, h + 2, frame);
-  rect(img, x - 1, y - 1, w + 2, 1, shade(frame, 1.25)); rect(img, x - 1, y - 1, 1, h + 2, shade(frame, 1.15));
-  rect(img, x - 1, y + h, w + 2, 1, shade(frame, 0.7)); rect(img, x + w, y - 1, 1, h + 2, shade(frame, 0.75));
-  const inner = lit ? rgb(c.lit) : glass;
-  for (let j = 0; j < h; j++) { // glass: lighter sky at the top; lit rooms warmer at the bottom
-    const k = lit ? 0.8 + 0.25 * (j / h) : 1.25 - 0.45 * (j / h);
-    rect(img, x, y + j, w, 1, shade(inner, k));
+  rect(img, x - 1, y - 1, w + 2, 1, shade(frame, 1.25));
+  rect(img, x - 1, y - 1, 1, h + 2, shade(frame, 1.15));
+  rect(img, x - 1, y + h, w + 2, 1, shade(frame, 0.7));
+  rect(img, x + w, y - 1, 1, h + 2, shade(frame, 0.75));
+  // Interior depth gradient (darker floor, slightly brighter upper ceiling)
+  for (let j = 0; j < h; j++) {
+    const k = 1.18 - 0.42 * (j / Math.max(1, h));
+    rect(img, x, y + j, w, 1, shade(glass, k));
   }
-  if (!lit) for (let j = 0; j < h; j++) { const rx = x + Math.floor((j / h) * w * 0.8) + 2; if (rx < x + w - 1) setPx(img, rx, y + j, [220, 230, 240], 0.35); }
-  else for (let j = 2; j < h; j += 3) rect(img, x, y + j, w, 1, shade(inner, 0.86)); // blinds
-  if (panes) { rect(img, x + Math.floor(w / 2), y, 1, h, frame); rect(img, x, y + Math.floor(h / 2), w, 1, frame); }
-  rect(img, x - 2, y + h + 1, w + 4, 2, shade(rgb(c.wall), 1.2)); // sill
-  rect(img, x - 2, y + h + 3, w + 4, 1, shade(rgb(c.wall), 0.72));
+  // Subtle interior silhouette (office partition/desk or residential curtains)
+  const h1 = hashi(seed, 1, 701);
+  const h2 = hashi(seed, 2, 701);
+  const h3 = hashi(seed, 3, 701);
+  if (kind === 'house') {
+    // Draped curtains on left/right with varying width
+    const cw = Math.max(2, Math.round(w * (0.14 + h1 * 0.14)));
+    const curCol = h2 > 0.5 ? [216, 206, 186] : [188, 174, 154];
+    rect(img, x + 1, y + 1, cw, h - 2, curCol, 0.42);
+    rect(img, x + w - cw - 1, y + 1, cw, h - 2, curCol, 0.42);
+  } else {
+    // Subtle office ceiling grid + occasional interior partition/desk silhouette
+    const blindDrop = Math.floor(h * (h1 < 0.25 ? 0.15 : h1 < 0.55 ? 0.38 : h1 < 0.8 ? 0.62 : 0.82));
+    for (let bj = y + 2; bj < y + blindDrop; bj += Math.max(2, Math.round(h / 18))) {
+      rect(img, x + 1, bj, Math.max(1, w - 2), 1, shade(glass, 1.34), 0.34);
+    }
+    if (h2 > 0.45 && h > 16) {
+      const dh = Math.max(3, Math.round(h * 0.22));
+      rect(img, x + Math.round(w * 0.2), y + h - dh, Math.round(w * 0.55), dh, shade(glass, 0.55), 0.55);
+    }
+  }
+  if (panes) {
+    rect(img, x + (w >> 1), y, 1, h, frame);
+    rect(img, x, y + (h >> 1), w, 1, frame);
+  }
+  // Sill + shadow + rainwater drip weathering below sill
+  rect(img, x - 2, y + h + 1, w + 4, 2, shade(wall, 1.2));
+  rect(img, x - 2, y + h + 3, w + 4, 1, shade(wall, 0.72));
+  if (h3 > 0.42) {
+    const dripH = Math.max(2, Math.round(h * 0.16));
+    rect(img, x - 1, y + h + 4, 2, dripH, shade(wall, 0.78), 0.45);
+    rect(img, x + w - 1, y + h + 4, 2, Math.max(2, dripH - 2), shade(wall, 0.78), 0.45);
+  }
+  // Occasional window AC unit on sill (office / house)
+  if ((kind === 'office' || kind === 'office-lit' || kind === 'house') && h3 > 0.80 && w >= 12 && h >= 18) {
+    const acW = Math.max(6, Math.round(w * 0.42));
+    const acH = Math.max(5, Math.round(h * 0.22));
+    const acX = x + w - acW - 1;
+    const acY = y + h - acH;
+    rect(img, acX, acY, acW, acH, [186, 184, 176]);
+    rect(img, acX, acY, acW, 1, [224, 222, 214]);
+    rect(img, acX + 1, acY + 2, Math.max(2, acW - 3), Math.max(2, acH - 3), [74, 78, 82]);
+  }
 }
 
-/** One building bay (1 storey = 3.2 m tall, 128x128 crisp PSX architectural detail). */
-export function paintFacade(kind, size = 128) {
+/**
+ * PROP-37 & PROP-42:
+ * - Multi-storey 4×4 architectural facade atlas (256×512 default = 4 bays × 4 storeys = 16 distinct windows)
+ *   for 'glass', 'office', 'office-lit', 'house' (supports explicit square `size` for legacy tests).
+ * - Rich corrugated metal with sheet seams, rivets, rust drips, and splash grime.
+ * - Rich barn wood with staggered planks, wood knots, grain waves, and nails.
+ */
+export function paintFacade(kind, size) {
   const c = FACADE[kind] || FACADE.office;
-  const img = newImg(size, size), s = size / 128, wall = rgb(c.wall);
+  const isAtlas = kind === 'glass' || kind === 'office' || kind === 'office-lit' || kind === 'house';
+  const w = typeof size === 'number' ? size : (isAtlas ? 256 : 128);
+  const h = typeof size === 'number' ? size : (isAtlas ? 512 : 128);
+  const img = newImg(w, h), wall = rgb(c.wall);
   weathered(img, wall, kind === 'glass' ? 0.08 : 0.16, 0.09, kind.length * 31);
-  if (kind !== 'glass') applyDirectionalRelief(img, 0.5, 4, 3, kind.length * 47 + 3);
-  const S = (v) => Math.max(1, Math.round(v * s));
+  if (kind !== 'glass') applyDirectionalRelief(img, 0.48, 4, 3, kind.length * 47 + 3, 4);
+
   if (kind === 'glass') {
-    // Modern PSX curtain wall (1 storey tall, 2 wide glazing bays, anodized mullions, interior depth)
     const glassC = rgb(c.glass);
     const frameC = rgb(c.frame);
-    const spandrelTop = S(98);
-    for (let j = S(4); j < spandrelTop; j++) {
-      const t = (j - S(4)) / Math.max(1, spandrelTop - S(4));
-      const sky = 1.24 - 0.50 * t + 0.12 * Math.exp(-Math.pow((t - 0.35) / 0.18, 2));
-      for (let x = 0; x < size; x++) {
-        const bayShift = (x < size / 2) ? 0.03 : -0.02;
-        const n = (tileFbm(x, j, size, 6, 2, 71) - 0.5) * 0.08;
-        setPx(img, x, j, shade(glassC, sky + bayShift + n));
+    const cols = 4, rows = 4;
+    const cw = Math.floor(w / cols), ch = Math.floor(h / rows);
+    const specMask = new Float32Array(w * h);
+    specMask.fill(0.24);
+    for (let row = 0; row < rows; row++) {
+      const y0 = row * ch;
+      const spandrelY = y0 + Math.round(ch * 0.76);
+      const spandrelH = ch - Math.round(ch * 0.76);
+      for (let col = 0; col < cols; col++) {
+        const x0 = col * cw;
+        const seed = row * 13 + col * 7 + 19;
+        const tintShift = (hashi(col, row, 811) - 0.5) * 0.10;
+        const blindDrop = Math.round((spandrelY - y0 - 2) * (0.12 + hashi(col, row, 813) * 0.65));
+        const hasDesk = hashi(col, row, 817) > 0.45;
+        // Curtain-wall glass pane (no static 45-deg white stripe; Fresnel sky reflection is live in shader!)
+        for (let j = y0 + 2; j < spandrelY; j++) {
+          const t = (j - (y0 + 2)) / Math.max(1, spandrelY - (y0 + 2));
+          const grad = 1.16 - 0.36 * t + tintShift;
+          for (let x = x0 + 2; x < x0 + cw - 1; x++) {
+            const n = (tileFbm(x, j, w, 6, 2, 71, h, 8) - 0.5) * 0.06;
+            setPx(img, x, j, shade(glassC, grad + n));
+            specMask[j * w + x] = 0.94;
+          }
+        }
+        // Per-cell blinds & interior office silhouettes
+        for (let bj = y0 + 4; bj < y0 + 4 + blindDrop; bj += Math.max(2, Math.round(ch / 20))) {
+          rect(img, x0 + 2, bj, Math.max(1, cw - 3), 1, shade(glassC, 0.78), 0.38);
+        }
+        if (hasDesk && ch >= 32) {
+          const dh = Math.max(3, Math.round(ch * 0.14));
+          rect(img, x0 + 5, spandrelY - dh, Math.max(4, cw - 10), dh, shade(glassC, 0.52), 0.52);
+        }
+        // Horizontal transom bar
+        const trY = y0 + Math.round(ch * 0.36);
+        rect(img, x0, trY, cw, Math.max(1, Math.round(ch / 64)), shade(frameC, 1.18), 0.85);
+        // Brushed metallic spandrel panel between floors
+        rect(img, x0, spandrelY, cw, spandrelH, shade(wall, 0.86));
+        rect(img, x0, spandrelY, cw, Math.max(1, Math.round(ch / 64)), shade(wall, 1.32));
+        rect(img, x0, y0 + ch - 1, cw, 1, shade(wall, 0.58));
+        // Vertical anodized aluminum mullion at cell left edge (seamless wrap across X)
+        const mw = Math.max(1, Math.round(cw / 22));
+        rect(img, x0, y0, mw, ch, frameC);
+        rect(img, x0 + mw, y0, 1, ch, shade(frameC, 1.65), 0.72);
+        for (let j = y0; j < y0 + ch; j++) for (let mx = x0; mx < x0 + mw + 1; mx++) specMask[j * w + (mx % w)] = 0.25;
       }
     }
-    // Subtle recessed ceiling grid & blind bands behind glass
-    for (let j = S(10); j < S(36); j += S(6)) rect(img, 0, j, size, 1, shade(glassC, 0.72), 0.38);
-    rect(img, 0, S(44), size, S(2), shade(frameC, 1.15), 0.85); // transom bar
-    rect(img, 0, S(46), size, 1, shade(frameC, 1.55), 0.65);
-    // Diagonal sky/cloud specular reflection streaks
-    for (let j = S(4); j < spandrelTop; j++) {
-      const rx1 = (S(14) + Math.floor(j * 0.65)) % size;
-      const rx2 = (S(76) + Math.floor(j * 0.65)) % size;
-      setPx(img, rx1, j, [224, 238, 248], 0.30);
-      setPx(img, rx1 + 1, j, [224, 238, 248], 0.18);
-      setPx(img, rx1 + 2, j, [224, 238, 248], 0.10);
-      setPx(img, rx2, j, [224, 238, 248], 0.24);
-      setPx(img, rx2 + 1, j, [224, 238, 248], 0.12);
-    }
-    // Brushed metallic spandrel panel between floors
-    rect(img, 0, spandrelTop, size, size - spandrelTop, shade(wall, 0.86));
-    for (let j = spandrelTop + S(4); j < size - S(2); j += S(4)) rect(img, 0, j, size, 1, shade(wall, 0.74), 0.45);
-    rect(img, 0, spandrelTop, size, S(2), shade(wall, 1.38));
-    rect(img, 0, size - S(2), size, S(2), shade(wall, 0.58));
-    rect(img, 0, 0, size, S(4), frameC);
-    // Vertical anodized aluminum mullions
-    for (const mx of [0, S(62), size - S(3)]) {
-      rect(img, mx, 0, S(3), size, frameC);
-      rect(img, mx + S(3), 0, 1, size, shade(frameC, 1.75), 0.8);
-    }
-    for (const mx of [S(31), S(94)]) {
-      rect(img, mx, S(4), S(2), spandrelTop - S(4), shade(frameC, 1.1));
-    }
-  } else if (kind === 'office' || kind === 'office-lit') {
-    // 1 storey vertically (3.2 m) x 2 architectural window bays horizontally; daytime glass is realistic dark reflective (no noon checkerboard)
-    const half = size >> 1;
-    // Masonry course lines & subtle pilasters
-    for (let j = 0; j < size; j += S(12)) rect(img, 0, j, size, 1, shade(wall, 0.90), 0.32);
-    // Upper lintel & lower floor spandrel cornice
-    rect(img, 0, 0, size, S(12), shade(wall, 0.88));
-    rect(img, 0, S(12), size, S(2), shade(wall, 0.68));
-    rect(img, 0, size - S(16), size, S(16), shade(wall, 0.82));
-    rect(img, 0, size - S(16), size, S(2), shade(wall, 1.22));
-    rect(img, 0, size - S(2), size, S(2), shade(wall, 0.64));
-    // Two tall 1-storey windows (~1.95 m tall) with frames, vertical mullions, sills & subtle reflections
-    const winY = S(22), winH = S(76), winW = half - S(16);
-    for (let col = 0; col < 2; col++) {
-      const x0 = col * half + S(8);
-      windowAt(img, x0, winY, winW, winH, c, false, false);
-      // Center vertical mullion + upper transom bar
-      rect(img, x0 + (winW >> 1), winY, S(2), winH, rgb(c.frame));
-      rect(img, x0, winY + S(22), winW, S(2), rgb(c.frame));
-      // Subtle interior venetian blind hint in upper third of pane
-      for (let bj = winY + S(4); bj < winY + S(20); bj += S(4)) {
-        rect(img, x0 + S(2), bj, winW - S(4), 1, shade(rgb(c.glass), 1.32), 0.28);
+    applyDirectionalRelief(img, 0.18, 6, 2, 79, 8);
+    img.specMask = specMask;
+    return img;
+  }
+
+  if (kind === 'office' || kind === 'office-lit') {
+    const cols = 4, rows = 4;
+    const cw = Math.floor(w / cols), ch = Math.floor(h / rows);
+    for (let j = 0; j < h; j += Math.max(2, Math.round(ch / 10))) rect(img, 0, j, w, 1, shade(wall, 0.90), 0.30);
+    for (let row = 0; row < rows; row++) {
+      const y0 = row * ch;
+      const lintelH = Math.max(2, Math.round(ch * 0.09));
+      const spandrelH = Math.max(2, Math.round(ch * 0.12));
+      rect(img, 0, y0, w, lintelH, shade(wall, 0.88));
+      rect(img, 0, y0 + lintelH, w, 1, shade(wall, 0.68));
+      rect(img, 0, y0 + ch - spandrelH, w, spandrelH, shade(wall, 0.82));
+      rect(img, 0, y0 + ch - spandrelH, w, 1, shade(wall, 1.22));
+      for (let col = 0; col < cols; col++) {
+        const x0 = col * cw;
+        const padX = Math.max(2, Math.round(cw * 0.14));
+        const winY = y0 + Math.round(ch * 0.18);
+        const winH = Math.max(6, Math.round(ch * 0.58));
+        const winW = Math.max(4, cw - padX * 2);
+        windowCell(img, x0 + padX, winY, winW, winH, c, false, row * 17 + col * 5 + 3, kind);
+        // Vertical center mullion + upper transom
+        rect(img, x0 + padX + (winW >> 1), winY, 1, winH, rgb(c.frame));
+        rect(img, x0 + padX, winY + Math.round(winH * 0.28), winW, 1, rgb(c.frame));
       }
     }
-  } else if (kind === 'house' || kind === 'siding') {
-    // Crisp clapboard siding boards
-    const boardH = S(10);
-    for (let j = 0; j < size; j += boardH) {
-      rect(img, 0, j, size, S(2), shade(wall, 0.82));
-      rect(img, 0, j + S(2), size, 1, shade(wall, 1.10), 0.55);
+    return img;
+  }
+
+  if (kind === 'house' || kind === 'siding') {
+    const rows = kind === 'house' ? 4 : 1;
+    const cols = kind === 'house' ? 4 : 1;
+    const cw = Math.floor(w / cols), ch = Math.floor(h / rows);
+    const boardH = Math.max(2, Math.round(ch / 12));
+    for (let j = 0; j < h; j += boardH) {
+      rect(img, 0, j, w, Math.max(1, Math.round(boardH * 0.2)), shade(wall, 0.82));
+      rect(img, 0, j + Math.max(1, Math.round(boardH * 0.2)), w, 1, shade(wall, 1.10), 0.55);
     }
-    if (kind === 'siding') return img; // plain clapboard (garages & gables)
-    // 1-storey residential window with neutral slate louvered shutters (immune to SIDING vertexColor tint corruption)
-    const wx = S(38), wy = S(26), ww = S(52), wh = S(62);
-    windowAt(img, wx, wy, ww, wh, c, false, true);
-    const shCol = [68, 72, 76]; // neutral charcoal-slate so vertexColors siding never turns shutters neon
-    for (const sx of [wx - S(14), wx + ww + S(4)]) {
-      rect(img, sx, wy - S(2), S(10), wh + S(4), shCol);
-      rect(img, sx, wy - S(2), S(10), 1, shade(shCol, 1.25));
-      rect(img, sx, wy + wh + S(1), S(10), 1, shade(shCol, 0.65));
-      for (let lj = wy + S(2); lj < wy + wh - S(2); lj += S(5)) {
-        rect(img, sx + S(2), lj, S(6), S(2), shade(shCol, 0.72));
-        rect(img, sx + S(2), lj + S(2), S(6), 1, shade(shCol, 1.18), 0.5);
+    if (kind === 'siding') return img;
+    const shCol = [68, 72, 76];
+    for (let row = 0; row < rows; row++) {
+      const y0 = row * ch;
+      for (let col = 0; col < cols; col++) {
+        const x0 = col * cw;
+        const ww = Math.max(6, Math.round(cw * 0.44));
+        const wh = Math.max(8, Math.round(ch * 0.48));
+        const wx = x0 + Math.round((cw - ww) * 0.5);
+        const wy = y0 + Math.round(ch * 0.22);
+        windowCell(img, wx, wy, ww, wh, c, true, row * 23 + col * 11 + 7, 'house');
+        const sw = Math.max(2, Math.round(cw * 0.10));
+        for (const sx of [wx - sw - 2, wx + ww + 2]) {
+          rect(img, sx, wy - 1, sw, wh + 2, shCol);
+          for (let lj = wy + 1; lj < wy + wh; lj += Math.max(2, Math.round(wh / 12))) {
+            rect(img, sx + 1, lj, Math.max(1, sw - 2), 1, shade(shCol, 0.72));
+          }
+        }
       }
     }
-  } else if (kind === 'metal') { // corrugated sheet: 16 ridges, lit on one side
-    for (let x = 0; x < size; x++) {
-      const k = 0.82 + 0.3 * Math.sin((x / size) * Math.PI * 2 * 16);
-      for (let y = 0; y < size; y++) setPx(img, x, y, shade(wall, k), 0.6);
+    return img;
+  }
+
+  const s = w / 128;
+  const S = (v) => Math.max(1, Math.round(v * s));
+  if (kind === 'metal') {
+    // PROP-42: Corrugated steel with horizontal sheet lap seams, rivets, rust drips & base splash grime
+    const ridges = 16;
+    for (let x = 0; x < w; x++) {
+      const phase = (x / w) * Math.PI * 2 * ridges;
+      const k = 0.80 + 0.28 * Math.sin(phase) + 0.06 * Math.sin(phase * 2.0);
+      for (let y = 0; y < h; y++) {
+        const baseGrime = y > h * 0.76 ? ((y - h * 0.76) / (h * 0.24)) * 0.30 : 0;
+        const cPx = shade(wall, k * (1.0 - baseGrime));
+        setPx(img, x, y, cPx, 0.72);
+      }
     }
-    for (let x = 0; x < size; x += S(32)) for (let y = S(8); y < size; y += S(20)) setPx(img, x + S(4), y, [70, 72, 76], 0.9);
-  } else if (kind === 'wood') { // barn planks with gaps and a trim board
-    const pw = S(16);
-    for (let x = 0; x < size; x += pw) {
-      rect(img, x, 0, S(2), size, shade(wall, 0.55));
-      const k = 0.9 + hashi(x, 0, 41) * 0.22;
-      for (let y = 0; y < size; y++) for (let i = S(2); i < pw; i++) setPx(img, x + i, y, shade(wall, k * (0.95 + 0.1 * Math.sin((y + x * 7) * 0.25))), 0.5);
+    // Horizontal sheet lap seams + rivets + vertical rust drips
+    const seamStep = Math.max(16, S(32));
+    for (let y = 0; y < h; y += seamStep) {
+      rect(img, 0, y, w, S(2), shade(wall, 0.54), 0.85);
+      rect(img, 0, y + S(2), w, 1, shade(wall, 1.28), 0.65);
+      for (let x = S(4); x < w; x += S(16)) {
+        rect(img, x, y + S(3), S(2), S(2), [66, 68, 72], 0.9);
+        setPx(img, x, y + S(3), [190, 194, 198], 0.6);
+        if (hashi(x, y, 521) > 0.52) {
+          const dripLen = S(6) + Math.floor(hashi(x, y, 523) * S(18));
+          for (let d = 0; d < dripLen; d++) {
+            const a = (1 - d / dripLen) * 0.48;
+            setPx(img, x, y + S(4) + d, [126, 62, 34], a);
+            if (d < dripLen * 0.5) setPx(img, x + 1, y + S(4) + d, [112, 54, 30], a * 0.5);
+          }
+        }
+      }
     }
-    rect(img, 0, 0, size, S(6), [232, 226, 214]); rect(img, 0, S(6), size, S(2), shade(wall, 0.5));
+    return img;
+  }
+
+  if (kind === 'wood') {
+    // PROP-42: Staggered weathered barn planks with grain waves, elliptical wood knots & nail heads
+    const pw = Math.max(8, S(16));
+    const numPlanks = Math.max(1, Math.floor(w / pw));
+    for (let pi = 0; pi < numPlanks; pi++) {
+      const x0 = pi * pw;
+      const tone = 0.86 + hashi(pi, 0, 41) * 0.28;
+      const jointY = Math.floor(hashi(pi, 2, 43) * h);
+      rect(img, x0, 0, Math.max(1, S(2)), h, shade(wall, 0.48));
+      for (let y = 0; y < h; y++) {
+        for (let i = Math.max(1, S(2)); i < pw; i++) {
+          const grain = 0.92 + 0.14 * Math.sin((y * 0.28 + pi * 5.3) + Math.sin(y * 0.07 + i * 0.4) * 1.8);
+          setPx(img, x0 + i, y, shade(wall, tone * grain), 0.62);
+        }
+      }
+      // Horizontal plank butt-joint + two nail heads
+      rect(img, x0 + 1, jointY, pw - 1, 1, shade(wall, 0.42), 0.85);
+      setPx(img, x0 + Math.round(pw * 0.35), (jointY + 3) % h, [52, 48, 46], 0.85);
+      setPx(img, x0 + Math.round(pw * 0.72), (jointY + 3) % h, [52, 48, 46], 0.85);
+      // Occasional dark wood knot
+      if (hashi(pi, 5, 47) > 0.45 && pw >= 8) {
+        const kx = x0 + Math.round(pw * (0.35 + hashi(pi, 6, 47) * 0.3));
+        const ky = Math.floor(hashi(pi, 7, 47) * h);
+        const krx = Math.max(1, S(2)), kry = Math.max(2, S(4));
+        for (let dy = -kry; dy <= kry; dy++) for (let dx = -krx; dx <= krx; dx++) {
+          const d2 = (dx * dx) / (krx * krx) + (dy * dy) / (kry * kry);
+          if (d2 <= 1.0) setPx(img, kx + dx, ky + dy, shade(wall, 0.45 + 0.2 * d2), 0.78);
+        }
+      }
+    }
+    // Top trim rail + nails
+    rect(img, 0, 0, w, S(6), [228, 222, 210]);
+    rect(img, 0, S(6), w, S(2), shade(wall, 0.48));
+    for (let x = S(4); x < w; x += pw) setPx(img, x + (pw >> 1), S(3), [74, 70, 66], 0.85);
+    return img;
   }
   return img;
 }
 
-/** Night-only emissive window mask matching paintFacade(kind, 128); black on walls/frames so only lit windows glow at dusk/night. */
-export function paintFacadeEmissive(kind, size = 128) {
-  const img = newImg(size, size);
-  const s = size / 128;
-  const S = (v) => Math.max(1, Math.round(v * s));
-  // Fill pure opaque black
+/**
+ * PROP-37 & PROP-38: 4×4 multi-storey emissive window mask (256×512).
+ * Paints ALL 16 window interiors as a crisp neutral mask (mullions/frames/blinds masked black)
+ * so the fragment shader's deterministic per-window hash turns individual windows ON/OFF with
+ * 2700K/5200K color variation — completely eliminating repeating vertical barcode stripes.
+ */
+export function paintFacadeEmissive(kind, w = 256, h = 512) {
+  const img = newImg(w, h);
   for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  const cols = 4, rows = 4;
+  const cw = Math.floor(w / cols), ch = Math.floor(h / rows);
+
   if (kind === 'glass') {
-    // Only right bay softly lit with horizontal ceiling/blind stripes
-    const x0 = S(66), w = S(56), y0 = S(10), h = S(84);
-    for (let j = 0; j < h; j++) {
-      const warm = 0.72 + 0.28 * (j / h);
-      const blind = (j % S(8) < S(2)) ? 0.65 : 1.0;
-      rect(img, x0, y0 + j, w, 1, shade([210, 228, 255], warm * blind));
+    for (let row = 0; row < rows; row++) {
+      const y0 = row * ch;
+      const spandrelY = y0 + Math.round(ch * 0.76);
+      const trY = y0 + Math.round(ch * 0.36);
+      for (let col = 0; col < cols; col++) {
+        const x0 = col * cw;
+        const mw = Math.max(1, Math.round(cw / 22));
+        const blindStep = Math.max(3, Math.round(ch / 18));
+        for (let j = y0 + 3; j < spandrelY - 1; j++) {
+          const t = (j - y0) / Math.max(1, spandrelY - y0);
+          const warm = 0.74 + 0.26 * t;
+          const blind = (j % blindStep < 1) ? 0.72 : 1.0;
+          rect(img, x0 + mw + 2, j, Math.max(1, cw - mw - 4), 1, shade([242, 242, 242], warm * blind));
+        }
+        rect(img, x0, trY, cw, Math.max(2, Math.round(ch / 56)), [0, 0, 0]);
+      }
     }
-    rect(img, x0, S(44), w, S(3), [0, 0, 0]);
-    rect(img, S(94), y0, S(2), h, [0, 0, 0]);
   } else if (kind === 'office' || kind === 'office-lit') {
-    // One of the two bays warmly lit at night (subtle organic blind lines)
-    const half = size >> 1;
-    const x0 = S(8), winY = S(22), winH = S(76), winW = half - S(16);
-    for (let j = 0; j < winH; j++) {
-      const grad = 0.78 + 0.22 * (j / winH);
-      const blind = (j % S(6) < S(2)) ? 0.78 : 1.0;
-      rect(img, x0 + S(2), winY + j, winW - S(4), 1, shade([255, 224, 152], grad * blind));
+    for (let row = 0; row < rows; row++) {
+      const y0 = row * ch;
+      for (let col = 0; col < cols; col++) {
+        const x0 = col * cw;
+        const padX = Math.max(2, Math.round(cw * 0.14));
+        const winY = y0 + Math.round(ch * 0.18);
+        const winH = Math.max(6, Math.round(ch * 0.58));
+        const winW = Math.max(4, cw - padX * 2);
+        const blindStep = Math.max(3, Math.round(ch / 20));
+        for (let j = 1; j < winH - 1; j++) {
+          const grad = 0.76 + 0.24 * (j / winH);
+          const blind = (j % blindStep < 1) ? 0.78 : 1.0;
+          rect(img, x0 + padX + 1, winY + j, Math.max(1, winW - 2), 1, shade([248, 244, 236], grad * blind));
+        }
+        rect(img, x0 + padX + (winW >> 1), winY, 1, winH, [0, 0, 0]);
+        rect(img, x0 + padX, winY + Math.round(winH * 0.28), winW, 1, [0, 0, 0]);
+      }
     }
-    rect(img, x0 + (winW >> 1), winY, S(2), winH, [0, 0, 0]);
-    rect(img, x0, winY + S(22), winW, S(2), [0, 0, 0]);
   } else if (kind === 'house') {
-    const wx = S(38), wy = S(26), ww = S(52), wh = S(62);
-    for (let j = 0; j < wh; j++) {
-      const grad = 0.76 + 0.24 * (j / wh);
-      rect(img, wx + S(2), wy + j, ww - S(4), 1, shade([255, 228, 158], grad));
+    for (let row = 0; row < rows; row++) {
+      const y0 = row * ch;
+      for (let col = 0; col < cols; col++) {
+        const x0 = col * cw;
+        const ww = Math.max(6, Math.round(cw * 0.44));
+        const wh = Math.max(8, Math.round(ch * 0.48));
+        const wx = x0 + Math.round((cw - ww) * 0.5);
+        const wy = y0 + Math.round(ch * 0.22);
+        for (let j = 1; j < wh - 1; j++) {
+          const grad = 0.76 + 0.24 * (j / wh);
+          rect(img, wx + 1, wy + j, Math.max(1, ww - 2), 1, shade([252, 246, 232], grad));
+        }
+        rect(img, wx + (ww >> 1), wy, 1, wh, [0, 0, 0]);
+        rect(img, wx, wy + (wh >> 1), ww, 1, [0, 0, 0]);
+      }
     }
-    rect(img, wx + (ww >> 1), wy, S(2), wh, [0, 0, 0]);
-    rect(img, wx, wy + (wh >> 1), ww, S(2), [0, 0, 0]);
   }
   return img;
 }
@@ -460,12 +705,41 @@ export function paintRoof(size = 128) {
   return img;
 }
 
-/** 2x2 grid of weathered sidewalk concrete slabs (3.0 m tile at 128 px): varied per-slab tone, subtle joints & aggregate. */
+/** PROP-41: Dedicated 128×128 pitched roof shingles texture (overlapping staggered tabs + mineral grit). */
+export function paintShingles(size = 128) {
+  const img = newImg(size, size);
+  weathered(img, [176, 174, 172], 0.16, 0.14, 331);
+  const courses = 8;
+  const ch = Math.floor(size / courses);
+  const tabW = Math.floor(size / 4);
+  for (let row = 0; row < courses; row++) {
+    const y0 = row * ch;
+    const offset = (row % 2) * (tabW >> 1);
+    for (let t = 0; t < 4; t++) {
+      const tx = (t * tabW + offset) % size;
+      const tone = 0.88 + hashi(t, row, 337) * 0.24;
+      for (let j = 0; j < ch; j++) {
+        const grad = 0.90 + 0.16 * (1 - j / ch);
+        for (let i = 0; i < tabW; i++) {
+          setPx(img, (tx + i) % size, y0 + j, shade([176, 174, 172], tone * grad), 0.72);
+        }
+      }
+      // Vertical tab cutout slot
+      rect(img, tx, y0 + Math.round(ch * 0.35), 2, ch - Math.round(ch * 0.35), [64, 62, 60], 0.82);
+    }
+    // Overlapping course shadow lip + highlight edge
+    rect(img, 0, y0 + ch - 2, size, 2, [58, 56, 54], 0.78);
+    rect(img, 0, y0, size, 1, [224, 222, 218], 0.35);
+  }
+  applyDirectionalRelief(img, 0.65, 8, 3, 341);
+  return img;
+}
+
+/** 2x2 grid of weathered sidewalk concrete slabs (3.0 m tile at 128 px). */
 export function paintSidewalk(size = 128) {
   const img = newImg(size, size);
   const half = size >> 1;
   weathered(img, [176, 174, 168], 0.18, 0.14, 41);
-  // Subtle per-slab tonal variation across the 4 slabs so repetition disappears
   const slabTone = [1.03, 0.96, 0.98, 1.02];
   for (let y = 0; y < size; y++) {
     const sy = y < half ? 0 : 1;
@@ -479,37 +753,49 @@ export function paintSidewalk(size = 128) {
     }
   }
   applyDirectionalRelief(img, 0.55, 5, 3, 45);
-  // Expansion joints at 0 and half, with subtle bevelled lip
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const onJoint = (x === 0 || y === 0 || x === half || y === half);
     const onLip = (x === 1 || y === 1 || x === half + 1 || y === half + 1);
     if (onJoint) setPx(img, x, y, [96, 94, 90], 0.80);
     else if (onLip) setPx(img, x, y, [206, 204, 198], 0.42);
   }
-  for (let k = 0; k < 64; k++) { // subtle mineral grit & aggregate flecks
+  for (let k = 0; k < 64; k++) {
     const x = Math.floor(hashi(k, 1, 42) * size), y = Math.floor(hashi(k, 2, 42) * size);
     setPx(img, x, y, hashi(k, 3, 42) > 0.5 ? [96, 94, 90] : [214, 212, 206], 0.42);
   }
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // soft organic rainwater staining
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const n = tileFbm(x, y, size, 3, 3, 43);
     if (n > 0.62) setPx(img, x, y, [126, 122, 116], Math.min(0.24, (n - 0.62) * 1.4));
   }
   return img;
 }
 
-/** Faded road paint for crossings. */
-export function paintPaint(size = 32) {
+/** PROP-33: 128×128 weathered thermoplastic road paint for crossings. */
+export function paintPaint(size = 128) {
   const img = newImg(size, size);
-  weathered(img, [232, 230, 222], 0.28, 0.2, 51);
-  for (let k = 0; k < size * size / 6; k++) setPx(img, Math.floor(hashi(k, 1, 52) * size), Math.floor(hashi(k, 2, 52) * size), [120, 120, 118], 0.55);
+  weathered(img, [232, 230, 222], 0.24, 0.16, 51);
+  applyDirectionalRelief(img, 0.45, 6, 3, 53);
+  for (let k = 0; k < size * size / 10; k++) {
+    setPx(img, Math.floor(hashi(k, 1, 52) * size), Math.floor(hashi(k, 2, 52) * size), [120, 120, 118], 0.45);
+  }
   return img;
 }
 
-/** Light dirt for street furniture; vertex colours carry the actual colour. */
-export function paintGrime(size = 32) {
+/** PROP-33: 128×128 brushed painted metal & grime for street furniture (tinted by vertex color). */
+export function paintGrime(size = 128) {
   const img = newImg(size, size);
-  weathered(img, [236, 236, 236], 0.18, 0.14, 61);
-  for (let k = 0; k < 40; k++) setPx(img, Math.floor(hashi(k, 1, 62) * size), Math.floor(hashi(k, 2, 62) * size), [190, 190, 188], 0.6);
+  weathered(img, [232, 232, 230], 0.16, 0.12, 61);
+  applyDirectionalRelief(img, 0.52, 6, 3, 63);
+  // Brushed streaks + subtle edge wear & rivets
+  for (let k = 0; k < size * 2; k++) {
+    const x = Math.floor(hashi(k, 1, 62) * size), y = Math.floor(hashi(k, 2, 62) * size);
+    const len = 4 + Math.floor(hashi(k, 3, 62) * 10);
+    for (let i = 0; i < len; i++) setPx(img, x + i, y, [196, 196, 194], 0.35);
+  }
+  rect(img, 0, size - 6, size, 6, [172, 166, 158], 0.40);
+  for (const [bx, by] of [[4, 4], [size - 6, 4], [4, size - 8], [size - 6, size - 8]]) {
+    rect(img, bx, by, 2, 2, [140, 140, 142], 0.75);
+  }
   return img;
 }
 
@@ -530,6 +816,7 @@ export function paintParkedCar(size = 128) {
       setPx(img, x, y, shade([lum, lum + 1, lum + 3], 1));
     }
   }
+  applyDirectionalRelief(img, 0.18, 6, 2, 619);
   return img;
 }
 
@@ -537,9 +824,9 @@ export function paintParkedCar(size = 128) {
 export const STOREFRONT_SLOTS = ['diner', 'grocery', 'pharmacy', 'laundry', 'hardware', 'barber', 'bar', 'video', 'books', 'cafe'];
 
 /**
- * Storefront atlas, 128 × 1024: one 64 px row per shop type (STOREFRONT_SLOTS), each with two
- * different window bays (2.4 m × 3.7 m) side by side, so a shop's front shows what it sells and
- * neighbouring bays never repeat one picture.
+ * PROP-42: Native 128×128 per-bay storefront atlas (256×2048, ZERO 2× pixel doubling)
+ * with internal ceiling AO, shelf/counter cast shadows, perspective floor lines,
+ * crisp 1 px mullion highlights, glass sheen, and legible signs.
  */
 export function paintStorefrontAtlas() {
   const img = newImg(256, 2048);
@@ -549,20 +836,19 @@ export function paintStorefrontAtlas() {
   };
   const pal = [[180, 60, 50], [60, 110, 170], [220, 200, 90], [80, 150, 90], [230, 230, 220], [200, 120, 60], [140, 70, 140]];
   const FONT3X5 = {
-    O: ['111', '101', '101', '101', '111'],
-    P: ['111', '101', '111', '100', '100'],
-    E: ['111', '100', '110', '100', '111'],
-    N: ['101', '111', '111', '101', '101'],
-    S: ['111', '100', '111', '001', '111'],
-    A: ['010', '101', '111', '101', '101'],
-    L: ['100', '100', '100', '100', '111'],
+    O: ['111', '101', '101', '101', '111'], P: ['111', '101', '111', '100', '100'],
+    E: ['111', '100', '110', '100', '111'], N: ['101', '111', '111', '101', '101'],
+    S: ['111', '100', '111', '001', '111'], A: ['010', '101', '111', '101', '101'],
+    L: ['100', '100', '100', '100', '111'], C: ['111', '100', '100', '100', '111'],
+    F: ['111', '100', '110', '100', '100'], B: ['110', '101', '110', '101', '110'],
+    R: ['110', '101', '110', '101', '101'], X: ['101', '101', '010', '101', '101'],
   };
   STOREFRONT_SLOTS.forEach((type, slot) => {
     for (let v = 0; v < 2; v++) {
       const ox = v * 128, oy = slot * 128, seed = slot * 7 + v;
-      // Scale logical 64x64 layout cleanly into 128x128 cell with 2x pixel density
-      const R = (x, y, w, h, c, a = 1) => rect(img, ox + Math.round(x * 2), oy + Math.round(y * 2), Math.max(1, Math.round(w * 2)), Math.max(1, Math.round(h * 2)), c, a);
-      const P = (x, y, c, a = 1) => rect(img, ox + Math.round(x * 2), oy + Math.round(y * 2), 2, 2, c, a);
+      // Native 1:1 128x128 pixel drawing helpers (no 2x pixel doubling!)
+      const R = (x, y, w, h, c, a = 1) => rect(img, ox + x, oy + y, Math.max(1, w), Math.max(1, h), c, a);
+      const P = (x, y, c, a = 1) => setPx(img, ox + x, oy + y, c, a);
       const drawWord = (word, sx, sy, c, scale = 2) => {
         for (let ci = 0; ci < word.length; ci++) {
           const g = FONT3X5[word[ci]];
@@ -573,145 +859,313 @@ export function paintStorefrontAtlas() {
         }
       };
       const disc = (cx, cy, r, c, a = 1) => {
-        const cr = r * 2, ccx = ox + Math.round(cx * 2), ccy = oy + Math.round(cy * 2);
-        for (let j = -cr; j <= cr; j++) for (let i = -cr; i <= cr; i++) if (i * i + j * j <= cr * cr + cr * 0.5) setPx(img, ccx + i, ccy + j, c, a);
+        for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) {
+          if (i * i + j * j <= r * r + r * 0.4) setPx(img, ox + cx + i, oy + cy + j, c, a);
+        }
       };
       const h = (a, b) => hashi(a, b, 900 + seed);
-      R(0, 0, 64, 64, [52, 50, 48]);
+
+      // Outer structural frame
+      R(0, 0, 128, 128, [48, 46, 44]);
       const back = BACK[type];
-      for (let j = 10; j < 52; j++) R(3, j, 58, 1, shade(back, 0.72 + 0.4 * (1 - (j - 10) / 42))); // lit room, darker to the floor
-      R(3, 47, 58, 5, shade(back, 0.55)); // floor
-      if (type === 'diner') {
-        if (v === 0) {
-          R(8, 13, 48, 7, [40, 34, 30]); for (let x = 10; x < 54; x += 2) if (h(x, 1) > 0.35) P(x, 15 + (x % 4 ? 0 : 2), [240, 230, 200]); // menu board
-          R(3, 33, 58, 3, [176, 44, 40]); R(3, 36, 58, 7, [214, 210, 198]); // counter
-          for (let x = 8; x < 60; x += 9) { R(x, 43, 1, 4, [150, 150, 150]); R(x - 2, 41, 5, 2, [190, 40, 36]); } // stools
-          for (let x = 12; x < 60; x += 16) { R(x, 22, 1, 4, [60, 60, 60]); R(x - 2, 26, 5, 2, [250, 220, 140]); }
-        } else {
-          for (const x of [5, 34]) { R(x, 28, 4, 18, [168, 38, 34]); R(x + 19, 28, 4, 18, [168, 38, 34]); R(x + 6, 34, 11, 2, [236, 236, 228]); R(x + 10, 36, 2, 10, [120, 120, 120]); R(x + 9, 32, 2, 2, [230, 200, 80]); R(x + 13, 32, 2, 2, [200, 80, 60]); }
-          for (let x = 3; x < 61; x++) if (((x >> 2) + (x > 30 ? 1 : 0)) % 2) R(x, 47, 1, 5, [238, 236, 226]); else R(x, 47, 1, 5, [40, 40, 44]); // checker floor
-          // crisp neon OPEN sign on the glass
-          const n = [255, 74, 86];
-          R(18, 12, 28, 1, n); R(18, 21, 28, 1, n); R(18, 12, 1, 10, n); R(45, 12, 1, 10, n);
-          drawWord('OPEN', 46, 29, [255, 224, 210], 2);
-        }
-      } else if (type === 'grocery') {
-        for (let r = 0; r < 3; r++) { const y = 18 + r * 6; R(3, y, 58, 1, [120, 100, 80]); for (let x = 4; x < 60; x += 2) R(x, y - 4, 2, 4, shade(pal[Math.floor(h(x, r) * 7)], 0.85 + h(r, x) * 0.25)); }
-        for (let b = 0; b < 4; b++) { // produce crates
-          const x = 4 + b * 14, c = [[200, 40, 36], [240, 140, 40], [110, 170, 60], [236, 210, 70]][(b + v) % 4];
-          R(x, 40, 13, 7, [132, 96, 60]); R(x, 40, 13, 1, [170, 130, 90]);
-          for (let i = 0; i < 6; i++) disc(x + 2 + i * 2, 38 + (i % 2), 1, shade(c, 0.85 + h(b, i) * 0.3));
-        }
-        if (v === 1) { R(35, 11, 24, 12, [210, 30, 30]); drawWord('SALE', 78, 28, [250, 246, 236], 2); } // SALE poster
-      } else if (type === 'pharmacy') {
-        for (let r = 0; r < 4; r++) { const y = 17 + r * 7; R(3, y, 58, 1, [200, 204, 206]); for (let x = 4; x < 60; x += 3) R(x, y - 5, 2, 5, shade([[180, 210, 230], [240, 200, 210], [250, 250, 250], [190, 230, 190]][Math.floor(h(x, r) * 4)], 0.9 + h(r, x) * 0.15)); }
-        R(3, 44, 58, 3, [220, 226, 230]);
-        if (v === 0) { const g = [40, 168, 84]; R(26, 20, 12, 4, g); R(30, 16, 4, 12, g); } // green cross on the glass
-        else { R(10, 30, 44, 4, [40, 90, 160]); for (let x = 13; x < 52; x += 3) R(x, 31, 2, 2, [240, 240, 240]); }
-      } else if (type === 'laundry') {
-        const rows = v === 0 ? [32] : [20, 33];
-        for (const y of rows) for (let x = 6; x < 50; x += 13) {
-          R(x, y, 12, 12, [226, 228, 224]); R(x, y, 12, 1, [250, 250, 250]); R(x + 11, y, 1, 12, [150, 152, 150]);
-          disc(x + 6, y + 7, 4, [90, 96, 104]); disc(x + 6, y + 7, 3, [120, 170, 200]); P(x + 4, y + 5, [230, 245, 250]);
-          R(x + 2, y + 1, 3, 1, [60, 60, 60]);
-        }
-        if (v === 0) R(3, 14, 58, 2, [250, 252, 255]); // fluorescent tubes
-      } else if (type === 'hardware') {
-        R(3, 12, 58, 22, [176, 146, 104]);
-        for (let j = 13; j < 34; j += 3) for (let i = 5; i < 60; i += 3) P(i, j, [120, 96, 66]);
-        for (let t = 0; t < 7; t++) { const x = 6 + t * 8, c = [[70, 70, 76], [200, 70, 40], [60, 60, 66], [230, 190, 40]][t % 4]; R(x, 15, 1, 10, c); R(x - 1, 15, 3, 2, c); }
-        for (let x = 4; x < 60; x += 5) { R(x, 39, 4, 7, shade(pal[Math.floor(h(x, 3) * 7)], 0.9)); R(x, 39, 4, 1, [200, 200, 200]); }
-        if (v === 1) { const o = [236, 140, 30]; R(44, 14, 1, 33, o); R(52, 14, 1, 33, o); for (let y = 17; y < 46; y += 5) R(44, y, 9, 1, o); }
-      } else if (type === 'barber') {
-        if (v === 0) {
-          R(8, 13, 48, 15, [100, 96, 88]); R(9, 14, 46, 13, [170, 196, 210]); P(14, 16, [236, 246, 250]); P(15, 17, [236, 246, 250]); // mirror
-          for (const x of [14, 38]) { R(x, 33, 12, 7, [30, 28, 28]); R(x + 1, 28, 10, 6, [140, 26, 26]); R(x + 5, 40, 2, 6, [190, 190, 196]); R(x + 2, 45, 8, 1, [190, 190, 196]); }
-        } else {
-          for (let j = 12; j < 47; j++) for (let i = 6; i < 11; i++) P(i, j, [[220, 40, 40], [250, 250, 250], [40, 70, 170], [250, 250, 250]][((i + j) >> 1) % 4]); // pole
-          R(22, 14, 16, 20, [236, 228, 200]); R(24, 16, 12, 10, [80, 60, 50]); R(24, 28, 12, 1, [60, 60, 60]); R(24, 30, 9, 1, [60, 60, 60]); // style poster
-          R(44, 33, 12, 7, [30, 28, 28]); R(45, 28, 10, 6, [140, 26, 26]);
-        }
-      } else if (type === 'bar') {
-        R(3, 16, 58, 1, [110, 80, 50]); R(3, 25, 58, 1, [110, 80, 50]);
-        for (let r = 0; r < 2; r++) for (let x = 5; x < 60; x += 3) { const c = [[230, 160, 60], [120, 190, 90], [200, 210, 220], [170, 70, 40]][Math.floor(h(x, r) * 4)]; R(x, 11 + r * 9, 2, 5, c); P(x, 10 + r * 9, shade(c, 0.6)); }
-        R(3, 35, 58, 3, [92, 52, 30]); R(3, 38, 58, 9, [60, 34, 22]);
-        const n = v === 0 ? [80, 200, 255] : [255, 80, 140];
-        disc(32, 29, 5, n, 0.5); disc(32, 29, 3, back, 0.9); R(26, 28, 13, 1, n); // neon ring sign
-      } else if (type === 'video') {
-        for (let k = 0; k < 4; k++) {
-          const x = 4 + k * 14, c = [[230, 60, 50], [40, 160, 220], [240, 200, 40], [140, 230, 120]][(k + v) % 4];
-          R(x, 12, 12, 17, [20, 20, 24]); R(x + 1, 13, 10, 15, c); disc(x + 6, 19, 3, shade(c, 0.45)); R(x + 2, 25, 8, 2, [250, 250, 240]);
-        }
-        for (let r = 0; r < 2; r++) { const y = 37 + r * 5; R(3, y, 58, 1, [60, 50, 80]); for (let x = 4; x < 60; x += 2) R(x, y - 4, 1, 4, shade(pal[Math.floor(h(x, r + 5) * 7)], 1.1)); }
-        if (v === 1) { const y = [255, 220, 40]; disc(52, 20, 6, y); R(48, 19, 9, 2, [200, 30, 30]); }
-      } else if (type === 'books') {
-        for (let r = 0; r < 3; r++) { const y = 22 + r * 9; R(3, y, 58, 2, [92, 70, 48]); for (let x = 4; x < 60; x += 2) R(x, y - 6 + Math.floor(h(x, r) * 2), 2, 6 - Math.floor(h(x, r) * 2), shade(pal[Math.floor(h(r, x) * 7)], 0.7 + h(x, r + 9) * 0.35)); }
-        if (v === 1) { R(14, 40, 36, 3, [120, 84, 52]); for (let k = 0; k < 5; k++) R(16 + k * 7, 36, 5, 4, pal[k]); } // display table
-      } else if (type === 'cafe') {
-        R(8, 13, 22, 12, [34, 40, 36]); for (let i = 10; i < 28; i++) if (h(i, 2) > 0.45) P(i, 15 + Math.floor(h(i, 3) * 8), [230, 230, 220]); // chalkboard
-        if (v === 0) {
-          R(3, 34, 58, 2, [110, 70, 44]); R(3, 36, 58, 10, [200, 220, 224]); for (let x = 6; x < 58; x += 4) disc(x, 41, 1, [[150, 90, 50], [230, 160, 170], [220, 180, 90]][x % 3]);
-          R(40, 14, 14, 12, [86, 58, 40]); disc(47, 20, 3, [230, 220, 200]);
-        } else {
-          for (const x of [14, 42]) { R(x - 6, 36, 12, 2, [120, 80, 50]); R(x - 1, 38, 2, 8, [60, 60, 60]); R(x - 10, 34, 2, 12, [80, 60, 50]); R(x + 8, 34, 2, 12, [80, 60, 50]); }
-          disc(56, 40, 4, [60, 130, 60]); R(54, 43, 5, 4, [150, 90, 60]);
+      // Interior wall with deep ceiling AO gradient (top darkened to simulate recessed ceiling)
+      for (let j = 20; j < 104; j++) {
+        const t = (j - 20) / 84;
+        const ceilAO = t < 0.16 ? (0.58 + 0.42 * (t / 0.16)) : 1.0;
+        const depthFade = 0.72 + 0.36 * (1 - t);
+        R(6, j, 116, 1, shade(back, ceilAO * depthFade));
+      }
+      // Interior floor with subtle converging perspective tile/plank lines
+      R(6, 94, 116, 10, shade(back, 0.52));
+      for (let j = 94; j < 104; j++) {
+        const ft = (j - 94) / 10;
+        if (j === 96 || j === 99 || j === 102) R(6, j, 116, 1, shade(back, 0.38), 0.55);
+        for (let ln = -3; ln <= 3; ln++) {
+          const px = Math.round(64 + ln * (14 + ft * 8));
+          if (px > 6 && px < 121) P(px, j, shade(back, 0.36), 0.55);
         }
       }
-      for (let j = 10; j < 52; j++) { const rx = 8 + Math.floor((j - 10) * 0.9); if (rx < 60) { P(rx, j, [255, 250, 235], 0.22); P(rx + 1, j, [255, 250, 235], 0.12); } } // glass glare
-      R(0, 52, 64, 12, [70, 66, 62]); R(0, 52, 64, 1, [120, 116, 110]); // kick plate
-      R(3, 2, 58, 6, [70, 86, 100]); // transom
-      R(0, 0, 1, 64, [90, 88, 84]); R(63, 0, 1, 64, [30, 30, 30]);
+
+      if (type === 'diner') {
+        if (v === 0) {
+          R(16, 26, 96, 15, [36, 30, 26]);
+          R(17, 27, 94, 1, [88, 76, 62]);
+          for (let x = 20; x < 108; x += 3) if (h(x, 1) > 0.32) R(x, 30 + (x % 6 ? 0 : 4), 2, 2, [242, 232, 200]);
+          R(6, 66, 116, 6, [176, 44, 40]);
+          R(6, 66, 116, 1, [226, 96, 88]);
+          R(6, 72, 116, 14, [214, 210, 198]);
+          R(6, 72, 116, 2, [110, 106, 98], 0.55); // under-counter shadow
+          for (let x = 16; x < 118; x += 18) {
+            R(x, 86, 2, 9, [156, 158, 162]);
+            R(x - 5, 81, 12, 4, [190, 40, 36]);
+            R(x - 4, 81, 10, 1, [238, 100, 92]);
+          }
+          for (let x = 24; x < 116; x += 32) {
+            R(x, 42, 1, 10, [54, 54, 58]);
+            R(x - 5, 52, 11, 4, [252, 224, 142]);
+          }
+        } else {
+          for (const x of [10, 68]) {
+            R(x, 56, 8, 36, [168, 38, 34]); R(x + 38, 56, 8, 36, [168, 38, 34]);
+            R(x + 12, 68, 22, 4, [238, 236, 228]); R(x + 12, 72, 22, 2, [90, 86, 80], 0.45);
+            R(x + 21, 72, 4, 20, [126, 128, 132]);
+            R(x + 18, 63, 4, 5, [230, 196, 76]); R(x + 26, 64, 4, 4, [196, 74, 56]);
+          }
+          for (let x = 6; x < 122; x += 8) {
+            R(x, 94, 4, 10, [238, 236, 226]); R(x + 4, 94, 4, 10, [38, 38, 42]);
+          }
+          const n = [255, 74, 86];
+          R(34, 24, 58, 2, n); R(34, 42, 58, 2, n); R(34, 24, 2, 20, n); R(90, 24, 2, 20, n);
+          drawWord('OPEN', 47, 29, [255, 226, 212], 2);
+        }
+      } else if (type === 'grocery') {
+        for (let r = 0; r < 3; r++) {
+          const y = 36 + r * 14;
+          R(6, y, 116, 2, [118, 96, 76]);
+          R(6, y + 2, 116, 2, [50, 42, 34], 0.42); // shelf cast shadow
+          for (let x = 8; x < 118; x += 4) {
+            const bh = 6 + Math.floor(h(x, r + 3) * 4);
+            R(x, y - bh, 3, bh, shade(pal[Math.floor(h(x, r) * 7)], 0.85 + h(r, x) * 0.25));
+          }
+        }
+        for (let b = 0; b < 4; b++) {
+          const x = 8 + b * 28, c = [[200, 40, 36], [240, 140, 40], [110, 170, 60], [236, 210, 70]][(b + v) % 4];
+          R(x, 80, 25, 14, [132, 96, 60]); R(x, 80, 25, 2, [172, 132, 90]);
+          R(x, 86, 25, 1, [92, 66, 40]);
+          for (let i = 0; i < 6; i++) disc(x + 4 + i * 4, 77 + (i % 2) * 2, 2, shade(c, 0.85 + h(b, i) * 0.3));
+        }
+        if (v === 1) { R(70, 22, 48, 22, [210, 30, 30]); R(71, 23, 46, 1, [245, 110, 100]); drawWord('SALE', 78, 28, [250, 246, 236], 2); }
+      } else if (type === 'pharmacy') {
+        for (let r = 0; r < 4; r++) {
+          const y = 34 + r * 14;
+          R(6, y, 116, 2, [200, 204, 206]);
+          R(6, y + 2, 116, 2, [120, 128, 134], 0.35);
+          for (let x = 8; x < 118; x += 5) {
+            R(x, y - 9, 4, 9, shade([[180, 210, 230], [240, 200, 210], [250, 250, 250], [190, 230, 190]][Math.floor(h(x, r) * 4)], 0.9 + h(r, x) * 0.15));
+          }
+        }
+        R(6, 88, 116, 6, [220, 226, 230]);
+        if (v === 0) { const g = [38, 168, 82]; R(52, 40, 24, 8, g); R(60, 32, 8, 24, g); }
+        else { R(20, 60, 88, 8, [40, 90, 160]); drawWord('RX', 54, 62, [245, 248, 252], 1); }
+      } else if (type === 'laundry') {
+        const rows = v === 0 ? [64] : [40, 66];
+        for (const y of rows) for (let x = 12; x < 102; x += 26) {
+          R(x, y, 24, 24, [226, 228, 224]); R(x, y, 24, 2, [250, 250, 250]); R(x + 22, y, 2, 24, [148, 150, 148]);
+          disc(x + 12, y + 14, 8, [86, 92, 100]); disc(x + 12, y + 14, 6, [118, 168, 198]);
+          disc(x + 9, y + 11, 2, [230, 246, 252], 0.75);
+          R(x + 4, y + 3, 7, 2, [58, 60, 64]);
+        }
+        if (v === 0) R(6, 28, 116, 3, [250, 252, 255]);
+      } else if (type === 'hardware') {
+        R(6, 24, 116, 44, [176, 146, 104]);
+        for (let j = 26; j < 68; j += 5) for (let i = 10; i < 120; i += 5) P(i, j, [112, 88, 58]);
+        for (let t = 0; t < 7; t++) {
+          const x = 12 + t * 16, c = [[70, 70, 76], [200, 70, 40], [60, 60, 66], [230, 190, 40]][t % 4];
+          R(x, 30, 3, 20, c); R(x - 2, 30, 7, 4, c);
+        }
+        for (let x = 8; x < 118; x += 10) {
+          R(x, 78, 8, 14, shade(pal[Math.floor(h(x, 3) * 7)], 0.9));
+          R(x, 78, 8, 2, [210, 210, 206]);
+        }
+        if (v === 1) { const o = [236, 140, 30]; R(88, 28, 2, 66, o); R(104, 28, 2, 66, o); for (let y = 34; y < 92; y += 10) R(88, y, 18, 2, o); }
+      } else if (type === 'barber') {
+        if (v === 0) {
+          R(16, 26, 96, 30, [96, 92, 84]); R(18, 28, 92, 26, [170, 196, 210]);
+          R(26, 32, 3, 18, [236, 246, 250], 0.5);
+          for (const x of [28, 76]) {
+            R(x, 66, 24, 14, [30, 28, 28]); R(x + 2, 56, 20, 12, [142, 26, 26]);
+            R(x + 10, 80, 4, 12, [190, 192, 198]); R(x + 4, 90, 16, 2, [190, 192, 198]);
+          }
+        } else {
+          for (let j = 24; j < 94; j++) for (let i = 12; i < 22; i++) {
+            P(i, j, [[220, 40, 40], [250, 250, 250], [40, 70, 170], [250, 250, 250]][((i + j) >> 2) % 4]);
+          }
+          R(44, 28, 32, 40, [236, 228, 200]); R(48, 32, 24, 20, [80, 60, 50]);
+          R(48, 56, 24, 2, [60, 60, 60]); R(48, 60, 18, 2, [60, 60, 60]);
+          R(88, 66, 24, 14, [30, 28, 28]); R(90, 56, 20, 12, [142, 26, 26]);
+        }
+      } else if (type === 'bar') {
+        R(6, 32, 116, 2, [110, 80, 50]); R(6, 50, 116, 2, [110, 80, 50]);
+        for (let r = 0; r < 2; r++) for (let x = 10; x < 118; x += 6) {
+          const c = [[230, 160, 60], [120, 190, 90], [200, 210, 220], [170, 70, 40]][Math.floor(h(x, r) * 4)];
+          R(x, 22 + r * 18, 4, 10, c); R(x + 1, 19 + r * 18, 2, 3, shade(c, 0.65));
+        }
+        R(6, 70, 116, 6, [92, 52, 30]); R(6, 76, 116, 18, [58, 32, 20]);
+        const n = v === 0 ? [80, 200, 255] : [255, 80, 140];
+        disc(64, 58, 10, n, 0.55); disc(64, 58, 7, back, 0.9);
+        drawWord('BAR', 53, 55, n, 1);
+      } else if (type === 'video') {
+        for (let k = 0; k < 4; k++) {
+          const x = 8 + k * 28, c = [[230, 60, 50], [40, 160, 220], [240, 200, 40], [140, 230, 120]][(k + v) % 4];
+          R(x, 24, 24, 34, [20, 20, 24]); R(x + 2, 26, 20, 30, c); disc(x + 12, 38, 6, shade(c, 0.45)); R(x + 4, 50, 16, 4, [250, 250, 240]);
+        }
+        for (let r = 0; r < 2; r++) {
+          const y = 74 + r * 10;
+          R(6, y, 116, 2, [60, 50, 80]);
+          for (let x = 8; x < 118; x += 3) R(x, y - 8, 2, 8, shade(pal[Math.floor(h(x, r + 5) * 7)], 1.1));
+        }
+      } else if (type === 'books') {
+        for (let r = 0; r < 3; r++) {
+          const y = 44 + r * 18;
+          R(6, y, 116, 3, [92, 70, 48]);
+          R(6, y + 3, 116, 2, [46, 34, 22], 0.45);
+          for (let x = 8; x < 118; x += 3) {
+            const bh = 10 + Math.floor(h(x, r) * 5);
+            R(x, y - bh, 2, bh, shade(pal[Math.floor(h(r, x) * 7)], 0.72 + h(x, r + 9) * 0.35));
+          }
+        }
+        if (v === 1) { R(28, 80, 72, 6, [120, 84, 52]); for (let k = 0; k < 5; k++) R(32 + k * 14, 72, 10, 8, pal[k]); }
+      } else if (type === 'cafe') {
+        R(16, 26, 46, 24, [30, 36, 32]);
+        drawWord('CAFE', 23, 33, [238, 234, 220], 1);
+        if (v === 0) {
+          R(6, 68, 116, 4, [110, 70, 44]); R(6, 72, 116, 20, [200, 220, 224]);
+          for (let x = 12; x < 116; x += 8) disc(x, 82, 3, [[150, 90, 50], [230, 160, 170], [220, 180, 90]][x % 3]);
+          R(80, 28, 28, 24, [86, 58, 40]); disc(94, 40, 6, [230, 220, 200]);
+        } else {
+          for (const x of [28, 84]) {
+            R(x - 12, 72, 24, 4, [120, 80, 50]); R(x - 2, 76, 4, 16, [60, 60, 60]);
+            R(x - 20, 68, 4, 24, [80, 60, 50]); R(x + 16, 68, 4, 24, [80, 60, 50]);
+          }
+          disc(112, 80, 8, [60, 130, 60]); R(108, 86, 10, 8, [150, 90, 60]);
+        }
+      }
+      // Subtle glass sheen reflection + kickplate + transom + crisp 1 px mullion bevels
+      for (let j = 20; j < 104; j++) {
+        const rx = 16 + Math.floor((j - 20) * 0.9);
+        if (rx < 120) { P(rx, j, [255, 250, 238], 0.22); P(rx + 1, j, [255, 250, 238], 0.12); }
+      }
+      R(0, 104, 128, 24, [68, 64, 60]); R(0, 104, 128, 2, [126, 122, 116]);
+      R(6, 4, 116, 12, [68, 84, 98]); R(6, 16, 116, 2, [40, 42, 46]);
+      R(0, 0, 2, 128, [96, 94, 90]); R(126, 0, 2, 128, [28, 28, 30]);
     }
   });
   return img;
 }
 
-/** Doors at 32×64: glass shop door, wooden house door, apartment lobby door. */
-export function paintDoor(kind, w = 32, h = 64) {
+/**
+ * PROP-33: High-detail doors at 128×256 (garage 128×128):
+ * recessed panels, anisotropic wood grain, metallic handle, protective kickplate & glass transom.
+ */
+export function paintDoor(kind, w = (kind === 'garage' ? 128 : 128), h = (kind === 'garage' ? 128 : 256)) {
   const img = newImg(w, h);
-  if (kind === 'garage') { // sectional roll-up door: four ribbed panels and a row of small windows
-    weathered(img, [226, 224, 216], 0.1, 0.08, 83);
+  const sx = w / 128, sy = h / (kind === 'garage' ? 128 : 256);
+  const X = (v) => Math.max(0, Math.round(v * sx));
+  const Y = (v) => Math.max(0, Math.round(v * sy));
+  const W = (v) => Math.max(1, Math.round(v * sx));
+  const H = (v) => Math.max(1, Math.round(v * sy));
+
+  if (kind === 'garage') {
+    weathered(img, [224, 222, 214], 0.10, 0.08, 83);
     for (let p = 0; p < 4; p++) {
       const y0 = Math.floor((p * h) / 4);
-      rect(img, 0, y0, w, 1, [150, 148, 142]); rect(img, 0, y0 + 1, w, 1, [248, 246, 240]);
-      for (let x = 2; x < w; x += 8) { rect(img, x, y0 + 3, 6, Math.floor(h / 4) - 6, [236, 234, 228]); rect(img, x, y0 + 3, 6, 1, [200, 198, 190]); }
+      const ph = Math.floor(h / 4);
+      rect(img, 0, y0, w, 2, [142, 140, 134]);
+      rect(img, 0, y0 + 2, w, 1, [248, 246, 240]);
+      for (let x = W(6); x < w - W(6); x += W(30)) {
+        rect(img, x, y0 + H(5), W(24), ph - H(10), [234, 232, 226]);
+        rect(img, x, y0 + H(5), W(24), 2, [190, 188, 180]);
+        rect(img, x, y0 + ph - H(6), W(24), 1, [250, 248, 244]);
+      }
     }
-    for (let x = 3; x < w - 2; x += 7) rect(img, x, Math.floor(h * 0.3), 5, 4, [70, 82, 92]);
-    rect(img, 0, h - 2, w, 2, [60, 58, 54]);
+    // Top glazed window row
+    for (let x = W(8); x < w - W(8); x += W(28)) {
+      rect(img, x, Y(8), W(22), H(14), [52, 64, 74]);
+      rect(img, x + 2, Y(10), W(18), H(10), [84, 102, 118]);
+    }
+    rect(img, 0, h - H(4), w, H(4), [52, 50, 48]); // rubber seal
+    applyDirectionalRelief(img, 0.35, 6, 3, 89);
     return img;
   }
+
   if (kind === 'house') {
-    weathered(img, [120, 70, 44], 0.15, 0.12, 81);
-    for (const [y0, y1] of [[6, 26], [32, 58]]) { rect(img, 5, y0, 22, 1, [70, 40, 26]); rect(img, 5, y1, 22, 1, [160, 104, 70]); rect(img, 5, y0, 1, y1 - y0, [70, 40, 26]); rect(img, 26, y0, 1, y1 - y0, [160, 104, 70]); }
-    rect(img, 10, 10, 12, 10, [60, 74, 86]); rect(img, 15, 10, 1, 10, [120, 70, 44]);
-    rect(img, 24, 36, 3, 3, [220, 190, 90]);
-  } else {
-    const glass = kind === 'shop' ? [200, 170, 110] : [150, 140, 110];
-    rect(img, 0, 0, w, h, [44, 42, 40]);
-    for (const x0 of [2, 17]) {
-      for (let j = 3; j < h - 8; j++) rect(img, x0, j, 13, 1, shade(glass, 0.75 + 0.35 * (1 - j / h)));
-      rect(img, x0 + 2, 30, 9, 2, [180, 180, 176]); // push bar
+    // Rich anisotropic wood grain
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const g = tileFbm(x, y, w, 12, 3, 81, h, 3);
+      const wave = Math.sin(x * 0.45 + g * 4.5) * 0.08;
+      setPx(img, x, y, shade([118, 68, 42], 0.86 + g * 0.24 + wave));
     }
-    rect(img, 0, h - 6, w, 6, [70, 66, 60]);
-    for (let j = 3; j < h - 8; j++) setPx(img, 5 + Math.floor(j / 6), j, [255, 255, 240], 0.25);
-    if (kind === 'shop') { rect(img, 4, 14, 9, 5, [200, 40, 30]); rect(img, 5, 15, 7, 3, [240, 230, 220]); } // OPEN sign
+    // Transom window at top with muntins
+    rect(img, X(14), Y(10), W(100), H(32), [58, 44, 34]);
+    for (let j = Y(14); j < Y(38); j++) {
+      const k = 1.25 - 0.35 * ((j - Y(14)) / Math.max(1, H(24)));
+      rect(img, X(18), j, W(92), 1, shade([78, 98, 116], k));
+    }
+    rect(img, X(48), Y(14), W(3), H(24), [58, 44, 34]);
+    rect(img, X(78), Y(14), W(3), H(24), [58, 44, 34]);
+    // 4 recessed beveled wood panels
+    for (const [py, ph] of [[54, 72], [140, 82]]) {
+      for (const [px, pw] of [[16, 42], [70, 42]]) {
+        rect(img, X(px), Y(py), W(pw), H(ph), [96, 54, 34]);
+        rect(img, X(px), Y(py), W(pw), H(3), [64, 36, 22]);
+        rect(img, X(px), Y(py), W(3), H(ph), [64, 36, 22]);
+        rect(img, X(px), Y(py + ph - 3), W(pw), H(3), [158, 102, 68]);
+        rect(img, X(px + pw - 3), Y(py), W(3), H(ph), [158, 102, 68]);
+      }
+    }
+    // Brass escutcheon plate + handle + deadbolt
+    rect(img, X(102), Y(126), W(12), H(28), [182, 152, 74]);
+    rect(img, X(104), Y(134), W(8), H(8), [232, 204, 106]);
+    rect(img, X(106), Y(128), W(4), H(4), [210, 182, 92]);
+    // Protective brass kickplate at bottom
+    rect(img, X(6), h - H(18), W(116), H(16), [176, 148, 76]);
+    rect(img, X(6), h - H(18), W(116), H(2), [228, 200, 118]);
+    return img;
+  }
+
+  // Shop / Lobby double glass doors
+  const glass = kind === 'shop' ? [200, 170, 112] : [148, 140, 118];
+  rect(img, 0, 0, w, h, [42, 40, 38]);
+  // Top transom bar
+  rect(img, X(6), Y(6), W(116), H(26), shade(glass, 0.72));
+  rect(img, 0, Y(34), w, H(5), [58, 56, 54]);
+  for (const x0 of [8, 68]) {
+    for (let j = Y(44); j < h - H(28); j++) {
+      const t = (j - Y(44)) / Math.max(1, h - H(72));
+      rect(img, X(x0), j, W(52), 1, shade(glass, 0.75 + 0.35 * (1 - t)));
+    }
+    // Metallic push bar + highlight
+    rect(img, X(x0 + 6), Y(126), W(40), H(7), [184, 186, 190]);
+    rect(img, X(x0 + 6), Y(126), W(40), H(2), [232, 234, 238]);
+  }
+  // Kickplate
+  rect(img, 0, h - H(24), w, H(24), [68, 66, 62]);
+  rect(img, 0, h - H(24), w, H(2), [132, 128, 122]);
+  if (kind === 'shop') {
+    rect(img, X(16), Y(68), W(36), H(18), [204, 38, 30]);
+    rect(img, X(18), Y(70), W(32), H(14), [244, 236, 224]);
   }
   return img;
 }
 
-/** Striped awning canvas (white stripes; vertex colour paints the dark stripes). */
-export function paintAwning(size = 32) {
+/** PROP-33: 128×128 woven canvas awning with textile grain, scalloped valance shadow & sun fading. */
+export function paintAwning(size = 128) {
   const img = newImg(size, size);
-  for (let x = 0; x < size; x++) {
-    const stripe = Math.floor(x / (size / 4)) % 2 === 0;
-    for (let y = 0; y < size; y++) setPx(img, x, y, stripe ? [230, 230, 230] : [130, 130, 130]);
+  const stripeW = Math.max(4, size >> 2);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const sunBleach = 1.0 + (1 - v) * 0.08;
+    const valanceShade = v > 0.84 ? (1.0 - ((v - 0.84) / 0.16) * 0.24) : 1.0;
+    for (let x = 0; x < size; x++) {
+      const stripe = Math.floor(x / stripeW) % 2 === 0;
+      // Woven canvas cross-hatch textile micro-grain
+      const weave = ((x & 1) ^ (y & 1)) ? 1.04 : 0.96;
+      const base = stripe ? [232, 232, 230] : [132, 132, 132];
+      setPx(img, x, y, shade(base, weave * sunBleach * valanceShade));
+    }
   }
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { const n = tileFbm(x, y, size, 2, 3, 91); setPx(img, x, y, [60, 60, 60], Math.max(0, (n - 0.55)) * 0.6); }
+  // Scalloped valance crease shadow at 84%
+  const creaseY = Math.floor(size * 0.84);
+  rect(img, 0, creaseY, size, 2, [70, 70, 72], 0.65);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const n = tileFbm(x, y, size, 3, 3, 91);
+    if (n > 0.54) setPx(img, x, y, [56, 56, 58], (n - 0.54) * 0.55);
+  }
   return img;
 }
 
-/** Interior floors: checker tiles (shops, diners), planks (homes), carpet (lobbies, offices). */
-export function paintFloor(kind, size = 64) {
+/** PROP-33: 128×128 interior floors: checker tiles, wood planks with knots, woven carpet. */
+export function paintFloor(kind, size = 128) {
   const img = newImg(size, size);
   if (kind === 'tile') {
     const t = size / 4;
@@ -719,8 +1173,8 @@ export function paintFloor(kind, size = 64) {
       const dark = (Math.floor(x / t) + Math.floor(y / t)) % 2 === 1;
       const g = (hashi(x, y, 101) - 0.5) * 0.08;
       setPx(img, x, y, shade(dark ? [66, 70, 74] : [214, 210, 198], 1 + g));
-      if (x % t === 0 || y % t === 0) setPx(img, x, y, [112, 110, 104], 0.75);
-      else if (x % t === 1 || y % t === 1) setPx(img, x, y, [232, 228, 218], 0.25);
+      if (x % t === 0 || y % t === 0) setPx(img, x, y, [104, 102, 96], 0.80);
+      else if (x % t === 1 || y % t === 1) setPx(img, x, y, [234, 230, 220], 0.30);
     }
   } else if (kind === 'wood') {
     weathered(img, [150, 104, 64], 0.12, 0.1, 103);
@@ -728,48 +1182,50 @@ export function paintFloor(kind, size = 64) {
     for (let x = 0; x < size; x++) {
       const row = Math.floor(x / pw);
       for (let y = 0; y < size; y++) {
-        const g = Math.sin((y + row * 13) * 0.4 + Math.sin(y * 0.11 + row) * 2) * 0.08;
+        const g = Math.sin((y + row * 13) * 0.32 + Math.sin(y * 0.09 + row) * 2) * 0.09;
         setPx(img, x, y, shade([150, 104, 64], 0.9 + g + (row % 3) * 0.05));
-        if (x % pw === 0 || (y + row * 23) % size === 0) setPx(img, x, y, [70, 46, 28], 0.8);
+        if (x % pw === 0 || (y + row * 29) % size === 0) setPx(img, x, y, [66, 42, 24], 0.82);
       }
     }
   } else {
-    weathered(img, [92, 82, 104], 0.15, 0.25, 105);
-    for (let y = 0; y < size; y += 4) for (let x = (y / 4) % 2 * 2; x < size; x += 4) setPx(img, x, y, [120, 108, 134], 0.5);
+    weathered(img, [92, 82, 104], 0.15, 0.22, 105);
+    for (let y = 0; y < size; y += 4) for (let x = ((y / 4) % 2) * 2; x < size; x += 4) setPx(img, x, y, [120, 108, 134], 0.48);
   }
   return img;
 }
 
-/** Smooth weathered urban architectural concrete (no proving-ground crash-test crosshairs). */
+/** Smooth weathered urban architectural concrete. */
 export function paintConcrete(size = 128) {
   const img = newImg(size, size);
   weathered(img, [154, 152, 146], 0.12, 0.07, 131);
-  // Subtle poured-concrete panel seams and form-tie dots
   for (let y = 0; y < size; y += 32) {
     rect(img, 0, y, size, 1, [112, 110, 106], 0.55);
     rect(img, 0, y + 1, size, 1, [176, 174, 168], 0.28);
   }
-  for (let x = 0; x < size; x += 64) {
-    rect(img, x, 0, 1, size, [114, 112, 108], 0.42);
-  }
-  for (let y = 16; y < size; y += 32) {
-    for (let x = 16; x < size; x += 32) {
-      rect(img, x, y, 2, 2, [104, 102, 98], 0.45);
-    }
-  }
-  applyDirectionalRelief(img, 0.22, 6, 3, 137);
+  for (let x = 0; x < size; x += 64) rect(img, x, 0, 1, size, [114, 112, 108], 0.42);
+  for (let y = 16; y < size; y += 32) for (let x = 16; x < size; x += 32) rect(img, x, y, 2, 2, [104, 102, 98], 0.45);
+  applyDirectionalRelief(img, 0.26, 6, 3, 137);
   return img;
 }
 
-/** Interior walls: plaster with a dado rail and skirting; vertex colour tints the paint. */
-export function paintWall(size = 64) {
+/** PROP-33: 128×128 interior walls: plaster with molded dado rail and skirting. */
+export function paintWall(size = 128) {
   const img = newImg(size, size);
   weathered(img, [222, 218, 206], 0.1, 0.06, 107);
-  rect(img, 0, size - 4, size, 4, [110, 96, 80]); // skirting (v=0 is the bottom row after the flip)
-  rect(img, 0, size - 26, size, 2, [190, 184, 170]);
-  for (let y = 0; y < size - 26; y++) for (let x = 0; x < size; x++) { const n = tileFbm(x, y, size, 2, 3, 109); if (n > 0.62) setPx(img, x, y, [180, 170, 150], (n - 0.62) * 0.8); }
+  const skirtH = Math.round(size * 0.07);
+  const dadoY = Math.round(size * 0.60);
+  rect(img, 0, size - skirtH, size, skirtH, [108, 94, 78]);
+  rect(img, 0, size - skirtH, size, 1, [148, 132, 112]);
+  rect(img, 0, dadoY, size, 3, [186, 180, 166]);
+  rect(img, 0, dadoY + 3, size, 1, [142, 136, 124]);
+  for (let y = 0; y < dadoY; y++) for (let x = 0; x < size; x++) {
+    const n = tileFbm(x, y, size, 3, 3, 109);
+    if (n > 0.62) setPx(img, x, y, [180, 170, 150], (n - 0.62) * 0.75);
+  }
   return img;
 }
+
+// ---- texture uploaders ----------------------------------------------------------------------
 
 function texFromImg(img, repeat) {
   if (typeof document === 'undefined') return null;
@@ -794,42 +1250,293 @@ function texFromImg(img, repeat) {
   return t;
 }
 
+/**
+ * PROP-32: Builds alpha-coverage-preserving mipmap chain for foliage so distance mipmaps
+ * never shimmer or thin out under alphaTest.
+ */
+export function buildAlphaPreservingMipmaps(img, alphaRef = 128) {
+  const mips = [];
+  let w = img.w, h = img.h;
+  let cur = new Uint8Array(img.data);
+  mips.push({ data: cur, width: w, height: h });
+
+  let baseOpaque = 0;
+  for (let i = 3; i < cur.length; i += 4) if (cur[i] >= alphaRef) baseOpaque++;
+  const targetCov = baseOpaque / (w * h);
+
+  while (w > 1 || h > 1) {
+    const nw = Math.max(1, w >> 1);
+    const nh = Math.max(1, h >> 1);
+    const next = new Uint8Array(nw * nh * 4);
+    const rawAlpha = new Float32Array(nw * nh);
+    for (let y = 0; y < nh; y++) {
+      const sy0 = Math.min(h - 1, y * 2), sy1 = Math.min(h - 1, sy0 + 1);
+      for (let x = 0; x < nw; x++) {
+        const sx0 = Math.min(w - 1, x * 2), sx1 = Math.min(w - 1, sx0 + 1);
+        const idxs = [
+          (sy0 * w + sx0) * 4, (sy0 * w + sx1) * 4,
+          (sy1 * w + sx0) * 4, (sy1 * w + sx1) * 4
+        ];
+        let r = 0, g = 0, b = 0, aSum = 0, wSum = 0;
+        for (let k = 0; k < 4; k++) {
+          const ii = idxs[k];
+          const a = cur[ii + 3];
+          aSum += a;
+          if (a > 0) {
+            r += cur[ii] * a; g += cur[ii + 1] * a; b += cur[ii + 2] * a; wSum += a;
+          }
+        }
+        const oi = (y * nw + x) * 4;
+        if (wSum > 0) {
+          next[oi] = Math.round(r / wSum);
+          next[oi + 1] = Math.round(g / wSum);
+          next[oi + 2] = Math.round(b / wSum);
+        } else {
+          next[oi] = cur[idxs[0]]; next[oi + 1] = cur[idxs[0] + 1]; next[oi + 2] = cur[idxs[0] + 2];
+        }
+        rawAlpha[y * nw + x] = aSum * 0.25;
+      }
+    }
+    // Binary search alpha scale so coverage at alphaRef matches level 0 targetCov
+    let lo = 0.5, hi = 2.6, bestScale = 1.0;
+    for (let it = 0; it < 7; it++) {
+      const mid = (lo + hi) * 0.5;
+      let cnt = 0;
+      for (let i = 0; i < rawAlpha.length; i++) if (rawAlpha[i] * mid >= alphaRef) cnt++;
+      const cov = cnt / rawAlpha.length;
+      bestScale = mid;
+      if (cov < targetCov) lo = mid; else hi = mid;
+    }
+    for (let i = 0; i < rawAlpha.length; i++) {
+      next[i * 4 + 3] = Math.max(0, Math.min(255, Math.round(rawAlpha[i] * bestScale)));
+    }
+    mips.push({ data: next, width: nw, height: nh });
+    cur = next; w = nw; h = nh;
+  }
+  return mips;
+}
+
+function texFromFoliageAlphaMip(img) {
+  if (typeof document === 'undefined') return null;
+  const mips = buildAlphaPreservingMipmaps(img, 128);
+  const t = new THREE.DataTexture(mips[0].data, img.w, img.h, THREE.RGBAFormat);
+  const p = registry.PSXPipeline;
+  const maxAniso = (p && typeof p.getMaxAnisotropy === 'function') ? p.getMaxAnisotropy() : 8;
+  t.mipmaps = mips;
+  t.generateMipmaps = false;
+  t.magFilter = THREE.NearestFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.wrapS = THREE.ClampToEdgeWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  t.anisotropy = Math.min(4, maxAniso);
+  t.flipY = true;
+  t.needsUpdate = true;
+  own.add(t);
+  return t;
+}
+
+/**
+ * PROP-34: Generates grayscale bumpMap & specularMap CanvasTextures directly from img.hf / img.specMask.
+ */
+function mapsFromHeightfield(img, opts = {}) {
+  if (typeof document === 'undefined' || !img || !img.hf) return { bumpMap: null, specularMap: null };
+  const { w, h, hf, specMask } = img;
+  const repeat = opts.repeat !== false;
+  const bumpImg = newImg(w, h);
+  const specImg = newImg(w, h);
+  const sBase = opts.specBase != null ? opts.specBase : 0.25;
+  const sGain = opts.specGain != null ? opts.specGain : 0.55;
+  for (let i = 0; i < w * h; i++) {
+    const bv = Math.max(0, Math.min(255, Math.round(hf[i] * 255)));
+    const sv = specMask
+      ? Math.max(0, Math.min(255, Math.round(specMask[i] * 255)))
+      : Math.max(0, Math.min(255, Math.round((sBase + (1.0 - hf[i]) * sGain) * 255)));
+    const p = i * 4;
+    bumpImg.data[p] = bv; bumpImg.data[p + 1] = bv; bumpImg.data[p + 2] = bv; bumpImg.data[p + 3] = 255;
+    specImg.data[p] = sv; specImg.data[p + 1] = sv; specImg.data[p + 2] = sv; specImg.data[p + 3] = 255;
+  }
+  return {
+    bumpMap: texFromImg(bumpImg, repeat),
+    specularMap: texFromImg(specImg, repeat)
+  };
+}
+
+/** PROP-57: 2x2 consolidated door atlas (TL=shop, TR=house, BL=lobby, BR=garage) -> 1 draw call per chunk. */
+function paintDoorAtlas() {
+  const S = 128;
+  const img = newImg(S * 2, S * 2);
+  const cells = [
+    [paintDoor('shop', S, S), 0, 0],
+    [paintDoor('house', S, S), S, 0],
+    [paintDoor('lobby', S, S), 0, S],
+    [paintDoor('garage', S, S), S, S],
+  ];
+  for (const [sub, ox, oy] of cells) {
+    for (let y = 0; y < S; y++) {
+      const srcOff = y * S * 4;
+      const dstOff = ((oy + y) * (S * 2) + ox) * 4;
+      img.data.set(sub.data.subarray(srcOff, srcOff + S * 4), dstOff);
+    }
+  }
+  return img;
+}
+
 /** @param {any} tf texture factory from psx_pipeline, or null in headless tests */
 export function createOpenMaterials(tf) {
   const vc = { vertexColors: true };
-  const facade = (kind) => texFromImg(paintFacade(kind, 128), true);
-  const facadeEmissive = (kind) => texFromImg(paintFacadeEmissive(kind, 128), true);
-  const propsTex = texFromImg(paintProps(64), true);
-  const waterTex = texFromImg(paintWater(256), true);
+  const glassImg = paintFacade('glass');
+  const officeImg = paintFacade('office');
+  const houseImg = paintFacade('house');
+  const sidingImg = paintFacade('siding');
+  const metalImg = paintFacade('metal');
+  const woodImg = paintFacade('wood');
+  const concreteImg = paintConcrete(128);
+  const roofImg = paintRoof(128);
+  const shinglesImg = paintShingles(128);
+  const sidewalkImg = paintSidewalk(128);
+  const avenueImg = paintMultiLaneAsphalt('avenue', 256);
+  const highwayImg = paintMultiLaneAsphalt('highway', 512);
+  const junctionImg = paintPlainAsphalt(256);
+  const waterImg = paintWater(256);
+  const barkImg = paintBark(128);
+  const parkedImg = paintParkedCar(128);
+
+  const glassMaps = mapsFromHeightfield(glassImg);
+  const metalMaps = mapsFromHeightfield(metalImg, { specBase: 0.32, specGain: 0.45 });
+  const concreteMaps = mapsFromHeightfield(concreteImg, { specBase: 0.12, specGain: 0.18 });
+  const roofMaps = mapsFromHeightfield(roofImg, { specBase: 0.10, specGain: 0.18 });
+  const shinglesMaps = mapsFromHeightfield(shinglesImg, { specBase: 0.12, specGain: 0.22 });
+  const sidewalkMaps = mapsFromHeightfield(sidewalkImg, { specBase: 0.14, specGain: 0.22 });
+  const avenueMaps = mapsFromHeightfield(avenueImg);
+  const highwayMaps = mapsFromHeightfield(highwayImg);
+  const junctionMaps = mapsFromHeightfield(junctionImg, { specBase: 0.20, specGain: 0.24 });
+  const waterMaps = mapsFromHeightfield(waterImg, { specBase: 0.65, specGain: 0.35 });
+  const barkMaps = mapsFromHeightfield(barkImg, { specBase: 0.06, specGain: 0.10 });
+  const parkedMaps = mapsFromHeightfield(parkedImg, { specBase: 0.55, specGain: 0.35 });
+
+  const propsTex = texFromImg(paintProps(128), true);
+  const waterTex = texFromImg(waterImg, true);
   if (waterTex) waterTex.repeat.set(70, 70);
+  if (waterMaps.bumpMap) waterMaps.bumpMap.repeat.set(70, 70);
+  if (waterMaps.specularMap) waterMaps.specularMap.repeat.set(70, 70);
+
   const mats = {
-    terrain: makeMat({ map: texFromImg(paintGround(256), true), ...vc }),
-    // the same asphalt (lanes, edge lines, wear) as the other maps' roads
-    road: makeMat({ map: tf && tf.asphalt ? tf.asphalt : null, color: tf && tf.asphalt ? 0xffffff : 0x46484c, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    avenueRoad: makeMat({ map: texFromImg(paintMultiLaneAsphalt('avenue', 256), true), color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    highwayRoad: makeMat({ map: texFromImg(paintMultiLaneAsphalt('highway', 256), true), color: 0xffffff, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    // tinted to the road asphalt's average tone (~59 grey); 0x909094 left every crossing a dark patch
-    junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
-    dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    glass: makeMat({ map: facade('glass'), emissiveMap: facadeEmissive('glass'), emissive: 0x000000, ...vc }),
-    office: makeMat({ map: facade('office'), emissiveMap: facadeEmissive('office'), emissive: 0x000000, ...vc }),
-    house: makeMat({ map: facade('house'), emissiveMap: facadeEmissive('house'), emissive: 0x000000, ...vc }),
-    siding: makeMat({ map: facade('siding'), ...vc }),
-    metal: makeMat({ map: facade('metal'), ...vc }),
-    wood: makeMat({ map: facade('wood'), ...vc }),
-    concrete: makeMat({ map: texFromImg(paintConcrete(128), true), ...vc }),
-    roof: makeMat({ map: texFromImg(paintRoof(128), true), ...vc, side: THREE.DoubleSide }),
+    terrain: makeMat({ map: texFromImg(paintGround(256), true), macroNoise: true, ...vc }),
+    road: makeMat({
+      map: tf && tf.asphalt ? tf.asphalt : null,
+      color: tf && tf.asphalt ? 0xffffff : 0x46484c,
+      usePhong: true, shininess: 24, specular: 0x3a4048,
+      bumpMap: junctionMaps.bumpMap, bumpScale: 0.05, specularMap: junctionMaps.specularMap,
+      wetResponsive: true, envReflect: 0.05, macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }),
+    avenueRoad: makeMat({
+      map: texFromImg(avenueImg, true), color: 0xffffff,
+      usePhong: true, shininess: 26, specular: 0x3c424a,
+      bumpMap: avenueMaps.bumpMap, bumpScale: 0.05, specularMap: avenueMaps.specularMap,
+      wetResponsive: true, envReflect: 0.05, macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }),
+    highwayRoad: makeMat({
+      map: texFromImg(highwayImg, true), color: 0xffffff,
+      usePhong: true, shininess: 28, specular: 0x40464e,
+      bumpMap: highwayMaps.bumpMap, bumpScale: 0.05, specularMap: highwayMaps.specularMap,
+      wetResponsive: true, envReflect: 0.06, macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }),
+    junction: makeMat({
+      map: texFromImg(junctionImg, true), color: 0xc0c0c2,
+      usePhong: true, shininess: 24, specular: 0x3a4048,
+      bumpMap: junctionMaps.bumpMap, bumpScale: 0.05, specularMap: junctionMaps.specularMap,
+      wetResponsive: true, envReflect: 0.05, macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+    }),
+    dirtRoad: makeMat({
+      map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070,
+      macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }),
+    glass: makeMat({
+      map: texFromImg(glassImg, true),
+      emissiveMap: texFromImg(paintFacadeEmissive('glass'), true),
+      emissive: 0x000000,
+      usePhong: true, shininess: 88, specular: 0xb8d4e8,
+      bumpMap: glassMaps.bumpMap, bumpScale: 0.03, specularMap: glassMaps.specularMap,
+      envReflect: 0.56, facadeWindowHash: 'glass', ...vc
+    }),
+    office: makeMat({
+      map: texFromImg(officeImg, true),
+      emissiveMap: texFromImg(paintFacadeEmissive('office'), true),
+      emissive: 0x000000,
+      facadeWindowHash: 'office', ...vc
+    }),
+    house: makeMat({
+      map: texFromImg(houseImg, true),
+      emissiveMap: texFromImg(paintFacadeEmissive('house'), true),
+      emissive: 0x000000,
+      facadeWindowHash: 'house', ...vc
+    }),
+    siding: makeMat({ map: texFromImg(sidingImg, true), ...vc }),
+    metal: makeMat({
+      map: texFromImg(metalImg, true),
+      usePhong: true, shininess: 46, specular: 0x777e86,
+      bumpMap: metalMaps.bumpMap, bumpScale: 0.07, specularMap: metalMaps.specularMap,
+      envReflect: 0.22, ...vc
+    }),
+    wood: makeMat({ map: texFromImg(woodImg, true), ...vc }),
+    concrete: makeMat({
+      map: texFromImg(concreteImg, true),
+      usePhong: true, shininess: 14, specular: 0x333538,
+      bumpMap: concreteMaps.bumpMap, bumpScale: 0.06, specularMap: concreteMaps.specularMap,
+      ...vc
+    }),
+    roof: makeMat({
+      map: texFromImg(roofImg, true),
+      usePhong: true, shininess: 16, specular: 0x323438,
+      bumpMap: roofMaps.bumpMap, bumpScale: 0.07, specularMap: roofMaps.specularMap,
+      wetResponsive: true, envReflect: 0.03, ...vc, side: THREE.DoubleSide
+    }),
+    shingles: makeMat({
+      map: texFromImg(shinglesImg, true),
+      usePhong: true, shininess: 18, specular: 0x383a3e,
+      bumpMap: shinglesMaps.bumpMap, bumpScale: 0.08, specularMap: shinglesMaps.specularMap,
+      wetResponsive: true, envReflect: 0.04, ...vc, side: THREE.DoubleSide
+    }),
     props: makeMat({ map: propsTex, ...vc }),
-    foliage: makeMat({ map: texFromImg(paintFoliage(64), false), ...vc, alphaTest: 0.5, side: THREE.DoubleSide }),
+    bark: makeMat({
+      map: texFromImg(barkImg, true),
+      usePhong: true, shininess: 8, specular: 0x22201c,
+      bumpMap: barkMaps.bumpMap, bumpScale: 0.12, ...vc
+    }),
+    foliage: makeMat({
+      map: texFromFoliageAlphaMip(paintFoliage(128)),
+      ...vc, alphaTest: 0.45, side: THREE.DoubleSide
+    }),
     lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08 }),
-    water: makeMat({ map: waterTex, color: 0xffffff, transparent: true, opacity: 0.86, depthWrite: false }),
+    water: makeMat({
+      map: waterTex, color: 0xffffff,
+      usePhong: true, shininess: 96, specular: 0xc8e4f4,
+      bumpMap: waterMaps.bumpMap, bumpScale: 0.10, specularMap: waterMaps.specularMap,
+      envReflect: 0.62, transparent: true, opacity: 0.86, depthWrite: false
+    }),
   };
-  mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(128), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-  mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
-  mats.parkedCar = makeMat({ map: (tf && tf.metalBody) ? tf.metalBody : texFromImg(paintParkedCar(128), true), ...vc });
-  mats.manhole = makeMat({ map: propsTex, ...vc, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-  // 128x128 per-cell storefront atlas with mipmaps + anisotropy: 4 so grazing views stay crisp
+  mats.sidewalk = makeMat({
+    map: texFromImg(sidewalkImg, true),
+    usePhong: true, shininess: 16, specular: 0x36383c,
+    bumpMap: sidewalkMaps.bumpMap, bumpScale: 0.05, specularMap: sidewalkMaps.specularMap,
+    wetResponsive: true, envReflect: 0.04, ...vc,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+  });
+  const STREET_FADE = [280, 320];
+  mats.paint = makeMat({ map: texFromImg(paintPaint(128), true), ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  mats.street = makeMat({ map: texFromImg(paintGrime(128), true), ...vc, fadeDist: STREET_FADE });
+  mats.parkedCar = makeMat({
+    map: (tf && tf.metalBody) ? tf.metalBody : texFromImg(parkedImg, true),
+    usePhong: true, shininess: 76, specular: 0xaab4c0,
+    bumpMap: parkedMaps.bumpMap, bumpScale: 0.02, specularMap: parkedMaps.specularMap,
+    envReflect: 0.38, fadeDist: STREET_FADE, ...vc
+  });
+  mats.manhole = makeMat({ map: propsTex, ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const shopTex = texFromImg(paintStorefrontAtlas(), true);
   if (shopTex) {
     const p = registry.PSXPipeline;
@@ -840,18 +1547,33 @@ export function createOpenMaterials(tf) {
     shopTex.anisotropy = Math.min(4, maxAniso);
   }
   const facadeOverlayOffset = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
-  mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010, ...facadeOverlayOffset });
-  mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a, ...facadeOverlayOffset });
-  mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc, ...facadeOverlayOffset });
-  mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 64, 64), false), ...vc, ...facadeOverlayOffset });
-  mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a, ...facadeOverlayOffset });
-  mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc, fog: false, side: THREE.DoubleSide });
-  mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc, fog: false, side: THREE.DoubleSide });
-  mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet'), true), ...vc, fog: false, side: THREE.DoubleSide });
-  mats.wall = makeMat({ map: texFromImg(paintWall(64), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.storefront = makeMat({
+    map: shopTex, usePhong: true, shininess: 60, specular: 0x8899aa, envReflect: 0.32,
+    fadeDist: STREET_FADE, ...vc, emissive: 0x2a2010, ...facadeOverlayOffset
+  });
+  mats.doors = makeMat({
+    map: texFromImg(paintDoorAtlas(), false),
+    fadeDist: STREET_FADE, ...vc, emissive: 0x14100a, ...facadeOverlayOffset
+  });
+  mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), fadeDist: STREET_FADE, ...vc, emissive: 0x1a140a, ...facadeOverlayOffset });
+  mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), fadeDist: STREET_FADE, ...vc, ...facadeOverlayOffset });
+  mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 128, 128), false), ...vc, ...facadeOverlayOffset });
+  mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), fadeDist: STREET_FADE, ...vc, emissive: 0x14100a, ...facadeOverlayOffset });
+  // PROP-47/57: Textured LOD2 urban massing material (zero flat grey silhouettes, 1 draw call per LOD2 chunk)
+  mats.urbanMassing = makeMat({
+    map: mats.office.map,
+    emissiveMap: mats.office.emissiveMap,
+    emissive: 0x000000,
+    facadeWindowHash: 'office',
+    ...vc
+  });
+  mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile', 128), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood', 128), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet', 128), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.wall = makeMat({ map: texFromImg(paintWall(128), true), ...vc, fog: false, side: THREE.DoubleSide });
   mats.interiorProps = makeMat({ map: propsTex, ...vc, fog: false });
   mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8, fog: false, side: THREE.DoubleSide });
-  mats.awning = makeMat({ map: texFromImg(paintAwning(32), true), ...vc, side: THREE.DoubleSide });
+  mats.awning = makeMat({ map: texFromImg(paintAwning(128), true), fadeDist: STREET_FADE, ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => makeMat(opts);
   const signs = new Map();
@@ -866,6 +1588,8 @@ export function createOpenMaterials(tf) {
     for (const m of Object.values(mats)) if (m && m.isMaterial) {
       if (m.map && own.has(m.map)) { own.delete(m.map); m.map.dispose(); }
       if (m.emissiveMap && own.has(m.emissiveMap)) { own.delete(m.emissiveMap); m.emissiveMap.dispose(); }
+      if (m.bumpMap && own.has(m.bumpMap)) { own.delete(m.bumpMap); m.bumpMap.dispose(); }
+      if (m.specularMap && own.has(m.specularMap)) { own.delete(m.specularMap); m.specularMap.dispose(); }
       m.dispose();
     }
     for (const m of signs.values()) { if (m.map) m.map.dispose(); m.dispose(); }

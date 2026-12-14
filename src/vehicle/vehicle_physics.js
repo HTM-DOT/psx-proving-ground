@@ -370,6 +370,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.yaw = 0;
       this.pitch = 0;
       this.roll = 0;
+      this.groundNormal = { x: 0, y: 1, z: 0 };
+      this._shadowPitch = 0;
+      this._shadowRoll = 0;
       this.angVel = { x: 0, y: 0, z: 0 };
 
       this.accumulator = 0;
@@ -395,13 +398,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       ];
       this.wheelCompression = [0, 0, 0, 0];
       this.prevWheelCompression = [0, 0, 0, 0];
+      this.wheelEffRest = [s.restLength, s.restLength, s.restLength, s.restLength];
       this.wheelGrounded = [false, false, false, false];
       this.wheelNormalLoad = [0, 0, 0, 0];
       this.wheelVisualStates = [
-        { compression: 0, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 },
-        { compression: 0, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 },
-        { compression: 0, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 },
-        { compression: 0, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 }
+        { compression: 0, effRest: s.restLength, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 },
+        { compression: 0, effRest: s.restLength, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 },
+        { compression: 0, effRest: s.restLength, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 },
+        { compression: 0, effRest: s.restLength, steerAngle: 0, camber: 0, toe: 0, angularVelocity: 0 }
       ];
       this._thermalPayload = { engineTemp: 86, coolantTemp: 84, oilTemp: 90, brakeTemp: 35 };
       this._hingePayload = { hood: 0, doorL: 0, doorR: 0, trunk: 0 };
@@ -800,9 +804,13 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const lift = Math.max(0, this.pos.y - gy - s.halfHeight - s.restLength);
         const k = Math.max(0, 1 - lift / 5);
         sh.visible = k > 0.03;
-        // 0.1 m clears the open world's road ribbons (drawn 0.06 m above the terrain)
-        sh.position.set(this.pos.x, gy + 0.1, this.pos.z);
-        sh.rotation.set(0, this.yaw, 0);
+        // PROP-86: Align contact shadow to terrain slope normal so ramps/hills never clip the shadow quad
+        const sp = this._shadowPitch || 0;
+        const sr = this._shadowRoll || 0;
+        const slopeLift = (Math.abs(sp) + Math.abs(sr)) * 0.14;
+        sh.position.set(this.pos.x, gy + 0.1 + slopeLift, this.pos.z);
+        sh.rotation.order = 'YXZ';
+        sh.rotation.set(sp, this.yaw, sr);
         sh.scale.setScalar(1 + lift * 0.12);
         sh.material.opacity = 0.7 * k;
       }
@@ -1598,6 +1606,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const rideScale = this.tuning ? (this.tuning.rideHeightScale || 1.0) : 1.0;
         const springCollapse = this.springBroken[i] ? 0.52 : 1.0;
         const effRest = s.restLength * rideScale * springCollapse * (1.0 - wDmgS * 0.42 - (this.zones.ROOF || 0) * 0.20);
+        this.wheelEffRest[i] = effRest;
         const effMaxRay = Math.max(effRadius + 0.05, effRest + effRadius);
         const effSpringK = s.springK * (this.springBroken[i] ? 0.40 : 1.0) * (1.0 - wDmgS * 0.30);
 
@@ -1807,7 +1816,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const wDmg = this.wheelDamage[i];
 
         const wSteer = (hp.isFront ? this.steerAngle : 0) + (wDmg * 0.14 * hp.side);
-        wvs.compression = clamp(this.wheelCompression[i] - this.eqComp, -s.restLength * 0.45, s.restLength * 0.65);
+        const effRest = this.wheelEffRest[i] > 0 ? this.wheelEffRest[i] : s.restLength;
+        const maxDrop = effRest * 0.85 + Math.max(0, effRest - s.restLength);
+        const maxBump = s.restLength * 0.65 + Math.max(0, s.restLength - effRest);
+        wvs.compression = clamp((this.wheelCompression[i] - this.eqComp) - (effRest - s.restLength), -maxDrop, maxBump);
+        wvs.effRest = effRest;
         wvs.steerAngle = hp.isFront ? this.steerAngle : 0;
         wvs.camber = wDmg * 0.42 * hp.side;
         wvs.toe = wDmg * 0.28 * hp.side;
@@ -2001,6 +2014,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           // Ascending ramp has normal tilted back (-fwd), so positive pitch tilts nose UP
           targetPitch = clamp(Math.atan2(-nFwd, gny), -0.52, 0.52);
           targetRoll = clamp(Math.atan2(nRight, gny), -0.48, 0.48);
+          this.groundNormal.x = gnx;
+          this.groundNormal.y = gny;
+          this.groundNormal.z = gnz;
+          this._shadowPitch = targetPitch;
+          this._shadowRoll = targetRoll;
           // Smooth vertical climb projection when driving up a ramp
           if (targetPitch > 0.03 && vFwd > 0.8) {
             const desiredVy = vFwd * Math.tan(targetPitch);

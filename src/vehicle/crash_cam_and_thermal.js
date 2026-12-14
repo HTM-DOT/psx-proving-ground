@@ -1,5 +1,6 @@
 import { registry } from '../registry.js';
 import { clamp } from '../shared/math.js';
+import { resolveCameraCollision } from '../shared/camera.js';
 
 /**
  * PSX Cinematic Burnout-Style Crash Camera + Real-Time FLIR Infrared Thermal Vision
@@ -24,6 +25,7 @@ import { clamp } from '../shared/math.js';
     let crashCooldown = 0;
     let crashOrbitAngle = 0;
     const focusPt = { x: 0, y: 1, z: 0 };
+    const _crashDesired = { x: 0, y: 2, z: 0 };
 
     // Letterbox bars + crisp PSX stamp (only visible during crash cam)
     let topBar = null, botBar = null, stampEl = null;
@@ -79,7 +81,7 @@ import { clamp } from '../shared/math.js';
       setBarsVisible(false);
     }
 
-    function stepCrashCam(realDt, playerSim, camera) {
+    function stepCrashCam(realDt, playerSim, camera, track) {
       if (crashCooldown > 0) crashCooldown = Math.max(0, crashCooldown - realDt);
       if (!crashActive) return 1.0;
 
@@ -99,11 +101,13 @@ import { clamp } from '../shared/math.js';
       crashOrbitAngle += realDt * 0.65;
       const dist = 5.4 + Math.sin(crashTimer * 1.2) * 0.6;
       if (camera && camera.position && camera.lookAt) {
-        camera.position.set(
-          focusPt.x + Math.sin(crashOrbitAngle) * dist,
-          Math.max(1.1, focusPt.y + 1.55),
-          focusPt.z + Math.cos(crashOrbitAngle) * dist
-        );
+        _crashDesired.x = focusPt.x + Math.sin(crashOrbitAngle) * dist;
+        _crashDesired.y = Math.max(1.1, focusPt.y + 1.55);
+        _crashDesired.z = focusPt.z + Math.cos(crashOrbitAngle) * dist;
+        if (track) {
+          resolveCameraCollision(focusPt, _crashDesired, track, { minClearance: 0.65, keepOut: 1.8 });
+        }
+        camera.position.set(_crashDesired.x, _crashDesired.y, _crashDesired.z);
         camera.lookAt(focusPt.x, focusPt.y, focusPt.z);
       }
 

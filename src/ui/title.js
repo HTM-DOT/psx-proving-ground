@@ -67,5 +67,6 @@ export function createTitleScreen(h) {
   }
   window.addEventListener('keydown', onKey, true);
   state.close = close;
+  state.refresh = refresh;
   return state;
 }

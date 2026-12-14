@@ -134,14 +134,34 @@ import { registry } from '../registry.js';
     }
 
     let current = WEATHER_PRESETS.day;
+    let rainActive = false;
+    const effective = Object.assign({}, WEATHER_PRESETS.day);
+
+    function syncEffective() {
+      Object.assign(effective, current);
+      effective.rain = Boolean(rainActive || current.rain);
+      if (effective.rain) {
+        effective.headlights = true;
+        effective.gripScale = Math.min(current.gripScale, 0.72);
+      }
+      return effective;
+    }
+
+    function setRainActive(on) {
+      rainActive = Boolean(on);
+      syncEffective();
+      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
+      return effective;
+    }
 
     function apply(weatherId) {
       const p = WEATHER_PRESETS[weatherId] || WEATHER_PRESETS.day;
       current = p;
+      syncEffective();
       if (indoorMode) {
         if (scene) scene.userData.weatherPreset = p.id;
         rainCanvas.style.display = 'none';
-        return p;
+        return effective;
       }
       if (scene) {
         if (scene.background && scene.background.setHex) scene.background.setHex(p.sky);
@@ -176,20 +196,20 @@ import { registry } from '../registry.js';
         lights.hemi.groundColor.setHex(p.hemiGround);
         lights.hemi.intensity = p.hemiIntensity;
       }
-      rainCanvas.style.display = (p.rain && !indoorMode) ? 'block' : 'none';
-      return p;
+      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
+      return effective;
     }
 
     let indoorMode = false;
     function setIndoorMode(on) {
       const wasIndoor = indoorMode;
       indoorMode = !!on;
-      rainCanvas.style.display = (current.rain && !indoorMode) ? 'block' : 'none';
+      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
       if (wasIndoor && !indoorMode && current) apply(current.id);
     }
 
     function update(dt, speedKmh) {
-      if (!current.rain || indoorMode) return;
+      if (!effective.rain || indoorMode) return;
       rctx.clearRect(0, 0, RW, RH);
       rctx.strokeStyle = 'rgba(195, 218, 238, 0.52)';
       rctx.lineWidth = 1;
@@ -215,9 +235,11 @@ import { registry } from '../registry.js';
     return {
       PRESETS: WEATHER_PRESETS,
       apply: apply,
+      setRainActive: setRainActive,
+      isRainActive: function () { return effective.rain; },
       update: update,
       setIndoorMode: setIndoorMode,
-      getCurrent: function () { return current; }
+      getCurrent: function () { return effective; }
     };
   }
 
@@ -337,6 +359,7 @@ import { registry } from '../registry.js';
       { label: 'SUNSET', value: 'sunset' },
       { label: 'NIGHT', value: 'night' },
       { label: 'AUTO CYCLE', value: 'auto' },
+      { label: 'DENSE FOG', value: 'fog' },
       { label: 'HEAVY RAIN', value: 'rain' }
     ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); });
 
@@ -501,7 +524,8 @@ import { registry } from '../registry.js';
         transmissionMode: state.transmissionMode || 'auto',
         paintColor: state.paintColor,
         rideHeightScale: state.rideHeightScale || 1.0,
-        tireCompound: state.tireCompound || 'street'
+        tireCompound: state.tireCompound || 'street',
+        engineSwap: state.engineSwap || 'stock'
       };
       if (state.worldSeed != null && document.activeElement !== seedInput) seedInput.value = String(state.worldSeed);
       const keys = Object.keys(mapKeys);
@@ -511,7 +535,11 @@ import { registry } from '../registry.js';
         if (!list) continue;
         const valStr = String(mapKeys[k]);
         for (let j = 0; j < list.length; j++) {
-          list[j].classList.toggle('sb-active', list[j].dataset.val === valStr);
+          if (k === 'weather' && list[j].dataset.val === 'rain') {
+            list[j].classList.toggle('sb-active', Boolean(state.rainActive));
+          } else {
+            list[j].classList.toggle('sb-active', list[j].dataset.val === valStr);
+          }
         }
       }
       const vList = btnGroups.visionModes;

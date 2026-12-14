@@ -23,6 +23,30 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
   let maxAnisotropy = 8;
   const sharedSnapRes = new THREE.Vector2(DEFAULT_SNAP_X, DEFAULT_SNAP_Y);
+  // PROP-35 / PROP-36 / PROP-38: Shared reactive atmosphere uniforms (zero per-frame allocations)
+  const sharedSkyTop = new THREE.Color(0x6d8db4);
+  const sharedSkyHorizon = new THREE.Color(0x9fb3c4);
+  const sharedWetness = { value: 0.0 };
+  const sharedNightFactor = { value: 0.0 };
+  const sharedNightAmbient = new THREE.Color(0x1b2436);
+
+  function setAtmosphereUniforms(opts) {
+    if (!opts) return;
+    if (opts.skyTop) {
+      if (opts.skyTop.isColor) sharedSkyTop.copy(opts.skyTop);
+      else if (typeof opts.skyTop === 'number') sharedSkyTop.setHex(opts.skyTop);
+    }
+    if (opts.skyHorizon) {
+      if (opts.skyHorizon.isColor) sharedSkyHorizon.copy(opts.skyHorizon);
+      else if (typeof opts.skyHorizon === 'number') sharedSkyHorizon.setHex(opts.skyHorizon);
+    }
+    if (typeof opts.wetness === 'number') {
+      sharedWetness.value = Math.max(0, Math.min(1, opts.wetness));
+    }
+    if (typeof opts.nightFactor === 'number') {
+      sharedNightFactor.value = Math.max(0, Math.min(1, opts.nightFactor));
+    }
+  }
 
   function setMaxAnisotropy(n) {
     maxAnisotropy = Math.max(1, Math.min(8, Math.floor(n || 8)));
@@ -146,23 +170,51 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     const camera = new THREE.PerspectiveCamera(58, DEFAULT_WIDTH / DEFAULT_HEIGHT, 0.35, 750);
     camera.position.set(0, 5.5, 72);
 
-    // Warm directional afternoon sun with real PCFSoft shadow map
+    // PROP-21 / PROP-26 / PROP-27: 2-Cascade Directional Shadow Maps with fixed 260 m solar standoff & >=18 deg clamp
+    const CSM_NEAR_HALF = 40;
+    const CSM_FAR_HALF = 140;
+    const CSM_FWD_BIAS = 0.55;
+    const SUN_DIST = 260.0;
+    const MIN_SHADOW_ELEV_RAD = (18.0 * Math.PI) / 180.0;
+
     const sunLight = new THREE.DirectionalLight(PALETTE.sunKey, 0.98);
-    sunLight.position.set(78, 180, 52);
+    sunLight.position.set(100, 231, 67);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 1024;
     sunLight.shadow.mapSize.height = 1024;
-    sunLight.shadow.bias = -0.0008;
-    sunLight.shadow.normalBias = 0.04;
+    sunLight.shadow.bias = -0.00055;
+    sunLight.shadow.normalBias = 0.032;
     sunLight.shadow.camera.near = 10;
-    sunLight.shadow.camera.far = 440;
-    sunLight.shadow.camera.left = -70;
-    sunLight.shadow.camera.right = 70;
-    sunLight.shadow.camera.top = 70;
-    sunLight.shadow.camera.bottom = -70;
+    sunLight.shadow.camera.far = 640;
+    sunLight.shadow.camera.left = -CSM_NEAR_HALF;
+    sunLight.shadow.camera.right = CSM_NEAR_HALF;
+    sunLight.shadow.camera.top = CSM_NEAR_HALF;
+    sunLight.shadow.camera.bottom = -CSM_NEAR_HALF;
     sunLight.shadow.camera.updateProjectionMatrix();
     scene.add(sunLight);
     scene.add(sunLight.target);
+
+    // Cascade 1 shadow-only directional light (intensity 0 so it never double-lights; sampled in shader for 45-240 m)
+    const sunLightFar = new THREE.DirectionalLight(PALETTE.sunKey, 0.0);
+    sunLightFar.position.set(145, 335, 97);
+    sunLightFar.castShadow = true;
+    sunLightFar.shadow.mapSize.width = 1024;
+    sunLightFar.shadow.mapSize.height = 1024;
+    sunLightFar.shadow.bias = -0.0010;
+    sunLightFar.shadow.normalBias = 0.075;
+    sunLightFar.shadow.camera.near = 10;
+    sunLightFar.shadow.camera.far = 840;
+    sunLightFar.shadow.camera.left = -CSM_FAR_HALF;
+    sunLightFar.shadow.camera.right = CSM_FAR_HALF;
+    sunLightFar.shadow.camera.top = CSM_FAR_HALF;
+    sunLightFar.shadow.camera.bottom = -CSM_FAR_HALF;
+    sunLightFar.shadow.camera.updateProjectionMatrix();
+    scene.add(sunLightFar);
+    scene.add(sunLightFar.target);
+    scene.userData.shadowFocus = { x: 0, z: 0, radius: CSM_FAR_HALF, maxShadowThrow: 60 };
+    scene.userData.sunShadowDist = SUN_DIST;
+    scene.userData.sunShadowElevDeg = 60;
+    scene.userData.sunShadowFade = 1.0;
 
     // Cool sky / warm earth hemisphere bounce (balanced to avoid blown-out facades)
     const hemiLight = new THREE.HemisphereLight(PALETTE.hemiSky, PALETTE.hemiGround, 0.56);
@@ -173,39 +225,97 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     rimLight.position.set(-68, 44, -82);
     scene.add(rimLight);
 
-    const _sunDir = new THREE.Vector3();
-    const _sunRight = new THREE.Vector3();
-    const _sunUp = new THREE.Vector3();
-    const _worldUp = new THREE.Vector3(0, 1, 0);
+    const _camFwd = new THREE.Vector3();
+    const _snapLightSpace = new THREE.Vector3();
 
-    function updateSunShadow(focusX, focusY, focusZ) {
+    // PROP-28: Texel snapping in real shadow.camera.matrixWorldInverse space + 1.0 m Z quantization
+    function snapCascade(light, bx, by, bz, ox, oy, oz) {
+      const sc = light.shadow.camera;
+      light.target.position.set(bx, by, bz);
+      light.position.set(bx + ox, by + oy, bz + oz);
+      light.target.updateMatrixWorld(true);
+      light.updateMatrixWorld(true);
+      sc.position.setFromMatrixPosition(light.matrixWorld);
+      sc.lookAt(light.target.position);
+      sc.updateMatrixWorld(true);
+
+      const frustumW = sc.right - sc.left;
+      const texel = frustumW / Math.max(1, light.shadow.mapSize.width);
+      _snapLightSpace.set(bx, by, bz).applyMatrix4(sc.matrixWorldInverse);
+      _snapLightSpace.x = Math.round(_snapLightSpace.x / texel) * texel;
+      _snapLightSpace.y = Math.round(_snapLightSpace.y / texel) * texel;
+      _snapLightSpace.z = Math.round(_snapLightSpace.z);
+      _snapLightSpace.applyMatrix4(sc.matrixWorld);
+
+      light.target.position.copy(_snapLightSpace);
+      light.position.set(_snapLightSpace.x + ox, _snapLightSpace.y + oy, _snapLightSpace.z + oz);
+      light.target.updateMatrixWorld(true);
+      light.updateMatrixWorld(true);
+      sc.position.setFromMatrixPosition(light.matrixWorld);
+      sc.lookAt(light.target.position);
+      sc.updateMatrixWorld(true);
+    }
+
+    function updateSunShadow(focusX, focusY, focusZ, fwdX, fwdZ) {
       const off = scene.userData.sunOffset;
-      const ox = off ? off.x : 78;
-      const oy = off ? off.y : 180;
-      const oz = off ? off.z : 52;
+      const rawOx = off ? off.x : 78;
+      const rawOy = off ? off.y : 180;
+      const rawOz = off ? off.z : 52;
       const fx = focusX || 0, fy = focusY || 0, fz = focusZ || 0;
-      // Snap focus point to exact shadow-map texel grid in light space to eliminate shadow swimming
-      _sunDir.set(ox, oy, oz).normalize();
-      _sunRight.crossVectors(_worldUp, _sunDir);
-      if (_sunRight.lengthSq() < 1e-5) _sunRight.set(1, 0, 0);
-      else _sunRight.normalize();
-      _sunUp.crossVectors(_sunDir, _sunRight).normalize();
 
-      const frustumW = sunLight.shadow.camera.right - sunLight.shadow.camera.left;
-      const texel = frustumW / Math.max(1, sunLight.shadow.mapSize.width);
-      const pRight = fx * _sunRight.x + fy * _sunRight.y + fz * _sunRight.z;
-      const pUp = fx * _sunUp.x + fy * _sunUp.y + fz * _sunUp.z;
-      const pFwd = fx * _sunDir.x + fy * _sunDir.y + fz * _sunDir.z;
-      const sRight = Math.round(pRight / texel) * texel;
-      const sUp = Math.round(pUp / texel) * texel;
+      // PROP-26 & PROP-27: Normalize solar orbit to constant SUN_DIST = 260 m and clamp shadow elevation >= 18 deg
+      const rawHoriz = Math.hypot(rawOx, rawOz);
+      const rawElev = Math.atan2(rawOy, Math.max(1e-4, rawHoriz));
+      const shadowElev = Math.max(MIN_SHADOW_ELEV_RAD, rawElev);
+      const cosE = Math.cos(shadowElev);
+      const sinE = Math.sin(shadowElev);
+      const azX = rawHoriz > 1e-4 ? (rawOx / rawHoriz) : 0.832;
+      const azZ = rawHoriz > 1e-4 ? (rawOz / rawHoriz) : 0.555;
+      const ox = azX * cosE * SUN_DIST;
+      const oy = sinE * SUN_DIST;
+      const oz = azZ * cosE * SUN_DIST;
 
-      const sx = _sunRight.x * sRight + _sunUp.x * sUp + _sunDir.x * pFwd;
-      const sy = _sunRight.y * sRight + _sunUp.y * sUp + _sunDir.y * pFwd;
-      const sz = _sunRight.z * sRight + _sunUp.z * sUp + _sunDir.z * pFwd;
+      scene.userData.sunShadowDist = SUN_DIST;
+      scene.userData.sunShadowElevDeg = (shadowElev * 180.0) / Math.PI;
+      const twilightFade = Math.max(0.18, Math.min(1.0, (rawElev - 0.08) / (MIN_SHADOW_ELEV_RAD - 0.08)));
+      scene.userData.sunShadowFade = twilightFade;
 
-      sunLight.target.position.set(sx, sy, sz);
-      sunLight.position.set(sx + ox, sy + oy, sz + oz);
-      sunLight.target.updateMatrixWorld();
+      // PROP-27: Adaptive normalBias proportional to texel size & solar elevation angle
+      const texel0 = (2.0 * CSM_NEAR_HALF) / Math.max(1, sunLight.shadow.mapSize.width);
+      const texel1 = (2.0 * CSM_FAR_HALF) / Math.max(1, sunLightFar.shadow.mapSize.width);
+      sunLight.shadow.normalBias = texel0 * (0.28 + 0.16 * (1.0 - sinE));
+      sunLightFar.shadow.normalBias = texel1 * (0.26 + 0.14 * (1.0 - sinE));
+
+      // PROP-22: Derive camera horizontal forward direction for +0.55 * halfExtent forward bias
+      let dirX = fwdX, dirZ = fwdZ;
+      if (typeof dirX !== 'number' || typeof dirZ !== 'number') {
+        camera.getWorldDirection(_camFwd);
+        dirX = _camFwd.x;
+        dirZ = _camFwd.z;
+      }
+      const dl = Math.hypot(dirX, dirZ);
+      if (dl > 1e-4) { dirX /= dl; dirZ /= dl; }
+      else { dirX = 0; dirZ = -1; }
+
+      // Cascade 0 (near: 0-55 m, crisp vehicles/NPCs/furniture)
+      const bias0 = CSM_FWD_BIAS * CSM_NEAR_HALF;
+      snapCascade(sunLight, fx + dirX * bias0, fy, fz + dirZ * bias0, ox, oy, oz);
+
+      // Cascade 1 (far: 45-240 m, buildings/trees/overpasses)
+      const bias1 = CSM_FWD_BIAS * CSM_FAR_HALF;
+      const c1x = fx + dirX * bias1;
+      const c1z = fz + dirZ * bias1;
+      snapCascade(sunLightFar, c1x, fy, c1z, ox * 1.45, oy * 1.45, oz * 1.45);
+
+      const sf = scene.userData.shadowFocus;
+      if (sf) {
+        sf.x = c1x;
+        sf.z = c1z;
+        sf.radius = CSM_FAR_HALF;
+        const sunH = Math.max(20, Math.abs(oy));
+        const sunHoriz = Math.hypot(ox, oz);
+        sf.maxShadowThrow = Math.min(96, Math.max(40, (sunHoriz / sunH) * 45 + 24));
+      }
     }
 
     function setResolution(w, h) {
@@ -233,7 +343,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       renderer: renderer,
       scene: scene,
       camera: camera,
-      lights: { sun: sunLight, hemi: hemiLight, rim: rimLight },
+      lights: { sun: sunLight, sunFar: sunLightFar, hemi: hemiLight, rim: rimLight },
       setResolution: setResolution,
       syncViewportAspect: syncViewportAspect,
       updateSunShadow: updateSunShadow,
@@ -1185,31 +1295,63 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     return textures;
   }
 
-  // GLSL 4x4 ordered Bayer dithering helper (WebGL1 & WebGL2 safe)
+  // PROP-44: Branchless GLSL 4x4 ordered Bayer dithering helper (zero branches, WebGL1 & WebGL2 safe)
   const BAYER_GLSL = [
     'float psxBayer4x4(vec2 p) {',
     '  vec2 c = floor(mod(p, 4.0));',
-    '  float x = c.x;',
-    '  float y = c.y;',
-    '  float idx = y * 4.0 + x;',
-    '  if (idx < 0.5) return 0.0 / 16.0;',
-    '  if (idx < 1.5) return 8.0 / 16.0;',
-    '  if (idx < 2.5) return 2.0 / 16.0;',
-    '  if (idx < 3.5) return 10.0 / 16.0;',
-    '  if (idx < 4.5) return 12.0 / 16.0;',
-    '  if (idx < 5.5) return 4.0 / 16.0;',
-    '  if (idx < 6.5) return 14.0 / 16.0;',
-    '  if (idx < 7.5) return 6.0 / 16.0;',
-    '  if (idx < 8.5) return 3.0 / 16.0;',
-    '  if (idx < 9.5) return 11.0 / 16.0;',
-    '  if (idx < 10.5) return 1.0 / 16.0;',
-    '  if (idx < 11.5) return 9.0 / 16.0;',
-    '  if (idx < 12.5) return 15.0 / 16.0;',
-    '  if (idx < 13.5) return 7.0 / 16.0;',
-    '  if (idx < 14.5) return 13.0 / 16.0;',
-    '  return 5.0 / 16.0;',
+    '  vec2 b0 = mod(c, 2.0);',
+    '  vec2 b1 = floor(c * 0.5);',
+    '  float x0 = abs(b0.x - b0.y);',
+    '  float x1 = abs(b1.x - b1.y);',
+    '  return (x0 * 8.0 + b0.y * 4.0 + x1 * 2.0 + b1.y) / 16.0;',
     '}'
   ].join('\n');
+
+  const MACRO_NOISE_GLSL = [
+    'float psxHash2(vec2 p) {',
+    '  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);',
+    '}',
+    'float psxVNoise(vec2 p) {',
+    '  vec2 i = floor(p);',
+    '  vec2 f = fract(p);',
+    '  f = f * f * (3.0 - 2.0 * f);',
+    '  return mix(',
+    '    mix(psxHash2(i), psxHash2(i + vec2(1.0, 0.0)), f.x),',
+    '    mix(psxHash2(i + vec2(0.0, 1.0)), psxHash2(i + vec2(1.0, 1.0)), f.x),',
+    '    f.y',
+    '  );',
+    '}'
+  ].join('\n');
+
+  /**
+   * PROP-45: Injects unified 5-bit Bayer dithering into non-snapped atmospheric materials
+   * (sky dome, horizon silhouette rings, clouds, rain/spray) for cohesive PSX output.
+   */
+  function applyPSXDitherToMaterial(mat, cacheTag) {
+    if (!mat) return mat;
+    const prevKey = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey.bind(mat) : null;
+    const prevCompile = typeof mat.onBeforeCompile === 'function' ? mat.onBeforeCompile.bind(mat) : null;
+    mat.customProgramCacheKey = function () {
+      return (prevKey ? prevKey() : '') + '_psx_bayer5_' + (cacheTag || 'atmo');
+    };
+    mat.onBeforeCompile = function (shader, renderer) {
+      if (prevCompile) prevCompile(shader, renderer);
+      if (shader.fragmentShader.indexOf('psxBayer4x4') < 0) {
+        shader.fragmentShader = BAYER_GLSL + '\n' + shader.fragmentShader;
+      }
+      if (shader.fragmentShader.indexOf('#include <dithering_fragment>') >= 0) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          [
+            '#include <dithering_fragment>',
+            'float psxAtmoDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
+            'gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxAtmoDither + 0.5) / 31.0, 0.0, 1.0);'
+          ].join('\n')
+        );
+      }
+    };
+    return mat;
+  }
 
   /**
    * Creates a PSX-styled MeshLambertMaterial or MeshPhongMaterial with
@@ -1235,10 +1377,16 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     if (o.polygonOffsetFactor !== undefined) params.polygonOffsetFactor = o.polygonOffsetFactor;
     if (o.polygonOffsetUnits !== undefined) params.polygonOffsetUnits = o.polygonOffsetUnits;
 
-    const usePhong = Boolean(o.usePhong || o.shininess !== undefined || o.specular !== undefined);
+    const usePhong = Boolean(
+      o.usePhong || o.shininess !== undefined || o.specular !== undefined ||
+      o.bumpMap !== undefined || o.specularMap !== undefined
+    );
     if (usePhong) {
       if (o.shininess !== undefined) params.shininess = o.shininess;
       if (o.specular !== undefined) params.specular = o.specular;
+      if (o.bumpMap !== undefined) params.bumpMap = o.bumpMap;
+      if (o.bumpScale !== undefined) params.bumpScale = o.bumpScale;
+      if (o.specularMap !== undefined) params.specularMap = o.specularMap;
     }
 
     const mat = usePhong
@@ -1248,20 +1396,98 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     const hasCustomSnap = typeof o.snapX === 'number' || typeof o.snapY === 'number';
     const snapX = typeof o.snapX === 'number' ? o.snapX : DEFAULT_SNAP_X;
     const snapY = typeof o.snapY === 'number' ? o.snapY : DEFAULT_SNAP_Y;
+    const useInstFade = Boolean(o.instanceFade);
+    const useInstFaceUv = Boolean(o.instanceFaceUv);
+    const envReflect = typeof o.envReflect === 'number' ? o.envReflect : 0.0;
+    const useWetResponsive = Boolean(o.wetResponsive);
+    const useEnvReflect = envReflect > 0.001 || useWetResponsive;
+    const facadeHashKind = o.facadeWindowHash || null;
+    const useFacadeHash = Boolean(facadeHashKind);
+    const useMacroNoise = Boolean(o.macroNoise);
+    const fadeDist = (Array.isArray(o.fadeDist) && o.fadeDist.length === 2) ? o.fadeDist : null;
+    const useDistFade = Boolean(fadeDist);
+    const needWorldPos = useEnvReflect || useFacadeHash || useMacroNoise;
+    const warmBias = facadeHashKind === 'house' ? 0.85 : (facadeHashKind === 'glass' ? 0.38 : 0.58);
+
+    mat.userData = Object.assign({}, mat.userData, {
+      psxEnvReflect: envReflect,
+      psxWetResponsive: useWetResponsive,
+      psxFacadeWindowHash: facadeHashKind,
+      psxMacroNoise: useMacroNoise,
+      psxFadeDist: fadeDist
+    });
 
     mat.customProgramCacheKey = function () {
-      return hasCustomSnap ? ('psx_snap_' + snapX + '_' + snapY + '_bayer5') : 'psx_snap_shared_bayer5';
+      return (hasCustomSnap ? ('psx_snap_' + snapX + '_' + snapY + '_bayer5_csm2') : 'psx_snap_shared_bayer5_csm2')
+        + (useInstFade ? '_ifade' : '')
+        + (useInstFaceUv ? '_ifaceuv' : '')
+        + (useEnvReflect ? '_fres' : '')
+        + (useWetResponsive ? '_wet' : '')
+        + (useFacadeHash ? ('_fwh_' + facadeHashKind) : '')
+        + (useMacroNoise ? '_mnoise' : '')
+        + (useDistFade ? '_dfade' : '');
     };
 
     mat.onBeforeCompile = function (shader) {
       shader.uniforms.uPsxSnap = { value: hasCustomSnap ? new THREE.Vector2(snapX, snapY) : sharedSnapRes };
+      if (useEnvReflect) {
+        shader.uniforms.uEnvReflect = { value: envReflect };
+        shader.uniforms.uWetness = sharedWetness;
+        shader.uniforms.uSkyTopColor = { value: sharedSkyTop };
+        shader.uniforms.uSkyHorizonColor = { value: sharedSkyHorizon };
+      }
+      if (useFacadeHash) {
+        shader.uniforms.uPsxWarmBias = { value: warmBias };
+        shader.uniforms.uPsxNightFactor = sharedNightFactor;
+        shader.uniforms.uPsxNightAmbient = { value: sharedNightAmbient };
+      }
+      if (useDistFade) {
+        shader.uniforms.uPsxFadeDist = { value: new THREE.Vector2(fadeDist[0], fadeDist[1]) };
+      }
 
-      shader.vertexShader = 'uniform vec2 uPsxSnap;\n' + shader.vertexShader;
+      const vertHeader = 'uniform vec2 uPsxSnap;\nvarying float vPsxViewZ;\n'
+        + (useInstFade ? 'attribute float aFade;\nvarying float vInstFade;\n' : '')
+        + (useInstFaceUv ? 'attribute vec2 aFaceUv;\n' : '')
+        + (needWorldPos ? 'varying vec3 vPsxWorldPos;\n' : '')
+        + (useEnvReflect ? 'varying vec3 vPsxWorldNormal;\n' : '');
+      shader.vertexShader = vertHeader + shader.vertexShader;
+
+      if (useInstFaceUv) {
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <uv_vertex>',
+          [
+            '#include <uv_vertex>',
+            '#ifdef USE_UV',
+            '  if (uv.x < 0.25 && uv.y > 0.75) {',
+            '    vUv += aFaceUv;',
+            '  }',
+            '#endif'
+          ].join('\n')
+        );
+      }
+
       shader.vertexShader = shader.vertexShader.replace(
         '#include <project_vertex>',
         [
           '#include <project_vertex>',
-          'if (gl_Position.w > 0.001) {',
+          'vPsxViewZ = -mvPosition.z;',
+          useInstFade ? 'vInstFade = aFade;' : '',
+          needWorldPos ? [
+            'vec4 psxWp4 = vec4(transformed, 1.0);',
+            '#ifdef USE_INSTANCING',
+            '  psxWp4 = instanceMatrix * psxWp4;',
+            '#endif',
+            'vPsxWorldPos = (modelMatrix * psxWp4).xyz;'
+          ].join('\n') : '',
+          useEnvReflect ? [
+            'vec3 psxWn3 = objectNormal;',
+            '#ifdef USE_INSTANCING',
+            '  psxWn3 = mat3(instanceMatrix) * psxWn3;',
+            '#endif',
+            'vPsxWorldNormal = normalize(mat3(modelMatrix) * psxWn3);'
+          ].join('\n') : '',
+          // PROP-43: Near-plane snap guard w > 0.35 prevents near-clip polygon explosions
+          'if (gl_Position.w > 0.35) {',
           '  vec4 psxSnapped = gl_Position;',
           '  psxSnapped.xyz = gl_Position.xyz / gl_Position.w;',
           '  psxSnapped.x = floor(uPsxSnap.x * psxSnapped.x + 0.5) / uPsxSnap.x;',
@@ -1269,17 +1495,152 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
           '  psxSnapped.xyz *= gl_Position.w;',
           '  gl_Position = psxSnapped;',
           '}'
-        ].join('\n')
+        ].filter(Boolean).join('\n')
       );
 
-      shader.fragmentShader = BAYER_GLSL + '\n' + shader.fragmentShader;
+      shader.fragmentShader = 'varying float vPsxViewZ;\n'
+        + (useInstFade ? 'varying float vInstFade;\n' : '')
+        + (needWorldPos ? 'varying vec3 vPsxWorldPos;\n' : '')
+        + (useEnvReflect ? 'varying vec3 vPsxWorldNormal;\nuniform float uEnvReflect;\nuniform float uWetness;\nuniform vec3 uSkyTopColor;\nuniform vec3 uSkyHorizonColor;\n' : '')
+        + (useFacadeHash ? 'uniform float uPsxWarmBias;\nuniform float uPsxNightFactor;\nuniform vec3 uPsxNightAmbient;\n' : '')
+        + (useDistFade ? 'uniform vec2 uPsxFadeDist;\n' : '')
+        + BAYER_GLSL + '\n'
+        + (useMacroNoise ? (MACRO_NOISE_GLSL + '\n') : '')
+        + shader.fragmentShader;
+
+      // PROP-39: World-space macro fBM modulation (80 m + 240 m) breaks 16 m tiling on terrain & asphalt
+      if (useMacroNoise && shader.fragmentShader.indexOf('#include <map_fragment>') >= 0) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          [
+            '#include <map_fragment>',
+            'float psxM80 = psxVNoise(vPsxWorldPos.xz * 0.0125);',
+            'float psxM240 = psxVNoise(vPsxWorldPos.xz * 0.00417 + vec2(13.7, 29.3));',
+            'diffuseColor.rgb *= mix(0.84, 1.14, psxM80 * 0.65 + psxM240 * 0.35);'
+          ].join('\n')
+        );
+      }
+
+      // PROP-38: Per-window procedural hash night lighting (2700K amber vs 5200K cool) + city night ambient floor
+      if (useFacadeHash && shader.fragmentShader.indexOf('#include <emissivemap_fragment>') >= 0) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>',
+          [
+            '#include <emissivemap_fragment>',
+            '#ifdef USE_UV',
+            '  vec2 psxWinCell = floor(vUv * vec2(4.0, 4.0));',
+            '  vec2 psxBldgSeed = floor(vPsxWorldPos.xz * 0.05);',
+            '  float psxWinH = fract(sin(dot(psxWinCell + psxBldgSeed * 17.3, vec2(127.1, 311.7))) * 43758.5453);',
+            '  float psxWinH2 = fract(sin(dot(psxWinCell + psxBldgSeed * 31.7 + vec2(19.1, 7.3), vec2(269.5, 183.3))) * 43758.5453);',
+            '  float psxWinOn = step(0.42, psxWinH);',
+            '  float psxWinDim = 0.58 + 0.42 * psxWinH2;',
+            '  vec3 psxWarm = vec3(1.0, 0.78, 0.42);',
+            '  vec3 psxCool = vec3(0.76, 0.88, 1.0);',
+            '  vec3 psxWinTint = mix(psxWarm, psxCool, step(uPsxWarmBias, psxWinH2));',
+            '  totalEmissiveRadiance *= psxWinOn * psxWinDim * psxWinTint;',
+            '#endif',
+            'totalEmissiveRadiance += uPsxNightAmbient * (uPsxNightFactor * 0.35);'
+          ].join('\n')
+        );
+      }
+
+      // PROP-22: Radial edge fade inside getShadow() to eliminate hard rectangular shadow cutoffs
+      if (shader.fragmentShader.indexOf('#include <shadowmap_pars_fragment>') >= 0 && THREE.ShaderChunk && THREE.ShaderChunk.shadowmap_pars_fragment) {
+        const fadedPars = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
+          '\t\treturn shadow;\n\t}',
+          '\t\tfloat psxEdge = max( abs( shadowCoord.x - 0.5 ), abs( shadowCoord.y - 0.5 ) ) * 2.0;\n' +
+          '\t\tshadow = mix( shadow, 1.0, smoothstep( 0.80, 0.98, psxEdge ) );\n' +
+          '\t\treturn shadow;\n\t}'
+        );
+        shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmap_pars_fragment>', fadedPars);
+      }
+
+      // PROP-21: 2-Cascade smoothstep(45, 55, vPsxViewZ) blend + smoothstep(200, 240, vPsxViewZ) distance fade (Lambert)
+      if (shader.fragmentShader.indexOf('#include <shadowmask_pars_fragment>') >= 0) {
+        const csmMaskGlsl = [
+          'float getShadowMask() {',
+          '  float shadow = 1.0;',
+          '  #ifdef USE_SHADOWMAP',
+          '  #if NUM_DIR_LIGHT_SHADOWS >= 2',
+          '    if ( receiveShadow ) {',
+          '      float s0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '      float s1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
+          '      float csmBlend = smoothstep( 45.0, 55.0, vPsxViewZ );',
+          '      float csmVal = mix( s0, s1, csmBlend );',
+          '      float distFade = smoothstep( 200.0, 240.0, vPsxViewZ );',
+          '      shadow *= mix( csmVal, 1.0, distFade );',
+          '    }',
+          '  #elif NUM_DIR_LIGHT_SHADOWS == 1',
+          '    if ( receiveShadow ) {',
+          '      float s0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '      float distFade = smoothstep( 200.0, 240.0, vPsxViewZ );',
+          '      shadow *= mix( s0, 1.0, distFade );',
+          '    }',
+          '  #endif',
+          '  #if NUM_SPOT_LIGHT_SHADOWS > 0',
+          '    SpotLightShadow spotLight;',
+          '    #pragma unroll_loop_start',
+          '    for ( int i = 0; i < NUM_SPOT_LIGHT_SHADOWS; i ++ ) {',
+          '      spotLight = spotLightShadows[ i ];',
+          '      shadow *= receiveShadow ? getShadow( spotShadowMap[ i ], spotLight.shadowMapSize, spotLight.shadowBias, spotLight.shadowRadius, vSpotShadowCoord[ i ] ) : 1.0;',
+          '    }',
+          '    #pragma unroll_loop_end',
+          '  #endif',
+          '  #if NUM_POINT_LIGHT_SHADOWS > 0',
+          '    PointLightShadow pointLight;',
+          '    #pragma unroll_loop_start',
+          '    for ( int i = 0; i < NUM_POINT_LIGHT_SHADOWS; i ++ ) {',
+          '      pointLight = pointLightShadows[ i ];',
+          '      shadow *= receiveShadow ? getPointShadow( pointShadowMap[ i ], pointLight.shadowMapSize, pointLight.shadowBias, pointLight.shadowRadius, vPointShadowCoord[ i ], pointLight.shadowCameraNear, pointLight.shadowCameraFar ) : 1.0;',
+          '    }',
+          '    #pragma unroll_loop_end',
+          '  #endif',
+          '  #endif',
+          '  return shadow;',
+          '}'
+        ].join('\n');
+        shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmask_pars_fragment>', csmMaskGlsl);
+      }
+
+      // PROP-21: Same 2-Cascade blend + distance fade for MeshPhongMaterial (#include <lights_fragment_begin>)
+      if (shader.fragmentShader.indexOf('#include <lights_fragment_begin>') >= 0 && THREE.ShaderChunk && THREE.ShaderChunk.lights_fragment_begin) {
+        const origDirLine = 'directLight.color *= all( bvec2( directLight.visible, receiveShadow ) ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;';
+        const csmDirBlock = [
+          'if ( all( bvec2( directLight.visible, receiveShadow ) ) ) {',
+          '  #if ( NUM_DIR_LIGHT_SHADOWS >= 2 ) && ( UNROLLED_LOOP_INDEX == 0 )',
+          '    float psxS0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '    float psxS1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
+          '    float psxCsm = mix( psxS0, psxS1, smoothstep( 45.0, 55.0, vPsxViewZ ) );',
+          '    directLight.color *= mix( psxCsm, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) );',
+          '  #else',
+          '    float psxS = getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] );',
+          '    directLight.color *= mix( psxS, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) );',
+          '  #endif',
+          '}'
+        ].join('\n');
+        const patchedLights = THREE.ShaderChunk.lights_fragment_begin.replace(origDirLine, csmDirBlock);
+        shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_begin>', patchedLights);
+      }
+
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <dithering_fragment>',
         [
           '#include <dithering_fragment>',
+          useInstFade ? 'if (vInstFade < 0.999 && psxBayer4x4(gl_FragCoord.xy) >= vInstFade) discard;' : '',
+          useDistFade ? 'if (vPsxViewZ > uPsxFadeDist.x) { float psxDA = 1.0 - clamp((vPsxViewZ - uPsxFadeDist.x) / max(1.0, uPsxFadeDist.y - uPsxFadeDist.x), 0.0, 1.0); if (psxDA <= 0.001 || psxBayer4x4(gl_FragCoord.xy) >= psxDA) discard; }' : '',
+          useWetResponsive ? 'gl_FragColor.rgb *= (1.0 - uWetness * 0.22);' : '',
+          useEnvReflect ? [
+            'vec3 psxN = normalize(vPsxWorldNormal);',
+            'vec3 psxV = normalize(cameraPosition - vPsxWorldPos);',
+            'float psxFres = pow(1.0 - max(dot(psxN, psxV), 0.0), 3.0);',
+            'vec3 psxRefl = reflect(-psxV, psxN);',
+            'vec3 psxSkyCol = mix(uSkyHorizonColor, uSkyTopColor, clamp(psxRefl.y * 0.5 + 0.5, 0.0, 1.0));',
+            'float psxRefAmt = clamp(uEnvReflect' + (useWetResponsive ? ' + uWetness * 0.42' : '') + ', 0.0, 0.85) * psxFres;',
+            'gl_FragColor.rgb = mix(gl_FragColor.rgb, psxSkyCol, psxRefAmt);'
+          ].join('\n') : '',
           'float psxDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
           'gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxDither + 0.5) / 31.0, 0.0, 1.0);'
-        ].join('\n')
+        ].filter(Boolean).join('\n')
       );
     };
 
@@ -1295,7 +1656,10 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     setupRenderer: setupRenderer,
     applyViewDistance: applyViewDistance,
     createTextureFactory: createTextureFactory,
-    makePSXMaterial: makePSXMaterial
+    makePSXMaterial: makePSXMaterial,
+    setAtmosphereUniforms: setAtmosphereUniforms,
+    applyPSXDitherToMaterial: applyPSXDitherToMaterial,
+    BAYER_GLSL: BAYER_GLSL
   };
 });
 

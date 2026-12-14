@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { generateRegion } from '../src/world/open/region.js';
 import { createTraffic, laneOffsetPoint, SPAWN_MIN, SPAWN_FILL, DESPAWN } from '../src/world/open/traffic.js';
+import { computePedestrianSwerveSteer } from '../src/game/ai_fleet.js';
+import { VEHICLE_SPECS, VEHICLE_ORDER } from '../src/vehicle/vehicle_models.js';
 
 const region = generateRegion(1234, 'high');
 const DT = 1 / 60;
@@ -88,11 +90,15 @@ describe('ambient traffic', () => {
       else expect(t.cars().find((c) => c.id === target.id)).toBeDefined();
     }
   });
-  it('gives every traffic mesh an instance colour from the start (shared material program)', () => {
+  it('gives every traffic body mesh an instance colour from the start (4 sculpted archetypes + wheels/lights/shadows)', () => {
     const added = [];
     const t = createTraffic(region, { add: (m) => added.push(m), remove() {} }, { count: 16, seed: 9, onPromote: () => false });
-    expect(added.length).toBe(3);
-    for (const m of added) expect(m.instanceColor).toBeTruthy();
+    const bodyMeshes = added.filter((m) => m.name && m.name.startsWith('traffic-') && !['traffic-wheels', 'traffic-lights', 'traffic-brakelights', 'traffic-shadows'].includes(m.name));
+    expect(bodyMeshes.length).toBe(4);
+    for (const m of bodyMeshes) expect(m.instanceColor).toBeTruthy();
+    expect(added.some((m) => m.name === 'traffic-wheels')).toBe(true);
+    expect(added.some((m) => m.name === 'traffic-brakelights')).toBe(true);
+    expect(added.some((m) => m.name === 'traffic-shadows')).toBe(true);
     t.dispose();
   });
   it('draws the nearest cars with full vehicle models, the rest as simple shapes', () => {
@@ -114,12 +120,46 @@ describe('ambient traffic', () => {
       expect(roots.some((r) => r.visible && Math.hypot(r.position.x - c.x, r.position.z - c.z) < 0.5), 'model for car ' + c.id).toBe(true);
     }
     expect(roots.filter((r) => r.visible).length).toBe(near.length);
-    const shapes = added.filter((o) => o.isInstancedMesh).reduce((n, m) => n + m.count, 0);
+    const shapes = added.filter((o) => o.isInstancedMesh && ['traffic-sedan', 'traffic-hatch', 'traffic-van', 'traffic-pickup'].includes(o.name)).reduce((n, m) => n + m.count, 0);
     expect(shapes).toBe(cars.length - near.length);
     t.dispose();
   });
   it('is deterministic for a seed', () => {
     const run = () => { const t = createTraffic(region, null, { count: 16, seed: 9, onPromote: () => false }); for (let f = 0; f < 120; f++) t.update(f, 0, DT, null); return JSON.stringify(t.cars()); };
     expect(run()).toBe(run());
+  });
+
+  it('PROP-82: swerves AWAY from a pedestrian ahead, monotonically increasing lateral separation', () => {
+    // Engine forward is (-sin yaw, -cos yaw) = (0, -1) at yaw=0. +steer turns right (+X), -steer turns left (-X).
+    const resLeft = computePedestrianSwerveSteer({ pos: { x: 0, z: 0 }, yaw: 0 }, { x: -1.2, z: -8 }, 0);
+    expect(resLeft.signedLat).toBeGreaterThan(0);
+    expect(resLeft.steer).toBeGreaterThan(0); // walker on left -> steer right (+X)
+    const resRight = computePedestrianSwerveSteer({ pos: { x: 0, z: 0 }, yaw: 0 }, { x: 1.2, z: -8 }, 0);
+    expect(resRight.signedLat).toBeLessThan(0);
+    expect(resRight.steer).toBeLessThan(0); // walker on right -> steer left (-X)
+    for (const side of [1, -1]) {
+      const sim = { pos: { x: 0, z: 0 }, yaw: 0 };
+      const walker = { x: side * 1.5, z: -8 };
+      let prevSep = Math.abs(walker.x - sim.pos.x);
+      for (let step = 0; step < 10; step++) {
+        const res = computePedestrianSwerveSteer(sim, walker, 0);
+        sim.pos.x += res.steer * 0.2;
+        const sep = Math.abs(walker.x - sim.pos.x);
+        expect(sep).toBeGreaterThan(prevSep);
+        prevSep = sep;
+      }
+    }
+  });
+  it('PROP-84: all 8 VEHICLE_SPECS keep yHoodFront above tire top (yHub + wheelRadius)', () => {
+    for (const key of VEHICLE_ORDER) {
+      const spec = VEHICLE_SPECS[key];
+      expect(spec.bodyStations).toBeDefined();
+      const yHub = -spec.halfHeight + spec.wheelRadius;
+      const tireTop = yHub + spec.wheelRadius;
+      expect(spec.bodyStations.yHoodFront).toBeGreaterThan(tireTop);
+      if (key === 'monster99') {
+        expect(spec.bodyStations.yHoodFront).toBeGreaterThan(tireTop + 0.18);
+      }
+    }
   });
 });

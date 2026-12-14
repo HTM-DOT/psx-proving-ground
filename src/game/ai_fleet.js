@@ -155,6 +155,25 @@ import { clamp } from '../shared/math.js';
     };
   }
 
+  /**
+   * PROP-82: Compute lateral swerve steering AWAY from a pedestrian ahead.
+   * Engine forward is (-sin yaw, -cos yaw); positive steer turns right (-yaw), negative turns left (+yaw).
+   * signedLat = dx * fz - dz * fx is > 0 when walker is on the LEFT, < 0 when on the RIGHT.
+   * Therefore: walker on LEFT (signedLat >= 0) -> steer RIGHT (+0.45); walker on RIGHT (< 0) -> steer LEFT (-0.45).
+   */
+  function computePedestrianSwerveSteer(sim, walker, baseSteer = 0) {
+    const fx = -Math.sin(sim.yaw || 0), fz = -Math.cos(sim.yaw || 0);
+    const dx = walker.x - sim.pos.x, dz = walker.z - sim.pos.z;
+    const along = dx * fx + dz * fz;
+    const signedLat = dx * fz - dz * fx;
+    const swerveDelta = signedLat >= 0 ? 0.45 : -0.45;
+    return {
+      along,
+      signedLat,
+      steer: clamp((baseSteer || 0) + swerveDelta, -1, 1)
+    };
+  }
+
   function createAIFleetManager(scene, texFactory, debrisMgr) {
     let vehicles = [];
     let mode = 'IDLE';
@@ -358,7 +377,7 @@ import { clamp } from '../shared/math.js';
     const allSimsScratch = [];
     const othersScratch = [];
 
-    function computeInputForAI(entry, dt, playerSim, allSims, track, walkers) {
+    function computeInputForAI(entry, dt, playerSim, allSims, track, walkers, ambientTraffic) {
       const sim = entry.sim;
       if (mode === 'IDLE') {
         return { throttle: 0, brake: 0.45, steer: 0, handbrake: 1 };
@@ -480,6 +499,47 @@ import { clamp } from '../shared/math.js';
               const g = along - myHL - 1.35;
               if (g < walkerGap) walkerGap = g;
               if (g < bestGap) { bestGap = g; leadSpd = 0; }
+            }
+          }
+        }
+        // PROP-82: Include ambient traffic cars in AI TRAFFIC IDM braking cone
+        if (ambientTraffic && ambientTraffic.length) {
+          for (let i = 0; i < ambientTraffic.length; i++) {
+            const tc = ambientTraffic[i];
+            if (!tc) continue;
+            const dx = tc.x - sim.pos.x, dz = tc.z - sim.pos.z;
+            if (dx * dx + dz * dz > 42 * 42) continue;
+            const along = dx * fxCar + dz * fzCar;
+            if (along <= 0) continue;
+            const lat = Math.abs(dx * fzCar - dz * fxCar);
+            const tcW = tc.hx || 0.95;
+            if (lat < tcW + 1.45) {
+              const tcHL = tc.hz || 2.3;
+              const g = along - myHL - tcHL;
+              if (g < bestGap) {
+                bestGap = g;
+                const tFx = -Math.sin(tc.yaw || 0), tFz = -Math.cos(tc.yaw || 0);
+                leadSpd = Math.max(0, (tFx * fxCar + tFz * fzCar) * (tc.speed || 0));
+              }
+            }
+          }
+        }
+        // PROP-82: Include curb-parked vehicles in AI TRAFFIC IDM braking cone
+        if (track && typeof track.collidersNear === 'function') {
+          const nearCols = track.collidersNear(sim.pos.x, sim.pos.z);
+          if (nearCols && nearCols.length) {
+            for (let i = 0; i < nearCols.length; i++) {
+              const col = nearCols[i];
+              if (!col || col.label !== 'parked') continue;
+              const dx = col.cx - sim.pos.x, dz = col.cz - sim.pos.z;
+              if (dx * dx + dz * dz > 36 * 36) continue;
+              const along = dx * fxCar + dz * fzCar;
+              if (along <= 0) continue;
+              const lat = Math.abs(dx * fzCar - dz * fxCar);
+              if (lat < (col.hx || 1.1) + 0.95) {
+                const g = along - myHL - (col.hz || 2.3);
+                if (g < bestGap) { bestGap = g; leadSpd = 0; }
+              }
             }
           }
         }
@@ -610,7 +670,7 @@ import { clamp } from '../shared/math.js';
       };
     }
 
-    function stepAll(dt, playerSim, track, extraSims, walkers) {
+    function stepAll(dt, playerSim, track, extraSims, walkers, ambientTraffic) {
       allSimsScratch.length = 0;
       if (playerSim) allSimsScratch.push(playerSim);
       for (let i = 0; i < vehicles.length; i++) {
@@ -622,13 +682,15 @@ import { clamp } from '../shared/math.js';
         }
       }
 
+      const focusX = playerSim && playerSim.pos ? playerSim.pos.x : 0;
+      const focusZ = playerSim && playerSim.pos ? playerSim.pos.z : 0;
+
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
         entry.routed = false; // set again by routeTarget when this frame follows roads
-        let inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers));
+        let inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers, ambientTraffic));
         if (mode !== 'IDLE' && mode !== 'TRAFFIC' && walkers && walkers.length) {
           const s = entry.sim;
-          const fx = -Math.sin(s.yaw || 0), fz = -Math.cos(s.yaw || 0);
           const vSpd = Math.hypot(s.vel.x, s.vel.z);
           if (vSpd > 2.5) {
             for (let wi = 0; wi < walkers.length; wi++) {
@@ -636,20 +698,24 @@ import { clamp } from '../shared/math.js';
               if (!w) continue;
               const dx = w.x - s.pos.x, dz = w.z - s.pos.z;
               if (dx * dx + dz * dz > 16 * 16) continue;
-              const along = dx * fx + dz * fz;
-              if (along <= 0 || along > 14) continue;
-              const signedLat = dx * fz - dz * fx;
-              if (Math.abs(signedLat) < 1.9) {
+              const sw = computePedestrianSwerveSteer(s, w, inp.steer || 0);
+              if (sw.along <= 0 || sw.along > 14) continue;
+              if (Math.abs(sw.signedLat) < 1.9) {
                 inp = {
                   throttle: Math.min(inp.throttle, 0.25),
-                  brake: Math.max(inp.brake, along < 8 ? 0.55 : 0.25),
-                  steer: clamp((inp.steer || 0) + (signedLat >= 0 ? -0.45 : 0.45), -1, 1),
+                  brake: Math.max(inp.brake, sw.along < 8 ? 0.55 : 0.25),
+                  steer: sw.steer,
                   handbrake: inp.handbrake || 0
                 };
                 break;
               }
             }
           }
+        }
+        // PROP-23: Enable castShadow on AI vehicles within Cascade 0 range (55 m)
+        if (entry.visuals && typeof entry.visuals.setCastShadow === 'function') {
+          const dxF = entry.sim.pos.x - focusX, dzF = entry.sim.pos.z - focusZ;
+          entry.visuals.setCastShadow(dxF * dxF + dzF * dzF <= 55 * 55);
         }
         // Pass all other vehicles (player + other AI + promoted traffic) for symmetric N-vs-N collisions
         othersScratch.length = 0;
@@ -695,8 +761,10 @@ import { clamp } from '../shared/math.js';
   registry.PSXAIFleet = {
     AI_MODES: AI_MODES,
     createAIFleetManager: createAIFleetManager,
-    getSpawnForIndex: getSpawnForIndex
+    getSpawnForIndex: getSpawnForIndex,
+    computePedestrianSwerveSteer: computePedestrianSwerveSteer
   };
 })();
 
+export const computePedestrianSwerveSteer = registry.PSXAIFleet.computePedestrianSwerveSteer;
 export default registry.PSXAIFleet;

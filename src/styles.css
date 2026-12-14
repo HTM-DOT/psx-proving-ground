@@ -456,14 +456,22 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   pointer-events: none; image-rendering: pixelated; z-index: 5;
 }
 #psx-fullmap {
-  position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column;
-  align-items: center; justify-content: center; background: rgba(6, 8, 12, 0.88);
+  position: fixed; inset: 0; z-index: 60; pointer-events: auto; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; background: rgba(6, 8, 12, 0.90);
 }
-#psx-fullmap.fm-hidden { display: none; }
+#psx-fullmap.fm-hidden { display: none; pointer-events: none; }
 #psx-fullmap canvas {
-  width: min(92vw, 86vh); height: min(92vw, 86vh); image-rendering: pixelated;
+  width: min(92vw, 84vh); height: min(92vw, 84vh); image-rendering: pixelated;
   border: 3px solid #f4f6f8; box-shadow: 0 0 0 3px #111;
 }
+#psx-fullmap .fm-close {
+  position: absolute; top: 16px; right: 20px; z-index: 62; pointer-events: auto; cursor: pointer;
+  padding: 7px 14px; background: #261614; color: #ffd23f; border: 2px solid #ffd23f;
+  box-shadow: 3px 3px 0 #090b0d; font: bold 13px "Courier New", monospace; letter-spacing: 2px;
+  text-transform: uppercase;
+}
+#psx-fullmap .fm-close:hover { background: #3e201b; color: #fff4c2; }
+#psx-fullmap .fm-close:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #090b0d; }
 #psx-fullmap .fm-hint { margin-top: 8px; color: #ffd23f; font: bold 13px "Courier New", monospace; letter-spacing: 2px; }
 .sb-seed {
   grid-column: 1 / -1; font: bold 13px "Courier New", monospace; padding: 6px 8px;
@@ -527,6 +535,10 @@ body.on-foot #psx-touch .t-jump { display: grid; right: 122px; bottom: 130px; wi
 body.on-foot #psx-touch .t-use { display: grid; right: 18px; bottom: 166px; width: 92px; height: 52px; border-radius: 4px; }
 
 body.psx-hud-full .sb-drawer { top: 234px; max-height: calc(100vh - 246px); }
+/* PROP-92: auto-hide left HUD plaque & bottom-left warnings when sandbox drawer is open to prevent overlap */
+body.psx-hud-full.psx-sandbox-open .hud-tl > canvas { display: none; }
+body.psx-hud-full.psx-sandbox-open .sb-drawer { top: 174px; max-height: calc(100vh - 186px); }
+body.psx-sandbox-open .hud-bl { display: none !important; }
 
 body.on-foot .hud-tc, body.on-foot .hud-tr, body.on-foot .hud-br, body.on-foot .hud-bl { display: none !important; }
 

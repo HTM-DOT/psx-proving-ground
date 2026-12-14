@@ -58,7 +58,11 @@ import { clamp, lerp } from '../shared/math.js';
       absStrength: 0.85,
       bodyColor: 0x3b607a,
       accentColor: 0x24282e,
-      trimColor: 0x24282e
+      trimColor: 0x24282e,
+      bodyStations: {
+        ySill: -0.43, yBelt: 0.19, yHoodFront: 0.06, yRoof: 0.66,
+        zCowl: -0.62, zRoofFront: -0.16, zBPillar: 0.24, zRoofRear: 0.88, zTrunkFront: 1.36
+      }
     },
     coupeGT: {
       name: 'VANTA 94 GT-T',
@@ -97,7 +101,11 @@ import { clamp, lerp } from '../shared/math.js';
       absStrength: 0.80,
       bodyColor: 0xb23228,
       accentColor: 0x1d1f22,
-      trimColor: 0x1d1f22
+      trimColor: 0x1d1f22,
+      bodyStations: {
+        ySill: -0.37, yBelt: 0.17, yHoodFront: 0.10, yRoof: 0.58,
+        zCowl: -0.46, zRoofFront: 0.04, zBPillar: 0.52, zRoofRear: 1.06, zTrunkFront: 1.48
+      }
     },
     rally96: {
       name: 'TAKAMI 96 RALLY',
@@ -138,7 +146,11 @@ import { clamp, lerp } from '../shared/math.js';
       bodyColor: 0x1e4a9e,
       accentColor: 0x1c2128,
       trimColor: 0x1c2128,
-      wheelColor: 0xd4a438
+      wheelColor: 0xd4a438,
+      bodyStations: {
+        ySill: -0.40, yBelt: 0.20, yHoodFront: 0.09, yRoof: 0.64,
+        zCowl: -0.58, zRoofFront: -0.16, zBPillar: 0.24, zRoofRear: 0.88, zTrunkFront: 1.36
+      }
     },
     pickup4x4: {
       name: 'TRAILBOSS 88 4X4',
@@ -177,7 +189,11 @@ import { clamp, lerp } from '../shared/math.js';
       absStrength: 0.85,
       bodyColor: 0x3f6b47,
       accentColor: 0x2a2f35,
-      trimColor: 0x2a2f35
+      trimColor: 0x2a2f35,
+      bodyStations: {
+        ySill: -0.34, yBelt: 0.26, yHoodFront: 0.18, yRoof: 0.84,
+        zCowl: -0.78, zRoofFront: -0.34, zBPillar: 0.20, zRoofRear: 0.58, zTrunkFront: 0.66
+      }
     },
     truckT65: {
       name: 'BRUTUS T65 HAULER',
@@ -216,7 +232,11 @@ import { clamp, lerp } from '../shared/math.js';
       absStrength: 0.90,
       bodyColor: 0xc28a2e,
       accentColor: 0x3b4046,
-      trimColor: 0x3b4046
+      trimColor: 0x3b4046,
+      bodyStations: {
+        ySill: -0.48, yBelt: 0.24, yHoodFront: 0.20, yRoof: 1.04,
+        zCowl: -2.59, zRoofFront: -2.41, zBPillar: -1.71, zRoofRear: -1.01, zTrunkFront: -0.93
+      }
     },
     bus88: {
       name: 'CITY BUS 88',
@@ -255,7 +275,11 @@ import { clamp, lerp } from '../shared/math.js';
       absStrength: 0.88,
       bodyColor: 0xd49c1e,
       accentColor: 0x22262b,
-      trimColor: 0x22262b
+      trimColor: 0x22262b,
+      bodyStations: {
+        ySill: -0.62, yBelt: 0.24, yHoodFront: 0.14, yRoof: 1.24,
+        zCowl: -3.55, zRoofFront: -3.15, zBPillar: -0.40, zRoofRear: 3.45, zTrunkFront: 3.75
+      }
     },
     monster99: {
       name: 'MONSTER TRUCK 99',
@@ -295,7 +319,11 @@ import { clamp, lerp } from '../shared/math.js';
       bodyColor: 0xc42622,
       accentColor: 0x1b1e23,
       trimColor: 0x1b1e23,
-      wheelColor: 0xd8d8d0
+      wheelColor: 0xd8d8d0,
+      bodyStations: {
+        ySill: 0.24, yBelt: 0.68, yHoodFront: 0.62, yRoof: 1.24,
+        zCowl: -0.82, zRoofFront: -0.36, zBPillar: 0.24, zRoofRear: 0.66, zTrunkFront: 0.78
+      }
     },
     buggy04: {
       name: 'TUBE BUGGY 04',
@@ -336,7 +364,11 @@ import { clamp, lerp } from '../shared/math.js';
       bodyColor: 0x82a826,
       accentColor: 0x202428,
       trimColor: 0x202428,
-      wheelColor: 0x30343a
+      wheelColor: 0x30343a,
+      bodyStations: {
+        ySill: -0.16, yBelt: 0.30, yHoodFront: 0.24, yRoof: 0.72,
+        zCowl: -0.58, zRoofFront: -0.22, zBPillar: 0.22, zRoofRear: 0.68, zTrunkFront: 0.96
+      }
     }
   };
 
@@ -644,6 +676,12 @@ import { clamp, lerp } from '../shared/math.js';
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geo.setIndex(indices);
+    const outerIdxCount = nu * nv * 6;
+    const innerIdxCount = nu * nv * 6;
+    geo.userData.vertCountPerSide = vertCountPerSide;
+    geo.userData.outerIdxCount = outerIdxCount;
+    geo.userData.innerIdxCount = innerIdxCount;
+    geo.userData.totalIdxCount = indices.length;
     return centerGeometry(geo);
   }
 
@@ -895,16 +933,17 @@ import { clamp, lerp } from '../shared/math.js';
     const isPickup = specKey === 'pickup4x4';
     const isRally = specKey === 'rally96';
 
-    const ySill = isTruck ? -0.48 : (isPickup ? -0.34 : (isCoupe ? -0.37 : -0.43));
-    const yBelt = isTruck ? 0.24 : (isPickup ? 0.26 : (isCoupe ? 0.14 : 0.19));
-    const yHoodFront = isTruck ? 0.20 : (isPickup ? 0.18 : (isCoupe ? 0.01 : (isRally ? 0.04 : 0.06)));
-    const yRoof = isTruck ? 1.04 : (isPickup ? 0.84 : (isCoupe ? 0.57 : (isRally ? 0.63 : 0.66)));
+    const st = spec.bodyStations || {};
+    const ySill = st.ySill !== undefined ? st.ySill : (isTruck ? -0.48 : (isPickup ? -0.34 : (isCoupe ? -0.37 : -0.43)));
+    const yBelt = st.yBelt !== undefined ? st.yBelt : (isTruck ? 0.24 : (isPickup ? 0.26 : (isCoupe ? 0.14 : 0.19)));
+    const yHoodFront = st.yHoodFront !== undefined ? st.yHoodFront : (isTruck ? 0.20 : (isPickup ? 0.18 : (isCoupe ? 0.10 : (isRally ? 0.09 : 0.06))));
+    const yRoof = st.yRoof !== undefined ? st.yRoof : (isTruck ? 1.04 : (isPickup ? 0.84 : (isCoupe ? 0.58 : (isRally ? 0.64 : 0.66))));
     const zNose = -hl + 0.12;
-    const zCowl = isTruck ? (-hl + 0.36) : (isPickup ? -0.78 : (isCoupe ? -0.46 : (isRally ? -0.58 : -0.62)));
-    const zRoofFront = isTruck ? (-hl + 0.54) : (isPickup ? -0.34 : (isCoupe ? 0.04 : -0.16));
-    const zBPillar = isTruck ? (-hl + 1.24) : (isPickup ? 0.20 : (isCoupe ? 0.52 : 0.24));
-    const zRoofRear = isTruck ? (-hl + 1.94) : (isPickup ? 0.58 : (isCoupe ? 1.06 : 0.88));
-    const zTrunkFront = isTruck ? (-hl + 2.02) : (isPickup ? 0.66 : (isCoupe ? 1.48 : 1.36));
+    const zCowl = st.zCowl !== undefined ? st.zCowl : (isTruck ? (-hl + 0.36) : (isPickup ? -0.78 : (isCoupe ? -0.46 : (isRally ? -0.58 : -0.62))));
+    const zRoofFront = st.zRoofFront !== undefined ? st.zRoofFront : (isTruck ? (-hl + 0.54) : (isPickup ? -0.34 : (isCoupe ? 0.04 : -0.16)));
+    const zBPillar = st.zBPillar !== undefined ? st.zBPillar : (isTruck ? (-hl + 1.24) : (isPickup ? 0.20 : (isCoupe ? 0.52 : 0.24)));
+    const zRoofRear = st.zRoofRear !== undefined ? st.zRoofRear : (isTruck ? (-hl + 1.94) : (isPickup ? 0.58 : (isCoupe ? 1.06 : 0.88)));
+    const zTrunkFront = st.zTrunkFront !== undefined ? st.zTrunkFront : (isTruck ? (-hl + 2.02) : (isPickup ? 0.66 : (isCoupe ? 1.48 : 1.36)));
     const zTail = hl - 0.12;
 
     const root = new THREE.Group();
@@ -951,9 +990,9 @@ import { clamp, lerp } from '../shared/math.js';
       specular: 0xa2b6ca
     }), false);
 
-    // Inside face of every body panel: unpainted sheet steel, seen through holes and torn panels
-    const innerSheetMat = makePSX({ map: tf.metalBody || null, color: 0x8c9198, side: THREE.BackSide });
-    const innerSheetMeshes = [];
+    // PROP-86: Inside face of every body panel uses material group 1 (FrontSide on reversed inner winding)
+    // instead of a duplicate BackSide mesh — eliminates Z-fighting, halves panel draw calls, and stops leaks.
+    const innerSheetMat = makePSX({ map: tf.metalBody || null, color: 0x8c9198, side: THREE.FrontSide });
 
     const trimMat = trackExteriorMat(makePSX({
       map: tf.metalBody || null,
@@ -1759,14 +1798,24 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     function registerPanel(id, zone, built, mat, detachThreshold, mass, addWireframe) {
-      const mesh = new THREE.Mesh(built.geometry, mat);
+      const g = built.geometry;
+      let panelMat = mat;
+      if (g && g.userData && g.userData.outerIdxCount > 0 && g.userData.innerIdxCount > 0) {
+        const oCnt = g.userData.outerIdxCount;
+        const iCnt = g.userData.innerIdxCount;
+        const pCnt = Math.max(0, (g.userData.totalIdxCount || 0) - oCnt - iCnt);
+        if (typeof g.clearGroups === 'function') g.clearGroups();
+        if (typeof g.addGroup === 'function') {
+          g.addGroup(0, oCnt, 0);
+          g.addGroup(oCnt, iCnt, 1);
+          if (pCnt > 0) g.addGroup(oCnt + iCnt, pCnt, 0);
+          panelMat = [mat, innerSheetMat];
+        }
+      }
+      const mesh = new THREE.Mesh(g, panelMat);
       mesh.name = 'panel_' + id;
       mesh.position.copy(built.center);
       chassisGroup.add(mesh);
-      const innerSkin = new THREE.Mesh(built.geometry, innerSheetMat);
-      innerSkin.name = mesh.name + '_inner';
-      mesh.add(innerSkin);
-      innerSheetMeshes.push(innerSkin);
       if (addWireframe !== false) {
         addXRayWireframe(mesh);
       }
@@ -2484,6 +2533,9 @@ import { clamp, lerp } from '../shared/math.js';
       if (zoneKey === 'FL_FC_FR') {
         return Math.max(read('FL_FC_FR'), read('FL'), read('FC'), read('FR'));
       }
+      if (zoneKey === 'RC') {
+        return Math.max(read('RC'), read('RL'), read('RR'));
+      }
       return read(zoneKey);
     }
 
@@ -2523,8 +2575,11 @@ import { clamp, lerp } from '../shared/math.js';
         const oz = panel.originalPosition.z;
         const maxDisp = pId === 'roof' ? 0.36 : ((pId === 'doorL' || pId === 'doorR') ? 0.40 : 0.48);
         let touched = false;
+        const vertPerSide = (geo.userData && geo.userData.vertCountPerSide) ? geo.userData.vertCountPerSide : 0;
+        const hasPairedInner = vertPerSide > 0 && vertPerSide * 6 === arr.length;
+        const outerLimit = hasPairedInner ? (vertPerSide * 3) : arr.length;
 
-        for (let i = 0; i < arr.length; i += 3) {
+        for (let i = 0; i < outerLimit; i += 3) {
           const bx = base[i];
           const by = base[i + 1];
           const bz = base[i + 2];
@@ -2589,6 +2644,13 @@ import { clamp, lerp } from '../shared/math.js';
               arr[i] = nx;
               arr[i + 1] = ny;
               arr[i + 2] = nz;
+            }
+            // PROP-86: Mirror exact outer vertex displacement to paired inner sheet vertex
+            if (hasPairedInner) {
+              const bi = outerLimit + i;
+              arr[bi] = base[bi] + (arr[i] - bx);
+              arr[bi + 1] = base[bi + 1] + (arr[i + 1] - by);
+              arr[bi + 2] = base[bi + 2] + (arr[i + 2] - bz);
             }
           }
         }
@@ -2743,13 +2805,6 @@ import { clamp, lerp } from '../shared/math.js';
       for (let c = 0; c < panel.mesh.children.length; c++) {
         const child = panel.mesh.children[c];
         if (xrayWireframes.indexOf(child) !== -1) continue;
-        if (innerSheetMeshes.indexOf(child) !== -1) {
-          const skin = new THREE.Mesh(clonedGeo, innerSheetMat);
-          skin.visible = !xrayEnabled;
-          innerSheetMeshes.push(skin);
-          debrisMesh.add(skin);
-          continue;
-        }
         debrisMesh.add(child.clone());
       }
       if (typeof panel.mesh.getWorldPosition === 'function') {
@@ -2786,7 +2841,11 @@ import { clamp, lerp } from '../shared/math.js';
     function setXRay(enabled) {
       xrayEnabled = Boolean(enabled);
       applyXRaySystemColors(xrayEnabled);
-      for (let i = 0; i < innerSheetMeshes.length; i++) innerSheetMeshes[i].visible = !xrayEnabled;
+      innerSheetMat.visible = !xrayEnabled;
+      innerSheetMat.transparent = xrayEnabled;
+      innerSheetMat.opacity = xrayEnabled ? 0.0 : 1.0;
+      innerSheetMat.depthWrite = !xrayEnabled;
+      innerSheetMat.needsUpdate = true;
       for (let i = 0; i < exteriorMaterialRecords.length; i++) {
         const rec = exteriorMaterialRecords[i];
         if (xrayEnabled) {
@@ -2910,7 +2969,10 @@ import { clamp, lerp } from '../shared/math.js';
             compression = ws.suspensionOffset;
           }
         }
-        const compClamped = clamp(compression, -spec.restLength * 0.45, spec.restLength * 0.65);
+        const effRest = (ws && ws.effRest > 0) ? ws.effRest : spec.restLength;
+        const maxDrop = effRest * 0.85 + Math.max(0, effRest - spec.restLength);
+        const maxBump = spec.restLength * 0.65 + Math.max(0, spec.restLength - effRest);
+        const compClamped = clamp(compression, -maxDrop, maxBump);
         w.group.position.set(
           w.restLocalPos.x,
           w.restLocalPos.y + compClamped,
@@ -2934,10 +2996,11 @@ import { clamp, lerp } from '../shared/math.js';
         }
         w.spinGroup.rotation.x = w.spinAngle;
 
-        // Articulate control arm & compress helical coil spring
-        const armAngle = clamp(compClamped / 0.45, -0.45, 0.55) * sv.side;
+        // Articulate control arm & compress helical coil spring scaled by effRest
+        const armDenom = Math.max(0.35, effRest);
+        const armAngle = clamp(compClamped / armDenom, -0.58, 0.58) * sv.side;
         sv.armGroup.rotation.z = armAngle;
-        const springScaleY = clamp(1.0 - (compClamped / spec.restLength) * 0.72, 0.35, 1.35);
+        const springScaleY = clamp((effRest - compClamped * 0.72) / spec.restLength, 0.35, 1.85);
         sv.springMesh.scale.y = springScaleY;
         sv.springMesh.position.y = sv.baseSpringY + compClamped * 0.5;
       }
@@ -3068,21 +3131,50 @@ import { clamp, lerp } from '../shared/math.js';
     const busWindowMat = makePSX({ color: 0x3b586e, map: tf.glass, transparent: true, opacity: 0.78 });
 
     if (specKey === 'bus88') {
-      // Sculpted urban/school bus long roof shell, side window row & roof escape hatches
-      const busDeck = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.94, hh * 1.05, hl * 1.92), bodyMat);
-      busDeck.position.set(0, hh * 0.42, 0.05);
-      chassisGroup.add(busDeck);
+      // PROP-84: Deformable sculpted bus upper shell panels + 12 shatterable side windows
+      const busZMin = -hl * 0.91;
+      const busZMax = hl * 0.95;
+      const busYBot = yBelt - 0.04;
+      const busYTop = yRoof;
+      const busDeckRoof = createSculptedPanel(6, 10, 0.06, function (u, v) {
+        const x = lerp(-hw * 0.96, hw * 0.96, u);
+        const z = lerp(busZMin, busZMax, v);
+        const crown = Math.sin(u * Math.PI) * 0.08;
+        return [x, busYTop + crown, z];
+      }, false);
+      registerPanel('busRoof', 'ROOF', busDeckRoof, bodyMat, 0.95, 140, true);
+
       for (let side = -1; side <= 1; side += 2) {
+        const sideTag = side < 0 ? 'L' : 'R';
+        const sideZone = side < 0 ? 'ML' : 'MR';
+        const busSideLower = createSculptedPanel(8, 3, 0.05, function (u, v) {
+          const z = lerp(busZMin, busZMax, u);
+          const y = lerp(busYBot, busYBot + 0.26, v);
+          const x = side * (hw * 0.97 - v * 0.01);
+          return [x, y, z];
+        }, side > 0);
+        registerPanel('busSideLower' + sideTag, sideZone, busSideLower, bodyMat, 0.92, 90, true);
+
+        const busSideHeader = createSculptedPanel(8, 2, 0.05, function (u, v) {
+          const z = lerp(busZMin, busZMax, u);
+          const y = lerp(busYTop - 0.16, busYTop, v);
+          const x = side * (hw * 0.96 - v * 0.02);
+          return [x, y, z];
+        }, side > 0);
+        registerPanel('busSideHeader' + sideTag, 'ROOF', busSideHeader, bodyMat, 0.92, 65, true);
+
         for (let wi = 0; wi < 6; wi++) {
           const wz = -hl * 0.72 + wi * (hl * 0.28);
           const pane = new THREE.Mesh(new THREE.BoxGeometry(0.06, hh * 0.42, hl * 0.21), busWindowMat);
           pane.position.set(side * (hw * 0.97), hh * 0.56, wz);
           chassisGroup.add(pane);
+          const winZone = wi < 2 ? (side < 0 ? 'FL' : 'FR') : (wi < 4 ? sideZone : (side < 0 ? 'RL' : 'RR'));
+          registerWindowPane('busSide_' + sideTag + '_' + wi, [winZone, 'ROOF'], pane);
         }
       }
       for (let hi = -1; hi <= 1; hi += 2) {
         const hatch = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.10, 0.76), trimMat);
-        hatch.position.set(0, hh * 0.98, hi * hl * 0.35);
+        hatch.position.set(0, busYTop + 0.09, hi * hl * 0.35);
         chassisGroup.add(hatch);
       }
     } else if (specKey === 'monster99') {
@@ -3337,10 +3429,30 @@ import { clamp, lerp } from '../shared/math.js';
 
     const shadow = makeContactShadow(spec, root);
 
+    let _castShadowState = false;
+    function setCastShadow(enabled) {
+      const flag = Boolean(enabled);
+      if (flag === _castShadowState) return;
+      _castShadowState = flag;
+      chassisGroup.traverse(function (obj) {
+        if (obj.isMesh && obj !== shadow && !obj.name.startsWith('window_') && !obj.name.includes('wireframe')) {
+          obj.castShadow = flag;
+        }
+      });
+      for (let i = 0; i < wheels.length; i++) {
+        if (wheels[i] && wheels[i].group) {
+          wheels[i].group.traverse(function (obj) {
+            if (obj.isMesh) obj.castShadow = flag;
+          });
+        }
+      }
+    }
+
     return {
       root: root,
       shadow: shadow,
       chassisGroup: chassisGroup,
+      setCastShadow: setCastShadow,
       spec: spec,
       panels: panels,
       internals: internals,

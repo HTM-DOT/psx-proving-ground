@@ -27,14 +27,7 @@ import { clamp, lerp } from '../shared/math.js';
   /**
    * Procedurally synthesizes a volumetric, top-lit / bottom-shadowed multi-lobe cloud puff texture.
    */
-  function makeVolumetricPuffTexture(palette, seed) {
-    const size = 64;
-    const c = document.createElement('canvas');
-    c.width = size;
-    c.height = size;
-    const ctx = c.getContext('2d');
-    const img = ctx.createImageData(size, size);
-    const data = img.data;
+  function paintVolumetricPuffPixels(data, size, palette, seed) {
 
     // Deterministic seeded PRNG for consistent billowing cloud lobes
     let s = (seed || 1337) >>> 0;
@@ -133,7 +126,24 @@ import { clamp, lerp } from '../shared/math.js';
       }
     }
 
-    ctx.putImageData(img, 0, 0);
+  }
+
+  /** PROP-58: Packs all 11 volumetric puff sprites into a single 4x3 (256x192) CanvasTexture atlas. */
+  function makeVolumetricPuffAtlas(defs) {
+    if (typeof document === 'undefined') return null;
+    const cell = 64, cols = 4, rows = 3;
+    const c = document.createElement('canvas');
+    c.width = cell * cols;
+    c.height = cell * rows;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    for (let i = 0; i < defs.length; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const img = ctx.createImageData(cell, cell);
+      paintVolumetricPuffPixels(img.data, cell, defs[i].palette, defs[i].seed);
+      ctx.putImageData(img, col * cell, row * cell);
+    }
     const tex = new THREE.CanvasTexture(c);
     tex.magFilter = THREE.NearestFilter;
     tex.minFilter = THREE.NearestFilter;
@@ -152,44 +162,101 @@ import { clamp, lerp } from '../shared/math.js';
     group.name = 'VolumetricSmokeAndFX';
     scene.add(group);
 
-    // Synthesize 4 distinct volumetric cloud puff textures + 2 flame puff textures
-    const texTireSmoke = makeVolumetricPuffTexture({
-      hi: [248, 248, 244], mid: [204, 208, 214], lo: [126, 134, 144], ditherSoft: 0.28
-    }, 101);
-    const texDirtDust = makeVolumetricPuffTexture({
-      hi: [216, 186, 142], mid: [164, 132, 92], lo: [96, 74, 48], ditherSoft: 0.30
-    }, 202);
-    const texSteam = makeVolumetricPuffTexture({
-      hi: [255, 255, 255], mid: [222, 236, 248], lo: [162, 182, 202], ditherSoft: 0.34
-    }, 303);
-    const texDarkSmoke = makeVolumetricPuffTexture({
-      hi: [82, 82, 88], mid: [40, 40, 46], lo: [16, 16, 20], ditherSoft: 0.26
-    }, 404);
-    const texNitroFlame = makeVolumetricPuffTexture({
-      hi: [235, 252, 255], mid: [64, 198, 255], lo: [20, 74, 215], ditherSoft: 0.22
-    }, 505);
-    const texBackfire = makeVolumetricPuffTexture({
-      hi: [255, 248, 185], mid: [255, 142, 34], lo: [205, 42, 12], ditherSoft: 0.22
-    }, 606);
-    const texFireCore = makeVolumetricPuffTexture({
-      hi: [255, 255, 224], mid: [255, 188, 52], lo: [236, 72, 14], ditherSoft: 0.20
-    }, 707);
-    const texFireOuter = makeVolumetricPuffTexture({
-      hi: [255, 168, 36], mid: [228, 58, 12], lo: [110, 16, 6], ditherSoft: 0.24
-    }, 808);
-    const texEmber = makeVolumetricPuffTexture({
-      hi: [255, 250, 195], mid: [255, 140, 28], lo: [180, 40, 10], ditherSoft: 0.15
-    }, 909);
-    const texWaterSplash = makeVolumetricPuffTexture({
-      hi: [242, 252, 255], mid: [158, 214, 232], lo: [78, 138, 164], ditherSoft: 0.30
-    }, 1010);
-    const texMudSplash = makeVolumetricPuffTexture({
-      hi: [138, 104, 68], mid: [92, 66, 40], lo: [48, 34, 20], ditherSoft: 0.28
-    }, 1111);
+    // PROP-58: Pack all 11 volumetric puff sprites into 1 atlas (4x3 grid = 256x192)
+    const PUFF_DEFS = [
+      { kind: 'smoke',       seed: 101,  palette: { hi: [248, 248, 244], mid: [204, 208, 214], lo: [126, 134, 144], ditherSoft: 0.28 } },
+      { kind: 'dust',        seed: 202,  palette: { hi: [216, 186, 142], mid: [164, 132, 92],  lo: [96, 74, 48],    ditherSoft: 0.30 } },
+      { kind: 'steam',       seed: 303,  palette: { hi: [255, 255, 255], mid: [222, 236, 248], lo: [162, 182, 202], ditherSoft: 0.34 } },
+      { kind: 'darkSmoke',   seed: 404,  palette: { hi: [82, 82, 88],    mid: [40, 40, 46],    lo: [16, 16, 20],    ditherSoft: 0.26 } },
+      { kind: 'nitro',       seed: 505,  palette: { hi: [235, 252, 255], mid: [64, 198, 255],  lo: [20, 74, 215],   ditherSoft: 0.22 } },
+      { kind: 'backfire',    seed: 606,  palette: { hi: [255, 248, 185], mid: [255, 142, 34],  lo: [205, 42, 12],   ditherSoft: 0.22 } },
+      { kind: 'fireCore',    seed: 707,  palette: { hi: [255, 255, 224], mid: [255, 188, 52],  lo: [236, 72, 14],   ditherSoft: 0.20 } },
+      { kind: 'fireOuter',   seed: 808,  palette: { hi: [255, 168, 36],  mid: [228, 58, 12],   lo: [110, 16, 6],    ditherSoft: 0.24 } },
+      { kind: 'ember',       seed: 909,  palette: { hi: [255, 250, 195], mid: [255, 140, 28],  lo: [180, 40, 10],   ditherSoft: 0.15 } },
+      { kind: 'waterSplash', seed: 1010, palette: { hi: [242, 252, 255], mid: [158, 214, 232], lo: [78, 138, 164],  ditherSoft: 0.30 } },
+      { kind: 'mudSplash',   seed: 1111, palette: { hi: [138, 104, 68],  mid: [92, 66, 40],    lo: [48, 34, 20],    ditherSoft: 0.28 } },
+    ];
+    const puffAtlasTex = makeVolumetricPuffAtlas(PUFF_DEFS);
+    const uvByKind = {};
+    for (let i = 0; i < PUFF_DEFS.length; i++) {
+      const col = i % 4, row = Math.floor(i / 4);
+      uvByKind[PUFF_DEFS[i].kind] = [col * 0.25, (2 - row) / 3.0];
+    }
 
-    const puffGeo = new THREE.PlaneGeometry(1.0, 1.0);
+    const MAX_NORMAL_PUFFS = 240;
+    const MAX_ADDITIVE_PUFFS = 100;
+    const MAX_SPARKS = 96;
+
+    function makeInstancedPuffPool(maxCount, isAdditive, name) {
+      const geo = new THREE.PlaneGeometry(1.0, 1.0);
+      const aColor = new THREE.InstancedBufferAttribute(new Float32Array(maxCount * 3), 3);
+      const aAlpha = new THREE.InstancedBufferAttribute(new Float32Array(maxCount), 1);
+      const aUvOffset = new THREE.InstancedBufferAttribute(new Float32Array(maxCount * 2), 2);
+      geo.setAttribute('aColor', aColor);
+      geo.setAttribute('aAlpha', aAlpha);
+      geo.setAttribute('aUvOffset', aUvOffset);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: puffAtlasTex },
+          uCellSize: { value: new THREE.Vector2(0.25, 1.0 / 3.0) },
+          uHasMap: { value: puffAtlasTex ? 1.0 : 0.0 }
+        },
+        vertexShader: [
+          'attribute vec3 aColor;',
+          'attribute float aAlpha;',
+          'attribute vec2 aUvOffset;',
+          'varying vec2 vUv;',
+          'varying vec3 vColor;',
+          'varying float vAlpha;',
+          'uniform vec2 uCellSize;',
+          'void main() {',
+          '  vUv = uv * uCellSize + aUvOffset;',
+          '  vColor = aColor;',
+          '  vAlpha = aAlpha;',
+          '  vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
+          '  gl_Position = projectionMatrix * mvPos;',
+          '}'
+        ].join('\n'),
+        fragmentShader: [
+          'uniform sampler2D uMap;',
+          'uniform float uHasMap;',
+          'varying vec2 vUv;',
+          'varying vec3 vColor;',
+          'varying float vAlpha;',
+          'void main() {',
+          '  vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(1.0);',
+          '  float alpha = tex.a * vAlpha;',
+          '  if (alpha <= 0.008) discard;',
+          '  gl_FragColor = vec4(tex.rgb * vColor, alpha);',
+          '}'
+        ].join('\n'),
+        transparent: true,
+        depthWrite: false,
+        blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        side: THREE.DoubleSide
+      });
+      const mesh = new THREE.InstancedMesh(geo, mat, maxCount);
+      mesh.count = 0;
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 5; // PROP-59: sea(1) < decals(2) < smoke/fire(5) < rain(8)
+      mesh.name = name;
+      group.add(mesh);
+      return { mesh, aColor, aAlpha, aUvOffset };
+    }
+
+    const normalPool = makeInstancedPuffPool(MAX_NORMAL_PUFFS, false, 'instanced-smoke-normal');
+    const additivePool = makeInstancedPuffPool(MAX_ADDITIVE_PUFFS, true, 'instanced-smoke-additive');
+
     const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.24);
     const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd268 });
+    const sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
+    sparkMesh.count = 0;
+    sparkMesh.visible = false;
+    sparkMesh.frustumCulled = false;
+    sparkMesh.renderOrder = 5;
+    sparkMesh.name = 'instanced-sparks';
+    group.add(sparkMesh);
 
     // Dynamic flickering point light for volumetric vehicle fires & explosions
     const fireLight = typeof THREE.PointLight === 'function'
@@ -203,45 +270,14 @@ import { clamp, lerp } from '../shared/math.js';
     let fireClock = 0;
     let fireLightX = 0, fireLightY = 1, fireLightZ = 0;
 
-    const MAX_NORMAL_PUFFS = 240;
-    const MAX_ADDITIVE_PUFFS = 100;
-    const MAX_PUFFS = MAX_NORMAL_PUFFS + MAX_ADDITIVE_PUFFS;
-    const puffs = [];
     const normalPuffs = [];
     const additivePuffs = [];
-    const textureByKind = {
-      smoke: texTireSmoke,
-      dust: texDirtDust,
-      steam: texSteam,
-      darkSmoke: texDarkSmoke,
-      nitro: texNitroFlame,
-      backfire: texBackfire,
-      fireCore: texFireCore,
-      fireOuter: texFireOuter,
-      ember: texEmber,
-      waterSplash: texWaterSplash,
-      mudSplash: texMudSplash
-    };
-
-    function createPooledPuff(isAdditive) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: isAdditive ? texFireCore : texTireSmoke,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
-        blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
-        side: THREE.DoubleSide
-      });
-      const mesh = new THREE.Mesh(puffGeo, mat);
-      mesh.visible = false;
-      mesh.frustumCulled = false;
-      group.add(mesh);
-      const entry = {
-        mesh: mesh,
-        mat: mat,
+    function createPuffState(isAdditive) {
+      return {
         isAdditive: !!isAdditive,
         active: false,
         kind: isAdditive ? 'fireCore' : 'smoke',
+        uOff: 0, vOff: 0,
         x: 0, y: 0, z: 0,
         vx: 0, vy: 0, vz: 0,
         buoyancy: 0.8,
@@ -252,34 +288,33 @@ import { clamp, lerp } from '../shared/math.js';
         spinRate: 0,
         startSize: 0.4,
         endSize: 2.2,
+        curSize: 0.4,
+        curAlpha: 0,
+        curR: 1, curG: 1, curB: 1,
         peakAlpha: 0.72,
         life: 0,
-        maxLife: 1.4
+        maxLife: 1.4,
+        camDistSq: 0
       };
-      puffs.push(entry);
-      return entry;
     }
-
-    for (let i = 0; i < MAX_NORMAL_PUFFS; i++) normalPuffs.push(createPooledPuff(false));
-    for (let i = 0; i < MAX_ADDITIVE_PUFFS; i++) additivePuffs.push(createPooledPuff(true));
+    for (let i = 0; i < MAX_NORMAL_PUFFS; i++) normalPuffs.push(createPuffState(false));
+    for (let i = 0; i < MAX_ADDITIVE_PUFFS; i++) additivePuffs.push(createPuffState(true));
     let normalCursor = 0;
     let additiveCursor = 0;
 
-    const MAX_SPARKS = 96;
     const sparks = [];
     for (let i = 0; i < MAX_SPARKS; i++) {
-      const mesh = new THREE.Mesh(sparkGeo, sparkMat);
-      mesh.visible = false;
-      group.add(mesh);
-      sparks.push({
-        mesh: mesh,
-        active: false,
-        x: 0, y: 0, z: 0,
-        vx: 0, vy: 0, vz: 0,
-        life: 0, maxLife: 0.45
-      });
+      sparks.push({ active: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.45 });
     }
     let sparkCursor = 0;
+
+    // Preallocated scratch objects for zero-allocation step()
+    const _instMat = new THREE.Matrix4();
+    const _instPos = new THREE.Vector3();
+    const _instQuat = new THREE.Quaternion();
+    const _instScale = new THREE.Vector3();
+    const _idQuat = new THREE.Quaternion();
+    const _sortIdx = new Int16Array(MAX_NORMAL_PUFFS);
 
     function spawnPuff(kind, x, y, z, vx, vy, vz, startSize, endSize, maxLife, peakAlpha, buoyancy, drag, curlAmp, additive) {
       let p;
@@ -290,20 +325,25 @@ import { clamp, lerp } from '../shared/math.js';
         p = normalPuffs[normalCursor];
         normalCursor = (normalCursor + 1) % MAX_NORMAL_PUFFS;
       }
+      const uv = uvByKind[kind] || uvByKind.smoke;
       p.active = true;
       p.kind = kind;
+      p.uOff = uv[0];
+      p.vOff = uv[1];
       p.x = x; p.y = y; p.z = z;
       p.vx = vx; p.vy = vy; p.vz = vz;
       p.startSize = startSize;
       p.endSize = endSize;
+      p.curSize = startSize;
       p.maxLife = maxLife;
       p.life = 0;
       p.peakAlpha = peakAlpha;
+      p.curAlpha = 0.01;
+      p.curR = 1; p.curG = 1; p.curB = 1;
       p.buoyancy = buoyancy;
       p.drag = drag;
       p.curlAmp = curlAmp;
       p.curlPhase = Math.random() * Math.PI * 2;
-      // Keep top-lit smoke/dust puffs upright with gentle billow wobble; spin fire/embers freely
       if (additive) {
         p.spin = Math.random() * Math.PI * 2;
         p.spinRate = (Math.random() - 0.5) * 1.9;
@@ -311,16 +351,11 @@ import { clamp, lerp } from '../shared/math.js';
         p.spin = (Math.random() - 0.5) * 0.36;
         p.spinRate = (Math.random() - 0.5) * 0.24;
       }
-      p.mat.map = textureByKind[kind] || texTireSmoke;
-      p.mat.opacity = 0.01;
-      p.mesh.position.set(x, y, z);
-      p.mesh.scale.set(startSize, startSize, 1);
-      p.mesh.visible = true;
     }
 
     /**
      * Compatible emit(kind, x, y, z, vx, vy, vz, size, maxLife) signature used by hud_and_main,
-     * realism_fx, and world_props, upgraded to spawn rich multi-layered volumetric puffs!
+     * realism_fx, and world_props, upgraded to instanced volumetric pools (PROP-58).
      */
     function emit(kind, x, y, z, vx, vy, vz, size, maxLife) {
       if (kind === 'spark') {
@@ -331,8 +366,6 @@ import { clamp, lerp } from '../shared/math.js';
         sp.vx = vx; sp.vy = vy; sp.vz = vz;
         sp.life = 0;
         sp.maxLife = maxLife || 0.42;
-        sp.mesh.position.set(x, y, z);
-        sp.mesh.visible = true;
         return;
       }
 
@@ -669,70 +702,139 @@ import { clamp, lerp } from '../shared/math.js';
         _envTint.setRGB(1, 1, 1);
       }
 
-      for (let i = 0; i < MAX_PUFFS; i++) {
-        const p = puffs[i];
+      // Step normal puffs + collect active indices for back-to-front depth sorting (PROP-58/59)
+      let activeNormal = 0;
+      for (let i = 0; i < MAX_NORMAL_PUFFS; i++) {
+        const p = normalPuffs[i];
         if (!p.active) continue;
         p.life += dt;
-        if (p.life >= p.maxLife) {
-          p.active = false;
-          p.mesh.visible = false;
-          continue;
-        }
+        if (p.life >= p.maxLife) { p.active = false; continue; }
         const t = p.life / p.maxLife;
-
-        // Air drag + vertical thermal buoyancy + gentle turbulent vortex curl
         const damp = Math.exp(-p.drag * dt);
-        p.vx *= damp;
-        p.vz *= damp;
+        p.vx *= damp; p.vz *= damp;
         p.vy = p.vy * Math.exp(-p.drag * 0.55 * dt) + p.buoyancy * dt;
-
         const curlT = p.curlPhase + p.life * 2.6;
         p.x += (p.vx + Math.cos(curlT) * p.curlAmp) * dt;
         p.y += p.vy * dt;
         p.z += (p.vz + Math.sin(curlT) * p.curlAmp) * dt;
         const puffFloor = sampleFloorY(track, p.x, p.z) + 0.14;
-        if (p.y < puffFloor) {
-          p.y = puffFloor;
-          p.vy = Math.max(0.1, p.vy * 0.3);
-        }
-
-        p.spin += p.spinRate * dt;
-        if (!p.isAdditive) {
-          p.spin = clamp(p.spin, -0.32, 0.32);
-          // Modulate smoke/dust puffs with ambient/sun tint and subtle age darkening
-          const ageShade = lerp(1.0, 0.86, t);
-          p.mat.color.setRGB(_envTint.r * ageShade, _envTint.g * ageShade, _envTint.b * ageShade);
-        }
-        // Nonlinear volumetric expansion: puffs bloom quickly then coast wider
+        if (p.y < puffFloor) { p.y = puffFloor; p.vy = Math.max(0.1, p.vy * 0.3); }
+        p.spin = clamp(p.spin + p.spinRate * dt, -0.32, 0.32);
+        const ageShade = lerp(1.0, 0.86, t);
+        p.curR = _envTint.r * ageShade;
+        p.curG = _envTint.g * ageShade;
+        p.curB = _envTint.b * ageShade;
         const growth = 1.0 - Math.pow(1.0 - t, 1.85);
-        const curSize = lerp(p.startSize, p.endSize, growth);
-
-        // Smooth fade-in (first 12%) and smooth billowing fade-out
+        p.curSize = lerp(p.startSize, p.endSize, growth);
         const fadeIn = clamp(t / 0.12, 0, 1);
         const fadeOut = Math.pow(clamp(1.0 - t, 0, 1), 1.35);
-        p.mat.opacity = p.peakAlpha * fadeIn * fadeOut;
-
-        p.mesh.position.set(p.x, p.y, p.z);
-        p.mesh.scale.set(curSize, curSize, 1);
-        if (camPos && !p.isAdditive) {
-          const dSq = (p.x - camPos.x) * (p.x - camPos.x) + (p.y - camPos.y) * (p.y - camPos.y) + (p.z - camPos.z) * (p.z - camPos.z);
-          p.mesh.renderOrder = 4 + Math.max(0, 6 - Math.floor(Math.sqrt(dSq) * 0.08));
+        p.curAlpha = p.peakAlpha * fadeIn * fadeOut;
+        if (camPos) {
+          const dx = p.x - camPos.x, dy = p.y - camPos.y, dz = p.z - camPos.z;
+          p.camDistSq = dx * dx + dy * dy + dz * dz;
         }
-        if (hasCam) {
-          _spinQuat.setFromAxisAngle(_zAxis, p.spin);
-          p.mesh.quaternion.copy(_camQuat).multiply(_spinQuat);
+        _sortIdx[activeNormal++] = i;
+      }
+      // Insertion sort active normal puffs back-to-front (nearly sorted frame-to-frame, zero allocations)
+      if (camPos && activeNormal > 1) {
+        for (let i = 1; i < activeNormal; i++) {
+          const keyIdx = _sortIdx[i];
+          const keyD = normalPuffs[keyIdx].camDistSq;
+          let j = i - 1;
+          while (j >= 0 && normalPuffs[_sortIdx[j]].camDistSq < keyD) {
+            _sortIdx[j + 1] = _sortIdx[j];
+            j--;
+          }
+          _sortIdx[j + 1] = keyIdx;
         }
       }
+      if (activeNormal > 0) {
+        const cArr = normalPool.aColor.array;
+        const aArr = normalPool.aAlpha.array;
+        const uArr = normalPool.aUvOffset.array;
+        for (let k = 0; k < activeNormal; k++) {
+          const p = normalPuffs[_sortIdx[k]];
+          if (hasCam) {
+            _spinQuat.setFromAxisAngle(_zAxis, p.spin);
+            _instQuat.copy(_camQuat).multiply(_spinQuat);
+          } else {
+            _instQuat.copy(_idQuat);
+          }
+          _instMat.compose(_instPos.set(p.x, p.y, p.z), _instQuat, _instScale.set(p.curSize, p.curSize, 1));
+          normalPool.mesh.setMatrixAt(k, _instMat);
+          cArr[k * 3] = p.curR; cArr[k * 3 + 1] = p.curG; cArr[k * 3 + 2] = p.curB;
+          aArr[k] = p.curAlpha;
+          uArr[k * 2] = p.uOff; uArr[k * 2 + 1] = p.vOff;
+        }
+        normalPool.mesh.count = activeNormal;
+        normalPool.mesh.visible = true;
+        normalPool.mesh.instanceMatrix.needsUpdate = true;
+        normalPool.aColor.needsUpdate = true;
+        normalPool.aAlpha.needsUpdate = true;
+        normalPool.aUvOffset.needsUpdate = true;
+      } else {
+        normalPool.mesh.count = 0;
+        normalPool.mesh.visible = false;
+      }
 
+      // Step & pack additive puffs (fire/nitro/backfire/embers)
+      let activeAdd = 0;
+      const acArr = additivePool.aColor.array;
+      const aaArr = additivePool.aAlpha.array;
+      const auArr = additivePool.aUvOffset.array;
+      for (let i = 0; i < MAX_ADDITIVE_PUFFS; i++) {
+        const p = additivePuffs[i];
+        if (!p.active) continue;
+        p.life += dt;
+        if (p.life >= p.maxLife) { p.active = false; continue; }
+        const t = p.life / p.maxLife;
+        const damp = Math.exp(-p.drag * dt);
+        p.vx *= damp; p.vz *= damp;
+        p.vy = p.vy * Math.exp(-p.drag * 0.55 * dt) + p.buoyancy * dt;
+        const curlT = p.curlPhase + p.life * 2.6;
+        p.x += (p.vx + Math.cos(curlT) * p.curlAmp) * dt;
+        p.y += p.vy * dt;
+        p.z += (p.vz + Math.sin(curlT) * p.curlAmp) * dt;
+        const puffFloor = sampleFloorY(track, p.x, p.z) + 0.14;
+        if (p.y < puffFloor) { p.y = puffFloor; p.vy = Math.max(0.1, p.vy * 0.3); }
+        p.spin += p.spinRate * dt;
+        const growth = 1.0 - Math.pow(1.0 - t, 1.85);
+        const curSize = lerp(p.startSize, p.endSize, growth);
+        const fadeIn = clamp(t / 0.12, 0, 1);
+        const fadeOut = Math.pow(clamp(1.0 - t, 0, 1), 1.35);
+        const curAlpha = p.peakAlpha * fadeIn * fadeOut;
+        if (hasCam) {
+          _spinQuat.setFromAxisAngle(_zAxis, p.spin);
+          _instQuat.copy(_camQuat).multiply(_spinQuat);
+        } else {
+          _instQuat.copy(_idQuat);
+        }
+        _instMat.compose(_instPos.set(p.x, p.y, p.z), _instQuat, _instScale.set(curSize, curSize, 1));
+        additivePool.mesh.setMatrixAt(activeAdd, _instMat);
+        acArr[activeAdd * 3] = 1; acArr[activeAdd * 3 + 1] = 1; acArr[activeAdd * 3 + 2] = 1;
+        aaArr[activeAdd] = curAlpha;
+        auArr[activeAdd * 2] = p.uOff; auArr[activeAdd * 2 + 1] = p.vOff;
+        activeAdd++;
+      }
+      if (activeAdd > 0) {
+        additivePool.mesh.count = activeAdd;
+        additivePool.mesh.visible = true;
+        additivePool.mesh.instanceMatrix.needsUpdate = true;
+        additivePool.aColor.needsUpdate = true;
+        additivePool.aAlpha.needsUpdate = true;
+        additivePool.aUvOffset.needsUpdate = true;
+      } else {
+        additivePool.mesh.count = 0;
+        additivePool.mesh.visible = false;
+      }
+
+      // Step & pack metallic sparks
+      let activeSparks = 0;
       for (let i = 0; i < MAX_SPARKS; i++) {
         const sp = sparks[i];
         if (!sp.active) continue;
         sp.life += dt;
-        if (sp.life >= sp.maxLife) {
-          sp.active = false;
-          sp.mesh.visible = false;
-          continue;
-        }
+        if (sp.life >= sp.maxLife) { sp.active = false; continue; }
         sp.vy -= 14.5 * dt;
         sp.x += sp.vx * dt;
         sp.y += sp.vy * dt;
@@ -745,8 +847,16 @@ import { clamp, lerp } from '../shared/math.js';
           sp.vz *= 0.72;
         }
         const sc = Math.max(0.2, 1.0 - sp.life / sp.maxLife);
-        sp.mesh.position.set(sp.x, sp.y, sp.z);
-        sp.mesh.scale.set(sc, sc, sc * 1.4);
+        _instMat.compose(_instPos.set(sp.x, sp.y, sp.z), _idQuat, _instScale.set(sc, sc, sc * 1.4));
+        sparkMesh.setMatrixAt(activeSparks++, _instMat);
+      }
+      if (activeSparks > 0) {
+        sparkMesh.count = activeSparks;
+        sparkMesh.visible = true;
+        sparkMesh.instanceMatrix.needsUpdate = true;
+      } else {
+        sparkMesh.count = 0;
+        sparkMesh.visible = false;
       }
 
       if (fireLight) {
@@ -763,14 +873,12 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     function clear() {
-      for (let i = 0; i < MAX_PUFFS; i++) {
-        puffs[i].active = false;
-        puffs[i].mesh.visible = false;
-      }
-      for (let i = 0; i < MAX_SPARKS; i++) {
-        sparks[i].active = false;
-        sparks[i].mesh.visible = false;
-      }
+      for (let i = 0; i < MAX_NORMAL_PUFFS; i++) normalPuffs[i].active = false;
+      for (let i = 0; i < MAX_ADDITIVE_PUFFS; i++) additivePuffs[i].active = false;
+      for (let i = 0; i < MAX_SPARKS; i++) sparks[i].active = false;
+      normalPool.mesh.count = 0; normalPool.mesh.visible = false;
+      additivePool.mesh.count = 0; additivePool.mesh.visible = false;
+      sparkMesh.count = 0; sparkMesh.visible = false;
       fireLightPower = 0;
       if (fireLight) fireLight.intensity = 0;
     }
