@@ -189,21 +189,34 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
     const waterTex = makeWaterTexture();
     const mudTex = makeMudTexture();
 
-    const brickGeo = new THREE.BoxGeometry(0.92, 0.56, 0.44);
-    const brickMat = new THREE.MeshLambertMaterial({ map: brickTex, color: 0xe6d6c8 });
-    const glassBarrierGeo = new THREE.BoxGeometry(5.6, 2.1, 0.14);
-    const glassBarrierMat = new THREE.MeshLambertMaterial({
-      color: 0xaadfff, transparent: true, opacity: 0.58, side: THREE.DoubleSide
-    });
-    const postGeo = new THREE.BoxGeometry(0.24, 2.3, 0.24);
-    const postMat = new THREE.MeshLambertMaterial({ color: 0xd9a02b });
+    function makePSXOpaque(opts) {
+      if (registry.PSXPipeline && typeof registry.PSXPipeline.makePSXMaterial === 'function') {
+        return registry.PSXPipeline.makePSXMaterial(opts);
+      }
+      return new THREE.MeshLambertMaterial(opts || {});
+    }
+    function applyPSXDither(mat, tag) {
+      if (mat && registry.PSXPipeline && typeof registry.PSXPipeline.applyPSXDitherToMaterial === 'function') {
+        registry.PSXPipeline.applyPSXDitherToMaterial(mat, tag);
+      }
+      return mat;
+    }
 
-    const waterMat = new THREE.MeshLambertMaterial({
+    const brickGeo = new THREE.BoxGeometry(0.92, 0.56, 0.44);
+    const brickMat = makePSXOpaque({ map: brickTex, color: 0xe6d6c8 });
+    const glassBarrierGeo = new THREE.BoxGeometry(5.6, 2.1, 0.14);
+    const glassBarrierMat = applyPSXDither(new THREE.MeshLambertMaterial({
+      color: 0xaadfff, transparent: true, opacity: 0.58, side: THREE.DoubleSide
+    }), 'hazard_glass');
+    const postGeo = new THREE.BoxGeometry(0.24, 2.3, 0.24);
+    const postMat = makePSXOpaque({ color: 0xd9a02b });
+
+    const waterMat = applyPSXDither(new THREE.MeshLambertMaterial({
       map: waterTex, color: 0x66c4dc, transparent: true, opacity: 0.76, side: THREE.DoubleSide
-    });
-    const mudMat = new THREE.MeshLambertMaterial({
+    }), 'hazard_water');
+    const mudMat = applyPSXDither(new THREE.MeshLambertMaterial({
       map: mudTex, color: 0x7c5a38, transparent: true, opacity: 0.90, side: THREE.DoubleSide
-    });
+    }), 'hazard_mud');
 
     const bricks = [];      // Dynamic individual brick blocks
     const wallSpecs = [];   // Saved wall definitions for instant reset
@@ -286,10 +299,10 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
       // Subtle rim border around water pit / mud bog
       const rimGeo = new THREE.RingGeometry(Math.min(hx, hz) * 0.94, Math.min(hx, hz) * 1.02, 24);
       rimGeo.rotateX(-Math.PI * 0.5);
-      const rimMat = new THREE.MeshBasicMaterial({
+      const rimMat = applyPSXDither(new THREE.MeshBasicMaterial({
         color: type === 'water' ? 0x3b6878 : 0x3b2a19,
         transparent: true, opacity: 0.45, side: THREE.DoubleSide
-      });
+      }), 'hazard_rim');
       const rim = new THREE.Mesh(rimGeo, rimMat);
       rim.position.set(cx, baseY + 0.03, cz);
       rim.scale.set(hx / Math.min(hx, hz), 1, hz / Math.min(hx, hz));
@@ -302,7 +315,10 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
         depth: depth || (type === 'water' ? 0.78 : 0.42),
         gripMult: type === 'water' ? 0.42 : 0.52,
         dragK: type === 'water' ? 1.85 : 2.25,
-        mesh: mesh
+        mesh: mesh,
+        geo: geo,
+        rimGeo: rimGeo,
+        rimMat: rimMat
       });
     }
 
@@ -335,8 +351,20 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
       buildGlassBarrier(0, -110, 0);
       addHazardZone('water', -6, -80, 6, 18, 0.68);
       addHazardZone('mud', 12, -20, 5, 14, 0.44);
+    } else if (id === 'megaRamp') {
+      // Flat landing zone only (z >= 45, clear of 34m descent/kicker & washboard strip)
+      buildGlassBarrier(0, 56, 0);
+      buildBrickWall(-12, 82, 0, 7, 4, true);
+      addHazardZone('water', -26, 98, 9, 13, 0.72);
+      addHazardZone('mud', 14, 136, 9, 12, 0.46);
+    } else if (id === 'touge') {
+      // Flat valley base straight & flat summit lookout plateau (no floating planes on steep slopes)
+      buildBrickWall(-36, 98, Math.PI * 0.42, 6, 4, true);
+      buildGlassBarrier(4, -102, Math.PI * 0.5);
+      addHazardZone('water', -40, 97, 5, 5, 0.58);
+      addHazardZone('mud', 10, -106, 4.5, 3.5, 0.44);
     } else {
-      // Mountain / other maps
+      // Fallback for other maps
       buildBrickWall(0, -28, 0, 6, 4, true);
       buildGlassBarrier(0, -56, 0);
       addHazardZone('water', 14, 10, 9, 12, 0.74);
@@ -538,6 +566,11 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
 
     function dispose() {
       if (scene && group) scene.remove(group);
+      for (let i = 0; i < hazards.length; i++) {
+        if (hazards[i].geo) hazards[i].geo.dispose();
+        if (hazards[i].rimGeo) hazards[i].rimGeo.dispose();
+        if (hazards[i].rimMat) hazards[i].rimMat.dispose();
+      }
       brickGeo.dispose();
       brickMat.dispose();
       glassBarrierGeo.dispose();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
 import { clamp, lerp } from '../shared/math.js';
+import { getStrings, onLangChange } from '../ui/i18n.js';
 
 /**
  * PSX Volumetric Billowing Smoke Particle System + 15-Second Instant Replay & Free-Cam Photo Mode
@@ -291,6 +292,7 @@ import { clamp, lerp } from '../shared/math.js';
       ? new THREE.PointLight(0xff7a22, 0, 20)
       : null;
     if (fireLight) {
+      fireLight.visible = false;
       fireLight.position.set(0, -100, 0);
       group.add(fireLight);
     }
@@ -342,6 +344,9 @@ import { clamp, lerp } from '../shared/math.js';
     const _instQuat = new THREE.Quaternion();
     const _instScale = new THREE.Vector3();
     const _idQuat = new THREE.Quaternion();
+    const _sparkFwdZ = new THREE.Vector3(0, 0, 1);
+    const _sparkDir = new THREE.Vector3();
+    const _sparkQuat = new THREE.Quaternion();
     const _sortIdx = new Int16Array(MAX_NORMAL_PUFFS);
 
     function spawnPuff(kind, x, y, z, vx, vy, vz, startSize, endSize, maxLife, peakAlpha, buoyancy, drag, curlAmp, additive) {
@@ -856,8 +861,11 @@ import { clamp, lerp } from '../shared/math.js';
         additivePool.mesh.visible = false;
       }
 
-      // Step & pack metallic sparks
+      // A37: Step & pack velocity-aligned metallic sparks
       let activeSparks = 0;
+      const _spFwdZ = _sparkFwdZ;
+      const _spDir = _sparkDir;
+      const _spQuat = _sparkQuat;
       for (let i = 0; i < MAX_SPARKS; i++) {
         const sp = sparks[i];
         if (!sp.active) continue;
@@ -875,7 +883,15 @@ import { clamp, lerp } from '../shared/math.js';
           sp.vz *= 0.72;
         }
         const sc = Math.max(0.2, 1.0 - sp.life / sp.maxLife);
-        _instMat.compose(_instPos.set(sp.x, sp.y, sp.z), _idQuat, _instScale.set(sc, sc, sc * 1.4));
+        const spd = Math.hypot(sp.vx, sp.vy, sp.vz);
+        if (spd > 0.15) {
+          _spDir.set(sp.vx / spd, sp.vy / spd, sp.vz / spd);
+          _spQuat.setFromUnitVectors(_spFwdZ, _spDir);
+        } else {
+          _spQuat.copy(_idQuat);
+        }
+        const streakLen = sc * (1.2 + Math.min(2.8, spd * 0.15));
+        _instMat.compose(_instPos.set(sp.x, sp.y, sp.z), _spQuat, _instScale.set(sc * 0.85, sc * 0.85, streakLen));
         sparkMesh.setMatrixAt(activeSparks++, _instMat);
       }
       if (activeSparks > 0) {
@@ -888,14 +904,16 @@ import { clamp, lerp } from '../shared/math.js';
       }
 
       if (fireLight) {
-        if (fireLightPower > 0.02) {
+        if (fireLightPower > 0.01) {
           fireClock += dt;
           const flicker = 0.82 + Math.sin(fireClock * 29.0) * 0.14 + Math.cos(fireClock * 47.0) * 0.08;
+          fireLight.visible = true;
           fireLight.intensity = fireLightPower * flicker;
           fireLight.position.set(fireLightX, fireLightY, fireLightZ);
           fireLightPower = Math.max(0, fireLightPower - dt * 5.2);
         } else {
           fireLight.intensity = 0;
+          fireLight.visible = false;
         }
       }
     }
@@ -908,7 +926,7 @@ import { clamp, lerp } from '../shared/math.js';
       additivePool.mesh.count = 0; additivePool.mesh.visible = false;
       sparkMesh.count = 0; sparkMesh.visible = false;
       fireLightPower = 0;
-      if (fireLight) fireLight.intensity = 0;
+      if (fireLight) { fireLight.intensity = 0; fireLight.visible = false; }
     }
 
     function dispose() {
@@ -969,6 +987,8 @@ import { clamp, lerp } from '../shared/math.js';
     // Saved live transforms so exiting Replay returns seamlessly without teleporting
     const savedTransforms = [];
 
+    let RS = getStrings('replay');
+
     // Retro PSX VCR bar DOM (hidden unless Replay/Photo Mode is active)
     const bar = document.createElement('div');
     bar.id = 'psx-replay-bar';
@@ -979,12 +999,12 @@ import { clamp, lerp } from '../shared/math.js';
 
     const badge = document.createElement('span');
     badge.className = 'rp-badge';
-    badge.textContent = 'PHOTO MODE / REPLAY';
+    badge.textContent = RS.banner;
 
     const btnPlay = document.createElement('button');
     btnPlay.type = 'button';
     btnPlay.className = 'rp-btn';
-    btnPlay.textContent = 'PLAY';
+    btnPlay.textContent = RS.play;
 
     const spdBtns = [];
     const speeds = [0.1, 0.25, 0.5, 1.0];
@@ -1006,17 +1026,17 @@ import { clamp, lerp } from '../shared/math.js';
     const btnCam = document.createElement('button');
     btnCam.type = 'button';
     btnCam.className = 'rp-btn rp-active';
-    btnCam.textContent = 'FREE CAM';
+    btnCam.textContent = RS.freeCam;
 
     const btnHud = document.createElement('button');
     btnHud.type = 'button';
     btnHud.className = 'rp-btn';
-    btnHud.textContent = 'HIDE HUD [H]';
+    btnHud.textContent = RS.hideHud;
 
     const btnExit = document.createElement('button');
     btnExit.type = 'button';
     btnExit.className = 'rp-btn rp-exit';
-    btnExit.textContent = 'EXIT [P]';
+    btnExit.textContent = RS.exit;
 
     topRow.appendChild(badge);
     topRow.appendChild(btnPlay);
@@ -1039,7 +1059,7 @@ import { clamp, lerp } from '../shared/math.js';
     scrubber.value = '0';
     const hintLbl = document.createElement('span');
     hintLbl.className = 'rp-hint';
-    hintLbl.textContent = 'WASD+Q/E FLY | DRAG TO ROTATE';
+    hintLbl.textContent = RS.flyHint;
 
     botRow.appendChild(timeLbl);
     botRow.appendChild(scrubber);
@@ -1051,14 +1071,24 @@ import { clamp, lerp } from '../shared/math.js';
 
     btnPlay.addEventListener('click', function () {
       playing = !playing;
-      btnPlay.textContent = playing ? 'PAUSE' : 'PLAY';
+      btnPlay.textContent = playing ? RS.pause : RS.play;
       btnPlay.classList.toggle('rp-active', playing);
     });
 
     btnCam.addEventListener('click', function () {
       freeCam = !freeCam;
-      btnCam.textContent = freeCam ? 'FREE CAM' : 'FOLLOW';
+      btnCam.textContent = freeCam ? RS.freeCam : RS.follow;
       btnCam.classList.toggle('rp-active', freeCam);
+    });
+
+    const unsubLang = onLangChange(function () {
+      RS = getStrings('replay');
+      badge.textContent = RS.banner;
+      btnPlay.textContent = playing ? RS.pause : RS.play;
+      btnCam.textContent = freeCam ? RS.freeCam : RS.follow;
+      btnHud.textContent = RS.hideHud;
+      btnExit.textContent = RS.exit;
+      hintLbl.textContent = RS.flyHint;
     });
 
     function toggleHideHud() {
@@ -1077,7 +1107,7 @@ import { clamp, lerp } from '../shared/math.js';
 
     scrubber.addEventListener('input', function () {
       playing = false;
-      btnPlay.textContent = 'PLAY';
+      btnPlay.textContent = RS.play;
       btnPlay.classList.remove('rp-active');
       cursorFloat = clamp(parseFloat(scrubber.value) || 0, 0, Math.max(0, totalFrames - 1));
     });
@@ -1087,10 +1117,10 @@ import { clamp, lerp } from '../shared/math.js';
       if (onExitCallback) onExitCallback();
     });
 
-    function recordFrame(dt, allSims) {
-      if (active || !allSims || !allSims.length) return;
+    function recordFrame(dt, allSims, force) {
+      if ((!force && active) || !allSims || !allSims.length) return;
       recAccum += dt;
-      if (recAccum < (1 / 30)) return;
+      if (!force && recAccum < (1 / 30)) return;
       recAccum -= (1 / 30);
       if (recAccum > 0.1) recAccum = 0;
 
@@ -1152,12 +1182,19 @@ import { clamp, lerp } from '../shared/math.js';
 
     function enter(allSims, camera, exitCb) {
       if (active) return;
+      if (totalFrames === 0) {
+        recordFrame(0.05, allSims, true);
+      }
       active = true;
       playing = false;
       onExitCallback = exitCb || null;
-      btnPlay.textContent = 'PLAY';
+      btnPlay.textContent = RS.play;
       btnPlay.classList.remove('rp-active');
+      if (hudRoot && !bar.isConnected) hudRoot.appendChild(bar);
       bar.classList.remove('rp-hidden');
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.classList.toggle('psx-replay-open', true);
+      }
 
       savedTransforms.length = 0;
       for (let i = 0; i < allSims.length; i++) {
@@ -1169,9 +1206,6 @@ import { clamp, lerp } from '../shared/math.js';
         });
       }
 
-      if (totalFrames === 0) {
-        recordFrame(0.05, allSims);
-      }
       cursorFloat = Math.max(0, totalFrames - 1);
       scrubber.max = String(Math.max(0, totalFrames - 1));
       scrubber.value = String(Math.floor(cursorFloat));
@@ -1193,6 +1227,7 @@ import { clamp, lerp } from '../shared/math.js';
       btnHud.classList.remove('rp-active');
       if (typeof document !== 'undefined' && document.body) {
         document.body.classList.remove('psx-photo-hide-hud');
+        document.body.classList.toggle('psx-replay-open', false);
       }
       bar.classList.add('rp-hidden');
       // Restore exact live poses
@@ -1279,7 +1314,7 @@ import { clamp, lerp } from '../shared/math.js';
       togglePlay: function () {
         if (!active) return;
         playing = !playing;
-        btnPlay.textContent = playing ? 'PAUSE' : 'PLAY';
+        btnPlay.textContent = playing ? RS.pause : RS.play;
         btnPlay.classList.toggle('rp-active', playing);
       },
       recordFrame: recordFrame,
@@ -1290,6 +1325,7 @@ import { clamp, lerp } from '../shared/math.js';
       clear: clear,
       dispose: function () {
         if (active) exit();
+        unsubLang();
         clear();
         savedTransforms.length = 0;
         if (bar && bar.parentNode) bar.parentNode.removeChild(bar);

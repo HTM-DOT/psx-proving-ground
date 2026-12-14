@@ -1,5 +1,6 @@
 import { registry } from '../registry.js';
 import { clamp } from '../shared/math.js';
+import { getLaneOffset } from '../world/open/roads.js';
 
 (function () {
   'use strict';
@@ -31,10 +32,28 @@ import { clamp } from '../shared/math.js';
   function findNearestRoadEdge(entry, track, x, z) {
     const edges = track && track.region && track.region.roads && track.region.roads.edges;
     if (!Array.isArray(edges) || edges.length === 0) return null;
+    const nowSec = (typeof performance !== 'undefined' && performance.now)
+      ? (performance.now() * 0.001)
+      : (Date.now() * 0.001);
+    if (entry && entry._edgeCacheTrack === track && entry._edgeCacheAt !== undefined &&
+        (nowSec - entry._edgeCacheAt) < 0.25) {
+      const cdx = x - entry._edgeCacheX;
+      const cdz = z - entry._edgeCacheZ;
+      if (cdx * cdx + cdz * cdz < 144) {
+        return entry._edgeCacheVal;
+      }
+    }
     // Fast O(1) cache check on the vehicle's last matched edge
-    if (entry._lastEdge && entry._lastEdge.pts && entry._lastEdge.pts.length >= 2) {
+    if (entry && entry._lastEdge && entry._lastEdge.pts && entry._lastEdge.pts.length >= 2) {
       const hw = (entry._lastEdge.width || 10) * 0.5 + 4;
-      if (pointToEdgeDistSq(entry._lastEdge, x, z) <= hw * hw) return entry._lastEdge;
+      if (pointToEdgeDistSq(entry._lastEdge, x, z) <= hw * hw) {
+        entry._edgeCacheVal = entry._lastEdge;
+        entry._edgeCacheAt = nowSec;
+        entry._edgeCacheTrack = track;
+        entry._edgeCacheX = x;
+        entry._edgeCacheZ = z;
+        return entry._lastEdge;
+      }
     }
     let bestEdge = null, bestD2 = 35 * 35;
     for (let i = 0; i < edges.length; i++) {
@@ -51,11 +70,18 @@ import { clamp } from '../shared/math.js';
         bestEdge = e;
       }
     }
-    if (bestEdge) entry._lastEdge = bestEdge;
+    if (entry) {
+      if (bestEdge) entry._lastEdge = bestEdge;
+      entry._edgeCacheVal = bestEdge;
+      entry._edgeCacheAt = nowSec;
+      entry._edgeCacheTrack = track;
+      entry._edgeCacheX = x;
+      entry._edgeCacheZ = z;
+    }
     return bestEdge;
   }
 
-  /** Adapt right-hand lane offset to the actual road edge width instead of hardcoded constants. */
+  /** A15: Consume canonical getLaneOffset(edgeKind, roadWidth, laneIndex) from roads.js. */
   function computeAdaptiveLaneOffset(entry, track, x, z) {
     const edge = findNearestRoadEdge(entry, track, x, z);
     if (!edge || !Number.isFinite(edge.width) || edge.width <= 0) {
@@ -64,16 +90,8 @@ import { clamp } from '../shared/math.js';
     const halfW = edge.width * 0.5;
     const vehHalfW = (entry.sim && entry.sim.spec && entry.sim.spec.halfWidth) ? entry.sim.spec.halfWidth : 0.95;
     const maxSafe = Math.max(1.2, halfW - vehHalfW - 0.45);
-    let desired;
-    if (edge.kind === 'avenue') {
-      // Support dual-lane operation on wide avenues (>= 14 m)
-      desired = edge.width >= 14 ? (entry.lanePref === 1 ? 1.85 : 4.25) : edge.width * 0.20;
-    } else if (edge.kind === 'highway' || edge.kind === 'ring') {
-      desired = entry.lanePref === 1 ? edge.width * 0.16 : edge.width * 0.30;
-    } else {
-      desired = edge.width * 0.25;
-    }
-    return clamp(desired, 1.4, maxSafe);
+    const canonical = getLaneOffset(edge.kind, edge.width, entry.lanePref === 1 ? 1 : 0);
+    return clamp(canonical, 1.2, maxSafe);
   }
 
   /**
@@ -320,6 +338,7 @@ import { clamp } from '../shared/math.js';
     let currentTrack = null;
     let xrayEnabled = false;
     let headlightsOn = false;
+    let thermalEnabled = false;
     let currentTuning = { gravityScale: 1, powerScale: 1, damageScale: 1, gripScale: 1 };
 
     function disposeVehicle(entry) {
@@ -386,6 +405,7 @@ import { clamp } from '../shared/math.js';
       if (visuals.setXRay) visuals.setXRay(xrayEnabled);
       if (visuals.setHeadlights) visuals.setHeadlights(headlightsOn);
       if (visuals.setPoliceMode) visuals.setPoliceMode(mode === 'POLICE');
+      if (visuals.setThermalVision) visuals.setThermalVision(thermalEnabled);
 
       const sim = new VP.VehicleSim(specKey, {
         spec: VM.VEHICLE_SPECS[specKey],
@@ -511,9 +531,10 @@ import { clamp } from '../shared/math.js';
     }
 
     function setThermalVision(enabled) {
+      thermalEnabled = !!enabled;
       for (let i = 0; i < vehicles.length; i++) {
         if (vehicles[i].visuals && vehicles[i].visuals.setThermalVision) {
-          vehicles[i].visuals.setThermalVision(!!enabled);
+          vehicles[i].visuals.setThermalVision(thermalEnabled);
         }
       }
     }
@@ -538,6 +559,7 @@ import { clamp } from '../shared/math.js';
 
     const allSimsScratch = [];
     const othersScratch = [];
+    const _stepNoCarColOpts = { skipInternalCarCollisions: true };
 
     /**
      * PROP-036: Lateral Time-to-Collision (TTC) sensor for cross-traffic within 30 m.
@@ -606,8 +628,8 @@ import { clamp } from '../shared/math.js';
       return ttcGap;
     }
 
-    /** PROP-043: Verify rear corridor is clear before reversing out of a stuck condition. */
-    function isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers) {
+    /** PROP-043 / A15: Verify rear corridor is clear (including static colliders) before reversing. */
+    function isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers, track) {
       for (let i = 0; i < allSims.length; i++) {
         const o = allSims[i];
         if (!o || o === sim || !o.pos) continue;
@@ -636,7 +658,136 @@ import { clamp } from '../shared/math.js';
           if (along < 0 && -along < myHL + 3.0 && Math.abs(dx * fzCar - dz * fxCar) < 2.2) return false;
         }
       }
+      if (track && typeof track.collidersNear === 'function') {
+        const nearCols = track.collidersNear(sim.pos.x, sim.pos.z);
+        if (nearCols && nearCols.length) {
+          const myHW = (sim.spec && sim.spec.halfWidth) ? sim.spec.halfWidth : 0.95;
+          for (let i = 0; i < nearCols.length; i++) {
+            const col = nearCols[i];
+            if (!col || !col.solid) continue;
+            const dx = col.cx - sim.pos.x, dz = col.cz - sim.pos.z;
+            const colRad = Math.hypot(col.hx || 1.0, col.hz || 1.0);
+            const maxR = myHL + colRad + 4.5;
+            if (dx * dx + dz * dz > maxR * maxR) continue;
+            const along = dx * fxCar + dz * fzCar;
+            const lat = Math.abs(dx * fzCar - dz * fxCar);
+            if (along < 0 && -along < myHL + colRad + 2.8 && lat < myHW + colRad + 0.5) return false;
+          }
+        }
+      }
       return true;
+    }
+
+    // A15: 5-whisker obstacle avoidance + RVO separation for POLICE / CHASE pursuits
+    const WHISKER_ANGLES = [-0.73, -0.35, 0, 0.35, 0.73]; // -42, -20, 0, +20, +42 deg
+    const WHISKER_WEIGHTS = [0.65, 1.0, 1.25, -1.0, -0.65]; // hit on left whisker -> steer right (+), right -> steer left (-)
+    const _pursuitAvoidScratch = { steerDelta: 0, brakeFactor: 0 };
+
+    function computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, out) {
+      const res = out || _pursuitAvoidScratch;
+      res.steerDelta = 0;
+      res.brakeFactor = 0;
+
+      const spd = sim.vel ? Math.hypot(sim.vel.x, sim.vel.z) : 0;
+      const feelerLen = clamp(9.0 + spd * 0.55, 9.0, 22.0);
+      const myHW = (sim.spec && sim.spec.halfWidth) ? sim.spec.halfWidth : 0.95;
+      const myHL = (sim.spec && sim.spec.halfLength) ? sim.spec.halfLength : 2.3;
+      const fx = -Math.sin(sim.yaw || 0), fz = -Math.cos(sim.yaw || 0);
+      const rx = -fz, rz = fx; // right vector
+
+      let steerBias = 0;
+      let centerBlocked = 0;
+
+      // 1. 5-whisker static collider feelers
+      if (track && typeof track.collidersNear === 'function') {
+        const cols = track.collidersNear(sim.pos.x + fx * (feelerLen * 0.45), sim.pos.z + fz * (feelerLen * 0.45));
+        if (cols && cols.length) {
+          for (let wi = 0; wi < 5; wi++) {
+            const ang = (sim.yaw || 0) + WHISKER_ANGLES[wi];
+            const wfx = -Math.sin(ang), wfz = -Math.cos(ang);
+            const wLen = wi === 2 ? feelerLen : (wi === 1 || wi === 3 ? feelerLen * 0.82 : feelerLen * 0.58);
+            let minHit = wLen;
+            for (let ci = 0; ci < cols.length; ci++) {
+              const col = cols[ci];
+              if (!col || !col.solid) continue;
+              const dx = col.cx - sim.pos.x, dz = col.cz - sim.pos.z;
+              const colRad = Math.hypot(col.hx || 1.0, col.hz || 1.0);
+              const maxD = wLen + colRad + 1.0;
+              if (dx * dx + dz * dz > maxD * maxD) continue;
+              const along = dx * wfx + dz * wfz;
+              if (along <= 0 || along > wLen + colRad) continue;
+              const lat = Math.abs(dx * wfz - dz * wfx);
+              if (lat < myHW + colRad + 0.35) {
+                const hitD = Math.max(0.5, along - colRad - myHL);
+                if (hitD < minHit) minHit = hitD;
+              }
+            }
+            if (minHit < wLen) {
+              const urg = 1.0 - minHit / wLen;
+              if (wi === 2) {
+                centerBlocked = Math.max(centerBlocked, urg);
+              } else {
+                steerBias += WHISKER_WEIGHTS[wi] * urg * 0.65;
+              }
+            }
+          }
+        }
+      }
+
+      // 2. RVO (Reciprocal Velocity Obstacle) separation from other pursuit AI units & ambient traffic
+      const myVx = sim.vel ? sim.vel.x : 0;
+      const myVz = sim.vel ? sim.vel.z : 0;
+      const evalRVO = (ox, oz, ovx, ovz, oRad, weight) => {
+        const dx = ox - sim.pos.x, dz = oz - sim.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 22 * 22 || d2 < 0.25) return;
+        const along = dx * fx + dz * fz;
+        if (along < -2.0) return;
+        const rvx = myVx - ovx, rvz = myVz - ovz;
+        const rvSq = rvx * rvx + rvz * rvz;
+        const combinedR = myHW + oRad + 1.15;
+        let tCPA = 0;
+        if (rvSq > 0.25) {
+          tCPA = clamp((dx * rvx + dz * rvz) / rvSq, 0, 2.2);
+        }
+        const missX = dx - rvx * tCPA;
+        const missZ = dz - rvz * tCPA;
+        const missD = Math.hypot(missX, missZ);
+        if (missD < combinedR) {
+          const latSigned = dx * rx + dz * rz; // >0 on right, <0 on left
+          const urg = (1.0 - missD / combinedR) * (1.0 - tCPA / 2.4) * weight;
+          // Push laterally away from the colliding neighbor
+          steerBias += (latSigned >= 0 ? -1 : 1) * urg * 0.85;
+          if (along > 0 && Math.abs(latSigned) < combinedR * 0.7 && tCPA < 1.0) {
+            centerBlocked = Math.max(centerBlocked, urg * 0.75);
+          }
+        }
+      };
+
+      for (let i = 0; i < allSims.length; i++) {
+        const o = allSims[i];
+        if (!o || o === sim || o === playerSim || !o.pos) continue;
+        const oRad = (o.spec && o.spec.halfWidth) ? o.spec.halfWidth : 0.95;
+        evalRVO(o.pos.x, o.pos.z, o.vel ? o.vel.x : 0, o.vel ? o.vel.z : 0, oRad, 1.0);
+      }
+
+      if (ambientTraffic && ambientTraffic.length) {
+        for (let i = 0; i < ambientTraffic.length; i++) {
+          const tc = ambientTraffic[i];
+          if (!tc) continue;
+          const oFx = -Math.sin(tc.yaw || 0), oFz = -Math.cos(tc.yaw || 0);
+          const oSpd = tc.speed || 0;
+          evalRVO(tc.x, tc.z, oFx * oSpd, oFz * oSpd, tc.hx || 0.95, 0.85);
+        }
+      }
+
+      if (centerBlocked > 0.35 && Math.abs(steerBias) < 0.15) {
+        steerBias = (sim._simId & 1 ? 1 : -1) * centerBlocked * 0.75;
+      }
+
+      res.steerDelta = clamp(steerBias, -0.85, 0.85);
+      res.brakeFactor = centerBlocked > 0.65 ? clamp((centerBlocked - 0.55) * 1.4, 0, 0.75) : 0;
+      return res;
     }
 
     function computeInputForAI(entry, dt, playerSim, allSims, track, walkers, ambientTraffic) {
@@ -840,7 +991,7 @@ import { clamp } from '../shared/math.js';
         if (!waitingForTraffic && spd < 1.0 && !sim.engineSeized) {
           entry.stuckTimer += dt;
           if (entry.stuckTimer > 2.6) {
-            if (isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers)) {
+            if (isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers, track)) {
               entry.reverseSign = -(entry.reverseSign || 1);
               entry.reverseTimer = 1.6;
               entry.stuckTimer = 0;
@@ -884,11 +1035,12 @@ import { clamp } from '../shared/math.js';
         const tz = playerSim.pos.z + playerSim.vel.z * leadT;
         const goal = routeTarget(entry, track, tx, tz);
         const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
+        const avoid = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
         const sharp = Math.abs(nav.err) > 1.05;
         return setInput(
-          sharp ? 0.48 : 0.94,
-          sharp && spd > 14 ? 0.45 : 0,
-          nav.steer,
+          avoid.brakeFactor > 0.3 ? 0.2 : (sharp ? 0.48 : 0.94),
+          Math.max(avoid.brakeFactor, sharp && spd > 14 ? 0.45 : 0),
+          clamp(nav.steer + avoid.steerDelta, -1, 1),
           (sharp && spd > 12) ? 1 : 0
         );
       }
@@ -913,16 +1065,17 @@ import { clamp } from '../shared/math.js';
         }
         const goal = routeTarget(entry, track, tx, tz);
         const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
+        const avoid = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
         const sharp = Math.abs(nav.err) > 1.08;
         return setInput(
-          sharp ? 0.54 : 1.0,
-          sharp && spd > 15 ? 0.40 : 0,
-          nav.steer,
+          avoid.brakeFactor > 0.3 ? 0.25 : (sharp ? 0.54 : 1.0),
+          Math.max(avoid.brakeFactor, sharp && spd > 15 ? 0.40 : 0),
+          clamp(nav.steer + avoid.steerDelta, -1, 1),
           (sharp && spd > 14) ? 1 : 0
         );
       }
 
-      // DERBY: hunt nearest active rival (player or another AI)
+      // DERBY: hunt nearest active rival (player or another AI); route via road graph when present
       let bestTarget = playerSim;
       let bestDist = Infinity;
       for (let i = 0; i < allSims.length; i++) {
@@ -938,7 +1091,10 @@ import { clamp } from '../shared/math.js';
       const leadT = clamp(bestDist / 28, 0.08, 0.85);
       const tx = bestTarget.pos.x + bestTarget.vel.x * leadT;
       const tz = bestTarget.pos.z + bestTarget.vel.z * leadT;
-      const nav = computeSteerToward(sim, tx, tz, _navScratch);
+      const goal = (track && (track.roadGraph || track.routeToward))
+        ? routeTarget(entry, track, tx, tz)
+        : { x: tx, z: tz };
+      const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
       const sharp = Math.abs(nav.err) > 1.1;
       return setInput(
         sharp ? 0.52 : 0.98,
@@ -948,7 +1104,7 @@ import { clamp } from '../shared/math.js';
       );
     }
 
-    function stepAll(dt, playerSim, track, extraSims, walkers, ambientTraffic) {
+    function stepAll(dt, playerSim, track, extraSims, walkers, ambientTraffic, opts) {
       allSimsScratch.length = 0;
       if (playerSim) allSimsScratch.push(playerSim);
       for (let i = 0; i < vehicles.length; i++) {
@@ -987,16 +1143,19 @@ import { clamp } from '../shared/math.js';
             }
           }
         }
-        // Enable castShadow on AI vehicles within Cascade 0 range (55 m)
-        if (entry.visuals && typeof entry.visuals.setCastShadow === 'function') {
+        // Enable castShadow within 55 m & switch mid-LOD beyond 28 m (A19)
+        if (entry.visuals) {
           const dxF = entry.sim.pos.x - focusX, dzF = entry.sim.pos.z - focusZ;
-          entry.visuals.setCastShadow(dxF * dxF + dzF * dzF <= 55 * 55);
+          const d2F = dxF * dxF + dzF * dzF;
+          if (typeof entry.visuals.setCastShadow === 'function') entry.visuals.setCastShadow(d2F <= 55 * 55);
+          if (typeof entry.visuals.setLodLevel === 'function') entry.visuals.setLodLevel(d2F > 28 * 28 ? 'mid' : 'high');
         }
-        othersScratch.length = 0;
-        for (let j = 0; j < allSimsScratch.length; j++) {
-          if (allSimsScratch[j] !== entry.sim) othersScratch.push(allSimsScratch[j]);
-        }
-        entry.sim.step(dt, inp, track, othersScratch);
+        entry.sim.step(dt, inp, track, null, _stepNoCarColOpts);
+      }
+      const skipPairResolution = Boolean(opts && opts.skipPairResolution);
+      const VP = registry.VehiclePhysics;
+      if (!skipPairResolution && VP && typeof VP.resolveVehiclePairs === 'function' && allSimsScratch.length >= 2) {
+        VP.resolveVehiclePairs(allSimsScratch);
       }
     }
 

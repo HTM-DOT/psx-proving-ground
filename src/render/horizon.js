@@ -15,12 +15,13 @@ const TEX_H = 128;
 const BASE_W = 512, BASE_H = 64; // the grid the profiles and lit windows were designed at
 
 // kind: 'hills' smooth, 'peaks' sharp ridges, 'mesa' flat tops, 'skyline' rectangles.
-// height: ring height in metres; shade: how dark the layer is before haze (0 = fog color).
+// height: ring height in metres; shade: how dark the layer is before haze (0 = fog color);
+// optional tint (hex color) and fogMix (0..1) override per-layer silhouette coloring & haze blend.
 export const HORIZON_STYLES = {
   proving:   { zenith: 0x6f93bd, layers: [{ kind: 'hills', seed: 11, height: 26, shade: 0.30 }, { kind: 'skyline', seed: 12, height: 14, shade: 0.50, density: 0.18 }] },
   touge:     { zenith: 0x5a86bb, layers: [{ kind: 'peaks', seed: 21, height: 58, shade: 0.28 }, { kind: 'peaks', seed: 22, height: 34, shade: 0.55 }] },
   derby:     { zenith: 0x7a95b5, layers: [{ kind: 'hills', seed: 31, height: 30, shade: 0.32 }, { kind: 'mesa', seed: 32, height: 18, shade: 0.55 }] },
-  megaRamp:  { zenith: 0x6a92c4, layers: [{ kind: 'mesa', seed: 41, height: 44, shade: 0.30 }, { kind: 'hills', seed: 42, height: 20, shade: 0.52 }] },
+  megaRamp:  { zenith: 0x6a92c4, layers: [{ kind: 'mesa', seed: 41, height: 44, shade: 0.45, tint: 0x9b6b4a, fogMix: 0.56 }, { kind: 'hills', seed: 42, height: 30, shade: 0.52, tint: 0x7c553b, fogMix: 0.42 }] },
   // open world: alpine ranges to the north/west, clean open ocean horizon to the south/southeast
   cityCross: { zenith: 0x6d8db4, layers: [{ kind: 'peaks', seed: 51, height: 76, shade: 0.24, coastalMask: true }, { kind: 'hills', seed: 52, height: 34, shade: 0.42, coastalMask: true }] },
 };
@@ -111,17 +112,40 @@ function silhouetteTexture(layer) {
       set(x, y, v, v, v, 255);
     }
   }
-  if (layer.kind === 'skyline') {
-    // lit windows: sparse warm cells on the original 512x64 grid, so they keep their size
-    for (let u = 1; u < BASE_W; u += 3) {
-      const x0 = Math.floor(u * span);
-      if (prof[x0] <= 0.2) continue;
-      const top = Math.round(TEX_H - prof[x0] * TEX_H);
-      const vs = TEX_H / BASE_H;
-      for (let v = Math.ceil(top / vs) + 2; v < BASE_H - 2; v += 3) {
-        if (r() >= 0.22) continue;
-        for (let y = Math.floor(v * vs); y < Math.floor((v + 1) * vs); y++) {
-          for (let x = x0; x < Math.floor((u + 1) * span); x++) set(x, y, 255, 236, 170);
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** B29: Separate night-only warm lit-window mask texture for distant skyline rings. */
+function skylineWindowMaskTexture(layer) {
+  const c = document.createElement('canvas');
+  c.width = TEX_W; c.height = TEX_H;
+  const ctx = c.getContext('2d');
+  const img = ctx.createImageData(TEX_W, TEX_H);
+  const px = img.data;
+  const prof = ridgeProfile(layer, TEX_W);
+  const r = rand(layer.seed * 7 + 3);
+  const span = TEX_W / BASE_W;
+  const vs = TEX_H / BASE_H;
+  for (let u = 1; u < BASE_W; u += 3) {
+    const x0 = Math.floor(u * span);
+    if (prof[x0] <= 0.2) continue;
+    const top = Math.round(TEX_H - prof[x0] * TEX_H);
+    for (let v = Math.ceil(top / vs) + 2; v < BASE_H - 2; v += 3) {
+      if (r() >= 0.22) continue;
+      const k = 0.78 + r() * 0.22;
+      const wr = Math.round(255 * k);
+      const wg = Math.round(220 * k);
+      const wb = Math.round(135 * k);
+      for (let y = Math.floor(v * vs); y < Math.floor((v + 1) * vs); y++) {
+        for (let x = x0; x < Math.floor((u + 1) * span); x++) {
+          const i = (y * TEX_W + x) * 4;
+          px[i] = wr; px[i + 1] = wg; px[i + 2] = wb; px[i + 3] = 255;
         }
       }
     }
@@ -183,9 +207,11 @@ export function createHorizon(scene) {
 
   // PROP-102: Sky dome rendered as infinite backdrop via GLSL uniforms (zero per-frame CPU color uploads)
   const domeGeo = new THREE.SphereGeometry(DOME_RADIUS, 24, 12);
+  // A37: 3-band atmospheric sky gradient (horizon haze -> mid-sky scattering band -> zenith)
   const domeUniforms = {
     uFogColor: { value: new THREE.Color(0x9fb3c4) },
-    uZenithColor: { value: new THREE.Color(0x6f93bd) },
+    uMidSkyColor: { value: new THREE.Color(0x88a8c6) },
+    uZenithColor: { value: new THREE.Color(0x5278aa) },
     uDomeRadius: { value: DOME_RADIUS },
   };
   const bayerGlsl = (registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
@@ -202,13 +228,17 @@ export function createHorizon(scene) {
     ].join('\n'),
     fragmentShader: [
       'uniform vec3 uFogColor;',
+      'uniform vec3 uMidSkyColor;',
       'uniform vec3 uZenithColor;',
       'uniform float uDomeRadius;',
       'varying float vLocalY;',
       bayerGlsl,
       'void main() {',
-      '  float t = pow(clamp(vLocalY / max(1.0, uDomeRadius), 0.0, 1.0), 0.55);',
-      '  vec3 col = mix(uFogColor, uZenithColor, t);',
+      '  float h = clamp(vLocalY / max(1.0, uDomeRadius), 0.0, 1.0);',
+      '  float bandLo = smoothstep(0.0, 0.28, h);',
+      '  float bandHi = smoothstep(0.22, 0.88, pow(h, 0.72));',
+      '  vec3 col = mix(uFogColor, uMidSkyColor, bandLo);',
+      '  col = mix(col, uZenithColor, bandHi);',
       '  float dither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
       '  col = clamp(floor(col * 31.0 + dither + 0.5) / 31.0, 0.0, 1.0);',
       '  gl_FragColor = vec4(col, 1.0);',
@@ -233,6 +263,7 @@ export function createHorizon(scene) {
   let lastFogHex = -1, lastHazeQ = -1, lastZenith = -1;
   let lastCameraFar = -1;
   let curRingScale = 1;
+  const skylineNightUniform = { value: 0.0 };
 
   function syncCameraFar(camera) {
     if (!camera || !camera.far || camera.far === lastCameraFar) return;
@@ -263,18 +294,27 @@ export function createHorizon(scene) {
     if (fogHex === lastFogHex && hazeQ === lastHazeQ && style.zenith === lastZenith) return;
     lastFogHex = fogHex; lastHazeQ = hazeQ; lastZenith = style.zenith;
     const fogL = fog.getHSL(hsl).l;
+    const isNightPreset = scene && scene.userData && scene.userData.weatherPreset === 'night';
+    skylineNightUniform.value = isNightPreset ? 1.0 : Math.max(0, Math.min(1, (0.28 - fogL) / 0.16));
     zenith.setHex(style.zenith).lerp(fog, 0.25 + h * 0.75);
     // night and thermal skies stay dark: the zenith never ends up much brighter than the fog
     if (zenith.getHSL(hsl).l > fogL + 0.15) zenith.copy(fog).multiplyScalar(0.8);
     domeUniforms.uFogColor.value.copy(fog);
+    domeUniforms.uMidSkyColor.value.copy(fog).lerp(zenith, 0.42);
     domeUniforms.uZenithColor.value.copy(zenith);
+    const fogLum = Math.max(0.06, Math.min(1.18, fogL / 0.65));
     for (let idx = 0; idx < rings.length; idx++) {
       const ring = rings[idx];
       // PROP-56: Progressive aerial haze across 2 parallax planes (mix(mountainCol, fogCol, 0.55..0.82))
       const baseFogMix = idx === 0 ? 0.78 : 0.58;
-      const fogMix = Math.min(0.95, baseFogMix + h * 0.16);
-      const darkFactor = 1 - ring.userData.shade;
-      tmp.copy(fog).multiplyScalar(darkFactor);
+      const layerFogMix = (typeof ring.userData.fogMix === 'number') ? ring.userData.fogMix : baseFogMix;
+      const fogMix = Math.min(0.95, layerFogMix + h * 0.16);
+      if (typeof ring.userData.tint === 'number') {
+        tmp.setHex(ring.userData.tint).multiplyScalar(fogLum);
+      } else {
+        const darkFactor = 1 - ring.userData.shade;
+        tmp.copy(fog).multiplyScalar(darkFactor);
+      }
       ring.material.color.copy(tmp).lerp(fog, fogMix);
     }
     if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
@@ -287,6 +327,7 @@ export function createHorizon(scene) {
       root.remove(ring);
       ring.geometry.dispose();
       ring.material.map.dispose();
+      if (ring.userData && ring.userData.winMaskTex) ring.userData.winMaskTex.dispose();
       ring.material.dispose();
     }
     rings = [];
@@ -304,6 +345,20 @@ export function createHorizon(scene) {
         map: silhouetteTexture(layer), side: THREE.BackSide, fog: false,
         alphaTest: 0.5, depthWrite: false, depthTest: false,
       });
+      let winMaskTex = null;
+      if (layer.kind === 'skyline') {
+        winMaskTex = skylineWindowMaskTexture(layer);
+        mat.customProgramCacheKey = function () { return 'horizon_skyline_night'; };
+        mat.onBeforeCompile = function (shader) {
+          shader.uniforms.uWinMask = { value: winMaskTex };
+          shader.uniforms.uNightFactor = skylineNightUniform;
+          shader.fragmentShader = 'uniform sampler2D uWinMask;\nuniform float uNightFactor;\n' + shader.fragmentShader;
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <dithering_fragment>',
+            'vec3 skyWin = texture2D(uWinMask, vUv).rgb * uNightFactor;\ngl_FragColor.rgb = min(vec3(1.0), gl_FragColor.rgb + skyWin);\n#include <dithering_fragment>'
+          );
+        };
+      }
       if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
         registry.PSXPipeline.applyPSXDitherToMaterial(mat, 'horizon_ring');
       }
@@ -311,6 +366,9 @@ export function createHorizon(scene) {
       ring.renderOrder = -50 + i;
       ring.frustumCulled = false;
       ring.userData.shade = layer.shade;
+      if (typeof layer.tint === 'number') ring.userData.tint = layer.tint;
+      if (typeof layer.fogMix === 'number') ring.userData.fogMix = layer.fogMix;
+      if (winMaskTex) ring.userData.winMaskTex = winMaskTex;
       ring.scale.set(curRingScale, 1.0, curRingScale);
       followHorizonRing(ring);
       root.add(ring);

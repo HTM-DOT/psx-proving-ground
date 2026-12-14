@@ -157,7 +157,8 @@ import { clamp } from '../shared/math.js';
         THREE.UniformsLib.fog,
         {
           uMap: { value: decalAtlasTex },
-          uHasMap: { value: decalAtlasTex ? 1.0 : 0.0 }
+          uHasMap: { value: decalAtlasTex ? 1.0 : 0.0 },
+          uLightScale: { value: 1.0 }
         }
       ]),
       vertexShader: [
@@ -174,12 +175,14 @@ import { clamp } from '../shared/math.js';
         '  vAlpha = aAlpha;',
         '  vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
         '  gl_Position = projectionMatrix * mvPosition;',
+        '  gl_Position.z -= 0.00035 * gl_Position.w;',
         '  #include <fog_vertex>',
         '}'
       ].join('\n'),
       fragmentShader: [
         'uniform sampler2D uMap;',
         'uniform float uHasMap;',
+        'uniform float uLightScale;',
         'varying vec2 vUv;',
         'varying vec3 vColor;',
         'varying float vAlpha;',
@@ -189,7 +192,7 @@ import { clamp } from '../shared/math.js';
         '  vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(1.0);',
         '  float a = tex.a * vAlpha;',
         '  if (a <= 0.01) discard;',
-        '  gl_FragColor = vec4(tex.rgb * vColor, a);',
+        '  gl_FragColor = vec4(tex.rgb * vColor * uLightScale, a);',
         '  #include <fog_fragment>',
         '  float psxDecalDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
         '  gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxDecalDither + 0.5) / 31.0, 0.0, 1.0);',
@@ -199,8 +202,8 @@ import { clamp } from '../shared/math.js';
       transparent: true,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -4
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -6
     });
 
     const decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_DECALS);
@@ -213,25 +216,67 @@ import { clamp } from '../shared/math.js';
 
     let decalCursor = 0;
     let decalCount = 0;
-    let decalDirtyMin = Infinity;
-    let decalDirtyMax = -1;
+    // B25: Accumulate up to 2 disjoint dirty slot ranges (supporting ring-buffer wraparound)
+    // and flush clearUpdateRanges() + addUpdateRange() once per frame before render.
+    let dirty0Min = Infinity, dirty0Max = -1;
+    let dirty1Min = Infinity, dirty1Max = -1;
 
-    function markAttrUpdateRange(attr, startSlot, slotCount, itemSize) {
-      const offset = startSlot * itemSize;
-      const count = slotCount * itemSize;
+    function recordDirtyDecalSlot(slot) {
+      if (dirty0Max < 0) {
+        dirty0Min = slot;
+        dirty0Max = slot;
+      } else if (slot >= dirty0Min - 1 && slot <= dirty0Max + 1) {
+        if (slot < dirty0Min) dirty0Min = slot;
+        if (slot > dirty0Max) dirty0Max = slot;
+      } else if (dirty1Max < 0) {
+        dirty1Min = slot;
+        dirty1Max = slot;
+      } else if (slot >= dirty1Min - 1 && slot <= dirty1Max + 1) {
+        if (slot < dirty1Min) dirty1Min = slot;
+        if (slot > dirty1Max) dirty1Max = slot;
+      } else {
+        dirty0Min = 0;
+        dirty0Max = MAX_DECALS - 1;
+        dirty1Min = Infinity;
+        dirty1Max = -1;
+      }
+      if (dirty1Max >= 0 && dirty0Max + 1 >= dirty1Min && dirty1Max + 1 >= dirty0Min) {
+        dirty0Min = Math.min(dirty0Min, dirty1Min);
+        dirty0Max = Math.max(dirty0Max, dirty1Max);
+        dirty1Min = Infinity;
+        dirty1Max = -1;
+      }
+    }
+
+    function applyAttrDirtyRanges(attr, itemSize) {
+      if (typeof attr.clearUpdateRanges === 'function') {
+        attr.clearUpdateRanges();
+      }
       if (typeof attr.addUpdateRange === 'function') {
-        attr.addUpdateRange(offset, count);
+        attr.addUpdateRange(dirty0Min * itemSize, (dirty0Max - dirty0Min + 1) * itemSize);
+        if (dirty1Max >= 0) {
+          attr.addUpdateRange(dirty1Min * itemSize, (dirty1Max - dirty1Min + 1) * itemSize);
+        }
       } else if (attr.updateRange) {
-        attr.updateRange.offset = offset;
-        attr.updateRange.count = count;
+        const mn = dirty1Max >= 0 ? Math.min(dirty0Min, dirty1Min) : dirty0Min;
+        const mx = dirty1Max >= 0 ? Math.max(dirty0Max, dirty1Max) : dirty0Max;
+        attr.updateRange.offset = mn * itemSize;
+        attr.updateRange.count = (mx - mn + 1) * itemSize;
       }
       attr.needsUpdate = true;
     }
 
-    decalMesh.onAfterRender = function () {
-      decalDirtyMin = Infinity;
-      decalDirtyMax = -1;
-    };
+    function flushDecalDirtyRanges() {
+      if (dirty0Max < 0) return;
+      applyAttrDirtyRanges(decalMesh.instanceMatrix, 16);
+      applyAttrDirtyRanges(decalColorAttr, 3);
+      applyAttrDirtyRanges(decalAlphaAttr, 1);
+      applyAttrDirtyRanges(decalUvAttr, 2);
+      dirty0Min = Infinity; dirty0Max = -1;
+      dirty1Min = Infinity; dirty1Max = -1;
+    }
+
+    decalMesh.onBeforeRender = flushDecalDirtyRanges;
 
     const _decalUp = new THREE.Vector3(0, 1, 0);
     const _decalNorm = new THREE.Vector3();
@@ -267,14 +312,7 @@ import { clamp } from '../shared/math.js';
       if (slot + 1 > decalCount) decalCount = slot + 1;
       decalMesh.count = decalCount;
       decalMesh.visible = true;
-      if (slot < decalDirtyMin) decalDirtyMin = slot;
-      if (slot > decalDirtyMax) decalDirtyMax = slot;
-      const dirtyStart = decalDirtyMin;
-      const dirtySlots = decalDirtyMax - decalDirtyMin + 1;
-      markAttrUpdateRange(decalMesh.instanceMatrix, dirtyStart, dirtySlots, 16);
-      markAttrUpdateRange(decalColorAttr, dirtyStart, dirtySlots, 3);
-      markAttrUpdateRange(decalAlphaAttr, dirtyStart, dirtySlots, 1);
-      markAttrUpdateRange(decalUvAttr, dirtyStart, dirtySlots, 2);
+      recordDirtyDecalSlot(slot);
     }
 
     function spawnSkidmark(wx, wy, wz, yaw, surface, widthScale, normal) {
@@ -388,6 +426,22 @@ import { clamp } from '../shared/math.js';
     }
     let splashCursor = 0;
 
+    // Night lighting attenuation for unlit FX materials (decals, glass shards, water splashes)
+    const _baseShardColor = new THREE.Color(0xdaf2ff);
+    const _baseSplashColor = new THREE.Color(0xdcf4ff);
+    let currentLightScale = 1.0;
+
+    function setLightScale(scale) {
+      const s = Number.isFinite(scale) ? clamp(scale, 0.12, 1.5) : 1.0;
+      if (Math.abs(s - currentLightScale) < 1e-4) return;
+      currentLightScale = s;
+      if (decalMat.uniforms && decalMat.uniforms.uLightScale) {
+        decalMat.uniforms.uLightScale.value = s;
+      }
+      shardMat.color.copy(_baseShardColor).multiplyScalar(s);
+      splashMat.color.copy(_baseSplashColor).multiplyScalar(s);
+    }
+
     function spawnWaterSplash(wx, wy, wz, intensity) {
       const pwr = clamp((intensity || 3.0) / 5.0, 0.5, 2.2);
       const n = Math.min(18, Math.max(8, Math.round(10 * pwr)));
@@ -454,13 +508,19 @@ import { clamp } from '../shared/math.js';
             const ox = sim.pos.x + fwdX * 1.1;
             const oz = sim.pos.z + fwdZ * 1.1;
             const ogi = track && track.getGroundInfo ? track.getGroundInfo(ox, oz) : null;
-            spawnFluidPuddle(ox, ogi ? (ogi.height || 0) : 0, oz, 'oil', ogi ? ogi.normal : null);
+            const oGroundH = ogi ? (ogi.height || 0) : 0;
+            if (Math.abs(sim.pos.y - oGroundH) < 1.6) {
+              spawnFluidPuddle(ox, oGroundH, oz, 'oil', ogi ? ogi.normal : null);
+            }
           }
           if (tel.fuelLeak > 0.25) {
             const fx = sim.pos.x - fwdX * 1.3;
             const fz = sim.pos.z - fwdZ * 1.3;
             const fgi = track && track.getGroundInfo ? track.getGroundInfo(fx, fz) : null;
-            spawnFluidPuddle(fx, fgi ? (fgi.height || 0) : 0, fz, 'fuel', fgi ? fgi.normal : null);
+            const fGroundH = fgi ? (fgi.height || 0) : 0;
+            if (Math.abs(sim.pos.y - fGroundH) < 1.6) {
+              spawnFluidPuddle(fx, fGroundH, fz, 'fuel', fgi ? fgi.normal : null);
+            }
           }
         }
 
@@ -506,7 +566,9 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    function step(dt, track, camera) {
+    function step(dt, track, camera, lightScale) {
+      if (lightScale !== undefined) setLightScale(lightScale);
+      flushDecalDirtyRanges();
       const g = 14.5;
 
       // 1. Step & pack 3D glass shards
@@ -603,6 +665,7 @@ import { clamp } from '../shared/math.js';
       for (let i = 0; i < MAX_SPLASH; i++) splashes[i].active = false;
       shardMesh.count = 0; shardMesh.visible = false;
       decalCount = 0; decalCursor = 0; decalMesh.count = 0; decalMesh.visible = false;
+      dirty0Min = Infinity; dirty0Max = -1; dirty1Min = Infinity; dirty1Max = -1;
       flameMesh.count = 0; flameMesh.visible = false;
       splashMesh.count = 0; splashMesh.visible = false;
     }
@@ -626,6 +689,7 @@ import { clamp } from '../shared/math.js';
     }
 
     return {
+      setLightScale: setLightScale,
       spawnGlassShatter: spawnGlassShatter,
       spawnSkidmark: spawnSkidmark,
       spawnFluidPuddle: spawnFluidPuddle,

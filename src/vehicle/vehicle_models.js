@@ -452,6 +452,49 @@ import { clamp, lerp } from '../shared/math.js';
   }
 
   let _cachedCrackedGlassTex = null;
+  let _headlightBeamAlphaMap = null;
+  function getHeadlightBeamAlphaMap() {
+    if (_headlightBeamAlphaMap) return _headlightBeamAlphaMap;
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+    const w = 64, h = 64;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext ? c.getContext('2d') : null;
+    if (!g) return null;
+    const img = g.createImageData(w, h);
+    const data = img.data;
+    for (let y = 0; y < h; y++) {
+      // y = 0 -> v = 1 (cone apex at headlight), y = h-1 -> v = 0 (far tip)
+      const v = y / (h - 1);
+      // Smooth ramp-in right at the lens, peak near headlight, quadratic fade to 0 at tip
+      const apexFade = v < 0.08 ? (v / 0.08) : 1.0;
+      const longFade = Math.pow(Math.max(0, 1.0 - v), 2.15);
+      for (let x = 0; x < w; x++) {
+        // Seamless circumferential softening (no UV seam at u = 0/1)
+        const u = x / w;
+        const radSoft = 0.78 + 0.22 * (0.5 + 0.5 * Math.cos(u * Math.PI * 2));
+        const a = Math.max(0, Math.min(255, Math.round(apexFade * longFade * radSoft * 255)));
+        const idx = (y * w + x) * 4;
+        data[idx] = a;
+        data[idx + 1] = a;
+        data[idx + 2] = a;
+        data[idx + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.userData = { shared: true };
+    tex.needsUpdate = true;
+    _headlightBeamAlphaMap = tex;
+    return tex;
+  }
+
   function makeCrackedGlassTexture() {
     if (_cachedCrackedGlassTex) return _cachedCrackedGlassTex;
     if (typeof document === 'undefined' || !document.createElement) return null;
@@ -869,9 +912,127 @@ import { clamp, lerp } from '../shared/math.js';
     return contactShadowTex;
   }
 
-  function makeContactShadow(spec, root) {
-    const geo = new THREE.PlaneGeometry(spec.halfWidth * 2.9, spec.halfLength * 2.5);
-    geo.rotateX(-Math.PI / 2);
+  // D11: Merge multiple static BufferGeometries (position, normal, uv, index) into one combined geometry
+  function mergeBufferGeometries(geos) {
+    let totalVerts = 0;
+    let totalIdx = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const g = geos[i];
+      if (!g) continue;
+      const pos = g.getAttribute('position');
+      if (!pos) continue;
+      totalVerts += pos.count;
+      const idx = g.getIndex();
+      totalIdx += idx ? idx.count : pos.count;
+    }
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    const uvs = new Float32Array(totalVerts * 2);
+    const indices = totalVerts > 65535 ? new Uint32Array(totalIdx) : new Uint16Array(totalIdx);
+    let vOff = 0;
+    let iOff = 0;
+    for (let i = 0; i < geos.length; i++) {
+      const g = geos[i];
+      if (!g) continue;
+      const pos = g.getAttribute('position');
+      if (!pos) continue;
+      if (!g.getAttribute('normal') && typeof g.computeVertexNormals === 'function') {
+        g.computeVertexNormals();
+      }
+      const norm = g.getAttribute('normal');
+      const uv = g.getAttribute('uv');
+      const count = pos.count;
+      for (let k = 0; k < count; k++) {
+        const v3 = (vOff + k) * 3;
+        positions[v3] = pos.getX(k);
+        positions[v3 + 1] = pos.getY(k);
+        positions[v3 + 2] = pos.getZ(k);
+        if (norm) {
+          normals[v3] = norm.getX(k);
+          normals[v3 + 1] = norm.getY(k);
+          normals[v3 + 2] = norm.getZ(k);
+        } else {
+          normals[v3 + 1] = 1;
+        }
+        if (uv) {
+          const v2 = (vOff + k) * 2;
+          uvs[v2] = uv.getX(k);
+          uvs[v2 + 1] = uv.getY(k);
+        }
+      }
+      const idx = g.getIndex();
+      if (idx) {
+        for (let k = 0; k < idx.count; k++) {
+          indices[iOff++] = idx.getX(k) + vOff;
+        }
+      } else {
+        for (let k = 0; k < count; k++) {
+          indices[iOff++] = k + vOff;
+        }
+      }
+      vOff += count;
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    merged.setIndex(new THREE.BufferAttribute(indices, 1));
+    return merged;
+  }
+
+  // C11: Shared static BufferGeometry cache per vehicle spec (reused across player/traffic/AI spawns)
+  const STATIC_GEO_CACHE = new Map();
+  function getCachedStaticGeometry(specId, partKey, factoryFn) {
+    const cacheKey = (specId || 'sedan90') + '|' + partKey;
+    let geo = STATIC_GEO_CACHE.get(cacheKey);
+    if (!geo) {
+      geo = factoryFn();
+      if (geo) {
+        geo.userData = geo.userData || {};
+        geo.userData._sharedCached = true;
+        geo.userData.shared = true;
+      }
+      STATIC_GEO_CACHE.set(cacheKey, geo);
+    }
+    return geo;
+  }
+
+  // C14: Shared invisible shadow-caster material (writes depth in CSM shadow pass, 0 writes in main color/depth pass)
+  let _shadowProxyMat = null;
+  function getShadowProxyMaterial() {
+    if (!_shadowProxyMat) {
+      _shadowProxyMat = new THREE.MeshBasicMaterial({
+        colorWrite: false,
+        depthWrite: false
+      });
+      _shadowProxyMat.userData = {
+        shared: true,
+        isShadowProxy: true,
+        skipThermal: true
+      };
+    }
+    return _shadowProxyMat;
+  }
+
+  // E16: Shared 1x1 white DataTexture so unmapped Phong/Lambert makePSX materials share WebGL programs with mapped variants (-2 programs)
+  let _white1x1Tex = null;
+  function getWhite1x1Tex() {
+    if (_white1x1Tex) return _white1x1Tex;
+    if (typeof THREE.DataTexture !== 'function') return null;
+    const data = new Uint8Array([255, 255, 255, 255]);
+    const tex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    tex.needsUpdate = true;
+    tex.userData = { shared: true };
+    _white1x1Tex = tex;
+    return tex;
+  }
+
+  function makeContactShadow(spec, root, specId) {
+    const geo = getCachedStaticGeometry(specId || 'sedan90', 'contactShadow', function () {
+      const g = new THREE.PlaneGeometry(spec.halfWidth * 2.9, spec.halfLength * 2.5);
+      g.rotateX(-Math.PI / 2);
+      return g;
+    });
     const mat = new THREE.MeshBasicMaterial({
       map: getContactShadowTex(), color: 0x000000, transparent: true, opacity: 0.7,
       depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -8,
@@ -883,7 +1044,9 @@ import { clamp, lerp } from '../shared/math.js';
     root.addEventListener('added', function () { if (root.parent) root.parent.add(shadow); });
     root.addEventListener('removed', function () {
       if (shadow.parent) shadow.parent.remove(shadow);
-      geo.dispose();
+      if (!(geo.userData && (geo.userData._sharedCached || geo.userData.shared))) {
+        geo.dispose();
+      }
       mat.dispose();
     });
     return shadow;
@@ -891,10 +1054,118 @@ import { clamp, lerp } from '../shared/math.js';
 
   function buildVehicleVisuals(specKey, texFactory, opts) {
     const spec = VEHICLE_SPECS[specKey] || VEHICLE_SPECS.sedan90;
+    const cacheSpecId = specKey || 'sedan90';
+    function cachedGeo(partKey, factoryFn) {
+      return getCachedStaticGeometry(cacheSpecId, partKey, factoryFn);
+    }
+    // E11: Merge static, non-deforming, same-material sub-part BufferGeometries with exact local transforms and deterministic caching
+    function addMergedStatic(parent, cacheKey, material, buildPartsFn, meshOpts) {
+      const geo = cachedGeo(cacheKey, function () {
+        const rawParts = buildPartsFn();
+        const transformed = [];
+        const tmpMat = new THREE.Matrix4();
+        const tmpPos = new THREE.Vector3();
+        const tmpQuat = new THREE.Quaternion();
+        const tmpEuler = new THREE.Euler();
+        const tmpScale = new THREE.Vector3();
+        for (let i = 0; i < rawParts.length; i++) {
+          const item = rawParts[i];
+          if (!item) continue;
+          const srcGeo = item.isBufferGeometry ? item : item.geo;
+          if (!srcGeo) continue;
+          const hasTransform = !item.isBufferGeometry && Boolean(item.pos || item.rot || item.scale);
+          let g = srcGeo;
+          let owned = !(srcGeo.userData && (srcGeo.userData._sharedCached || srcGeo.userData.shared));
+          if (hasTransform) {
+            g = srcGeo.clone();
+            if (owned && typeof srcGeo.dispose === 'function') srcGeo.dispose();
+            owned = true;
+            if (!g.getAttribute('normal') && typeof g.computeVertexNormals === 'function') {
+              g.computeVertexNormals();
+            }
+            if (item.pos) tmpPos.set(item.pos[0], item.pos[1], item.pos[2]);
+            else tmpPos.set(0, 0, 0);
+            if (item.rot) {
+              tmpEuler.set(item.rot[0] || 0, item.rot[1] || 0, item.rot[2] || 0, item.rotOrder || 'XYZ');
+              tmpQuat.setFromEuler(tmpEuler);
+            } else {
+              tmpQuat.identity();
+            }
+            if (item.scale) tmpScale.set(item.scale[0], item.scale[1], item.scale[2]);
+            else tmpScale.set(1, 1, 1);
+            tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+            g.applyMatrix4(tmpMat);
+            if (tmpMat.determinant() < 0) {
+              const idx = g.getIndex();
+              if (idx) {
+                const arr = idx.array;
+                for (let k = 0; k + 2 < arr.length; k += 3) {
+                  const t = arr[k + 1];
+                  arr[k + 1] = arr[k + 2];
+                  arr[k + 2] = t;
+                }
+                idx.needsUpdate = true;
+              } else {
+                const posAttr = g.getAttribute('position');
+                const normAttr = g.getAttribute('normal');
+                const uvAttr = g.getAttribute('uv');
+                for (let k = 0; k + 2 < posAttr.count; k += 3) {
+                  const ax = posAttr.getX(k + 1), ay = posAttr.getY(k + 1), az = posAttr.getZ(k + 1);
+                  posAttr.setXYZ(k + 1, posAttr.getX(k + 2), posAttr.getY(k + 2), posAttr.getZ(k + 2));
+                  posAttr.setXYZ(k + 2, ax, ay, az);
+                  if (normAttr) {
+                    const nx = normAttr.getX(k + 1), ny = normAttr.getY(k + 1), nz = normAttr.getZ(k + 1);
+                    normAttr.setXYZ(k + 1, normAttr.getX(k + 2), normAttr.getY(k + 2), normAttr.getZ(k + 2));
+                    normAttr.setXYZ(k + 2, nx, ny, nz);
+                  }
+                  if (uvAttr) {
+                    const ux = uvAttr.getX(k + 1), uy = uvAttr.getY(k + 1);
+                    uvAttr.setXY(k + 1, uvAttr.getX(k + 2), uvAttr.getY(k + 2));
+                    uvAttr.setXY(k + 2, ux, uy);
+                  }
+                }
+                posAttr.needsUpdate = true;
+                if (normAttr) normAttr.needsUpdate = true;
+                if (uvAttr) uvAttr.needsUpdate = true;
+              }
+            }
+          }
+          transformed.push({ g: g, owned: owned });
+        }
+        const merged = mergeBufferGeometries(transformed.map(function (t) { return t.g; }));
+        for (let i = 0; i < transformed.length; i++) {
+          if (transformed[i].owned && transformed[i].g && typeof transformed[i].g.dispose === 'function') {
+            transformed[i].g.dispose();
+          }
+        }
+        return merged;
+      });
+      const mesh = new THREE.Mesh(geo, material);
+      if (meshOpts) {
+        if (meshOpts.name) mesh.name = meshOpts.name;
+        if (meshOpts.pos) mesh.position.set(meshOpts.pos[0], meshOpts.pos[1], meshOpts.pos[2]);
+        if (meshOpts.rot) mesh.rotation.set(meshOpts.rot[0] || 0, meshOpts.rot[1] || 0, meshOpts.rot[2] || 0, meshOpts.rotOrder || 'XYZ');
+        if (meshOpts.scale) mesh.scale.set(meshOpts.scale[0], meshOpts.scale[1], meshOpts.scale[2]);
+        if (meshOpts.castShadow !== undefined) mesh.castShadow = meshOpts.castShadow;
+        if (meshOpts.receiveShadow !== undefined) mesh.receiveShadow = meshOpts.receiveShadow;
+        if (meshOpts.userData) Object.assign(mesh.userData, meshOpts.userData);
+      }
+      if (parent) parent.add(mesh);
+      return mesh;
+    }
     const isCoupe = specKey === 'coupeGT';
     const tf = texFactory || {};
     const options = opts || {};
-    const makePSX = getPSXMaterialMaker();
+    const isTraffic = Boolean(options && options.isTraffic);
+    const rawMakePSX = getPSXMaterialMaker();
+    const whiteMap = getWhite1x1Tex();
+    function makePSX(matOpts) {
+      const o = matOpts || {};
+      if (whiteMap && !o.map) {
+        return rawMakePSX(Object.assign({}, o, { map: whiteMap }));
+      }
+      return rawMakePSX(o);
+    }
 
     // Paint & livery override resolution
     let bodyColor = spec.bodyColor;
@@ -990,10 +1261,6 @@ import { clamp, lerp } from '../shared/math.js';
       specular: 0xa2b6ca
     }), false);
 
-    // PROP-86: Inside face of every body panel uses material group 1 (FrontSide on reversed inner winding)
-    // instead of a duplicate BackSide mesh — eliminates Z-fighting, halves panel draw calls, and stops leaks.
-    const innerSheetMat = makePSX({ map: tf.metalBody || null, color: 0x8c9198, side: THREE.FrontSide });
-
     const trimMat = trackExteriorMat(makePSX({
       map: tf.metalBody || null,
       color: trimColor,
@@ -1012,6 +1279,7 @@ import { clamp, lerp } from '../shared/math.js';
       specular: 0xeef8ff,
       side: THREE.DoubleSide
     }), true);
+    const glassExtRec = exteriorMaterialRecords[exteriorMaterialRecords.length - 1];
 
     const frameMat = makePSX({
       map: tf.rustChassis || null,
@@ -1103,370 +1371,418 @@ import { clamp, lerp } from '../shared/math.js';
     const internals = {};
 
     // 1a. H-Profile Ladder Frame, Subframes, Crossmembers & Strut Towers
-    const frameGroup = new THREE.Group();
-    frameGroup.name = 'internal_frame';
     const railX = hw * 0.46;
-    for (let s = -1; s <= 1; s += 2) {
-      const railCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(s * railX, ySill + 0.14, zNose + 0.10),
-        new THREE.Vector3(s * railX, ySill + 0.18, zFront),
-        new THREE.Vector3(s * railX, ySill + 0.05, zCowl + 0.15),
-        new THREE.Vector3(s * railX, ySill + 0.05, zRear - 0.35),
-        new THREE.Vector3(s * railX, ySill + 0.16, zRear),
-        new THREE.Vector3(s * railX, ySill + 0.14, zTail - 0.10)
-      ]);
-      const railMesh = new THREE.Mesh(new THREE.TubeGeometry(railCurve, 18, 0.048, 6, false), frameMat);
-      frameGroup.add(railMesh);
-
-      // Front & rear strut towers (LatheGeometry domes)
+    let frameGroup = null;
+    if (!isTraffic) {
+    frameGroup = new THREE.Group();
+    frameGroup.name = 'internal_frame';
+    // E11: Merge all 13 static frameMat sub-parts (2 rails, 4 strut towers, 6 crossmembers, 1 firewall) into 1 mesh
+    addMergedStatic(frameGroup, 'frame_merged', frameMat, function () {
+      const parts = [];
       const towerPts = [
         new THREE.Vector2(0.14, 0),
         new THREE.Vector2(0.11, 0.24),
         new THREE.Vector2(0.08, 0.34),
         new THREE.Vector2(0.02, 0.35)
       ];
-      const towerGeo = new THREE.LatheGeometry(towerPts, 10);
-      const frontTower = new THREE.Mesh(towerGeo, frameMat);
-      frontTower.position.set(s * (railX + 0.12), ySill + 0.16, zFront);
-      frameGroup.add(frontTower);
-
-      const rearTower = new THREE.Mesh(towerGeo, frameMat);
-      rearTower.position.set(s * (railX + 0.10), ySill + 0.15, zRear);
-      frameGroup.add(rearTower);
-    }
-
-    // Transverse crossmembers & front/rear crash beams
-    const crossZs = [zNose + 0.10, zFront, zCowl, 0.35, zRear, zTail - 0.10];
-    for (let i = 0; i < crossZs.length; i++) {
-      const cz = crossZs[i];
-      const cy = (i === 2 || i === 3) ? ySill + 0.05 : ySill + 0.15;
-      const span = (i === 0 || i === crossZs.length - 1) ? hw * 0.72 : railX;
-      const beamCurve = new THREE.LineCurve3(
-        new THREE.Vector3(-span, cy, cz),
-        new THREE.Vector3(span, cy, cz)
-      );
-      const beam = new THREE.Mesh(new THREE.TubeGeometry(beamCurve, 4, i === 0 ? 0.042 : 0.032, 6, false), frameMat);
-      frameGroup.add(beam);
-    }
-
-    // Firewall bulkhead plate (ExtrudeGeometry)
-    const fwShape = new THREE.Shape();
-    fwShape.moveTo(-hw * 0.78, ySill + 0.06);
-    fwShape.lineTo(hw * 0.78, ySill + 0.06);
-    fwShape.lineTo(hw * 0.72, yBelt - 0.02);
-    fwShape.lineTo(-hw * 0.72, yBelt - 0.02);
-    fwShape.closePath();
-    const fwGeo = new THREE.ExtrudeGeometry(fwShape, { depth: 0.04, bevelEnabled: false });
-    const firewall = new THREE.Mesh(fwGeo, frameMat);
-    firewall.position.set(0, 0, zCowl - 0.02);
-    frameGroup.add(firewall);
+      const towerGeo = cachedGeo('frame_strutTower', function () {
+        return new THREE.LatheGeometry(towerPts, 10);
+      });
+      for (let s = -1; s <= 1; s += 2) {
+        const railCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(s * railX, ySill + 0.14, zNose + 0.10),
+          new THREE.Vector3(s * railX, ySill + 0.18, zFront),
+          new THREE.Vector3(s * railX, ySill + 0.05, zCowl + 0.15),
+          new THREE.Vector3(s * railX, ySill + 0.05, zRear - 0.35),
+          new THREE.Vector3(s * railX, ySill + 0.16, zRear),
+          new THREE.Vector3(s * railX, ySill + 0.14, zTail - 0.10)
+        ]);
+        parts.push(new THREE.TubeGeometry(railCurve, 18, 0.048, 6, false));
+        parts.push({ geo: towerGeo, pos: [s * (railX + 0.12), ySill + 0.16, zFront] });
+        parts.push({ geo: towerGeo, pos: [s * (railX + 0.10), ySill + 0.15, zRear] });
+      }
+      const crossZs = [zNose + 0.10, zFront, zCowl, 0.35, zRear, zTail - 0.10];
+      for (let i = 0; i < crossZs.length; i++) {
+        const cz = crossZs[i];
+        const cy = (i === 2 || i === 3) ? ySill + 0.05 : ySill + 0.15;
+        const span = (i === 0 || i === crossZs.length - 1) ? hw * 0.72 : railX;
+        const beamCurve = new THREE.LineCurve3(
+          new THREE.Vector3(-span, cy, cz),
+          new THREE.Vector3(span, cy, cz)
+        );
+        parts.push(new THREE.TubeGeometry(beamCurve, 4, i === 0 ? 0.042 : 0.032, 6, false));
+      }
+      const fwShape = new THREE.Shape();
+      fwShape.moveTo(-hw * 0.78, ySill + 0.06);
+      fwShape.lineTo(hw * 0.78, ySill + 0.06);
+      fwShape.lineTo(hw * 0.72, yBelt - 0.02);
+      fwShape.lineTo(-hw * 0.72, yBelt - 0.02);
+      fwShape.closePath();
+      parts.push({ geo: new THREE.ExtrudeGeometry(fwShape, { depth: 0.04, bevelEnabled: false }), pos: [0, 0, zCowl - 0.02] });
+      return parts;
+    });
 
     chassisGroup.add(frameGroup);
     internals.frame = frameGroup;
+    }
 
     // 1b. Engine Block (cast ribbed block + oil pan + intake manifold + headers)
-    const engineGroup = new THREE.Group();
-    engineGroup.name = 'internal_engineBlock';
     const engineZ = zFront + 0.12;
     const engineY = ySill + 0.24;
+    const blkW = isCoupe ? 0.24 : 0.18;
+    let engineGroup = null;
+    if (!isTraffic) {
+    engineGroup = new THREE.Group();
+    engineGroup.name = 'internal_engineBlock';
     engineGroup.position.set(0, engineY, engineZ);
 
-    // Sculpted stepped crankcase/block profile (ExtrudeGeometry)
-    const blkShape = new THREE.Shape();
-    const blkW = isCoupe ? 0.24 : 0.18;
-    blkShape.moveTo(-blkW * 0.8, -0.14);
-    blkShape.lineTo(blkW * 0.8, -0.14);
-    blkShape.lineTo(blkW, 0.0);
-    blkShape.lineTo(blkW * 0.92, 0.18);
-    blkShape.lineTo(-blkW * 0.92, 0.18);
-    blkShape.lineTo(-blkW, 0.0);
-    blkShape.closePath();
-    const blkGeo = new THREE.ExtrudeGeometry(blkShape, {
-      depth: 0.56,
-      bevelEnabled: true,
-      bevelThickness: 0.02,
-      bevelSize: 0.015,
-      bevelSegments: 2
+    // E11: Merge engineMat sub-parts (block, transmission, 4-6 intake runners, plenum: 7-9 -> 1)
+    addMergedStatic(engineGroup, 'eng_engineMat_merged', engineMat, function () {
+      const parts = [];
+      const blkShape = new THREE.Shape();
+      blkShape.moveTo(-blkW * 0.8, -0.14);
+      blkShape.lineTo(blkW * 0.8, -0.14);
+      blkShape.lineTo(blkW, 0.0);
+      blkShape.lineTo(blkW * 0.92, 0.18);
+      blkShape.lineTo(-blkW * 0.92, 0.18);
+      blkShape.lineTo(-blkW, 0.0);
+      blkShape.closePath();
+      const blkG = new THREE.ExtrudeGeometry(blkShape, {
+        depth: 0.56,
+        bevelEnabled: true,
+        bevelThickness: 0.02,
+        bevelSize: 0.015,
+        bevelSegments: 2
+      });
+      blkG.translate(0, 0, -0.28);
+      parts.push(blkG);
+
+      const transPts = [
+        new THREE.Vector2(0.18, 0),
+        new THREE.Vector2(0.15, 0.16),
+        new THREE.Vector2(0.10, 0.44),
+        new THREE.Vector2(0.06, 0.62)
+      ];
+      const transG = new THREE.LatheGeometry(transPts, 10);
+      transG.rotateX(Math.PI * 0.5);
+      parts.push({ geo: transG, pos: [0, -0.04, 0.26] });
+
+      const runnerCount = (isCoupe || isTruck || isPickup) ? 6 : 4;
+      for (let r = 0; r < runnerCount; r++) {
+        const rz = lerp(-0.20, 0.20, r / (runnerCount - 1));
+        const runnerCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-blkW * 0.75, 0.16, rz),
+          new THREE.Vector3(-blkW - 0.10, 0.22, rz),
+          new THREE.Vector3(-blkW - 0.12, 0.10, rz)
+        ]);
+        parts.push(new THREE.TubeGeometry(runnerCurve, 8, 0.022, 6, false));
+      }
+
+      const plenumCurve = new THREE.LineCurve3(
+        new THREE.Vector3(-blkW - 0.12, 0.09, -0.23),
+        new THREE.Vector3(-blkW - 0.12, 0.09, 0.23)
+      );
+      parts.push(new THREE.TubeGeometry(plenumCurve, 6, 0.048, 8, false));
+      return parts;
     });
-    blkGeo.translate(0, 0, -0.28);
-    const blockMesh = new THREE.Mesh(blkGeo, engineMat);
-    engineGroup.add(blockMesh);
 
     // Ribbed oil pan underneath
-    const panShape = new THREE.Shape();
-    panShape.moveTo(-blkW * 0.65, -0.22);
-    panShape.lineTo(blkW * 0.65, -0.22);
-    panShape.lineTo(blkW * 0.78, -0.13);
-    panShape.lineTo(-blkW * 0.78, -0.13);
-    panShape.closePath();
-    const panGeo = new THREE.ExtrudeGeometry(panShape, { depth: 0.48, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 1 });
-    panGeo.translate(0, 0, -0.24);
+    const panGeo = cachedGeo('eng_pan', function () {
+      const panShape = new THREE.Shape();
+      panShape.moveTo(-blkW * 0.65, -0.22);
+      panShape.lineTo(blkW * 0.65, -0.22);
+      panShape.lineTo(blkW * 0.78, -0.13);
+      panShape.lineTo(-blkW * 0.78, -0.13);
+      panShape.closePath();
+      const g = new THREE.ExtrudeGeometry(panShape, { depth: 0.48, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 1 });
+      g.translate(0, 0, -0.24);
+      return g;
+    });
     engineGroup.add(new THREE.Mesh(panGeo, frameMat));
 
-    // Transmission bellhousing extending rearward (+Z)
-    const transPts = [
-      new THREE.Vector2(0.18, 0),
-      new THREE.Vector2(0.15, 0.16),
-      new THREE.Vector2(0.10, 0.44),
-      new THREE.Vector2(0.06, 0.62)
-    ];
-    const transGeo = new THREE.LatheGeometry(transPts, 10);
-    transGeo.rotateX(Math.PI * 0.5);
-    const transMesh = new THREE.Mesh(transGeo, engineMat);
-    transMesh.position.set(0, -0.04, 0.26);
-    engineGroup.add(transMesh);
-
-    // Curved intake manifold runners (TubeGeometry)
-    const runnerCount = (isCoupe || isTruck || isPickup) ? 6 : 4;
-    for (let r = 0; r < runnerCount; r++) {
-      const rz = lerp(-0.20, 0.20, r / (runnerCount - 1));
-      const runnerCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-blkW * 0.75, 0.16, rz),
-        new THREE.Vector3(-blkW - 0.10, 0.22, rz),
-        new THREE.Vector3(-blkW - 0.12, 0.10, rz)
-      ]);
-      engineGroup.add(new THREE.Mesh(new THREE.TubeGeometry(runnerCurve, 8, 0.022, 6, false), engineMat));
-    }
-    // Intake plenum chamber
-    const plenumCurve = new THREE.LineCurve3(
-      new THREE.Vector3(-blkW - 0.12, 0.09, -0.23),
-      new THREE.Vector3(-blkW - 0.12, 0.09, 0.23)
-    );
-    engineGroup.add(new THREE.Mesh(new THREE.TubeGeometry(plenumCurve, 6, 0.048, 8, false), engineMat));
-
-    // Exhaust header runners on +X side feeding down toward exhaust
-    for (let r = 0; r < 4; r++) {
-      const rz = lerp(-0.18, 0.18, r / 3);
-      const hdrCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(blkW * 0.85, 0.12, rz),
-        new THREE.Vector3(blkW + 0.12, 0.06, rz + 0.04),
-        new THREE.Vector3(blkW + 0.08, -0.14, 0.24)
-      ]);
-      engineGroup.add(new THREE.Mesh(new THREE.TubeGeometry(hdrCurve, 8, 0.022, 6, false), exhaustMat));
-    }
+    // E11: Merge 4 exhaust header runners on +X side (4 -> 1)
+    addMergedStatic(engineGroup, 'eng_headers_merged', exhaustMat, function () {
+      const parts = [];
+      for (let r = 0; r < 4; r++) {
+        const rz = lerp(-0.18, 0.18, r / 3);
+        const hdrCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(blkW * 0.85, 0.12, rz),
+          new THREE.Vector3(blkW + 0.12, 0.06, rz + 0.04),
+          new THREE.Vector3(blkW + 0.08, -0.14, 0.24)
+        ]);
+        parts.push(new THREE.TubeGeometry(hdrCurve, 8, 0.022, 6, false));
+      }
+      return parts;
+    });
 
     if (isRally) {
-      // Sculpted turbocharger compressor snail + intercooler charge pipe
-      const turboHousing = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.032, 7, 12), chromeMat);
-      turboHousing.position.set(blkW + 0.14, 0.08, -0.14);
-      turboHousing.rotation.y = Math.PI * 0.5;
-      engineGroup.add(turboHousing);
-
-      const chargePipe = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(blkW + 0.14, 0.11, -0.18),
-        new THREE.Vector3(blkW + 0.18, 0.04, -0.44),
-        new THREE.Vector3(0.0, -0.06, -0.56)
-      ]);
-      engineGroup.add(new THREE.Mesh(new THREE.TubeGeometry(chargePipe, 8, 0.026, 6, false), chromeMat));
-
-      const fmicGeo = new THREE.BoxGeometry(hw * 0.82, 0.17, 0.06);
-      const fmic = new THREE.Mesh(fmicGeo, chromeMat);
-      fmic.position.set(0, -0.08, (zNose + 0.14) - engineZ);
-      engineGroup.add(fmic);
+      // E11: Merge turbocharger compressor snail + intercooler charge pipe + FMIC (3 -> 1)
+      addMergedStatic(engineGroup, 'eng_rallyChrome_merged', chromeMat, function () {
+        const chargePipe = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(blkW + 0.14, 0.11, -0.18),
+          new THREE.Vector3(blkW + 0.18, 0.04, -0.44),
+          new THREE.Vector3(0.0, -0.06, -0.56)
+        ]);
+        return [
+          { geo: new THREE.TorusGeometry(0.068, 0.032, 7, 12), pos: [blkW + 0.14, 0.08, -0.14], rot: [0, Math.PI * 0.5, 0] },
+          new THREE.TubeGeometry(chargePipe, 8, 0.026, 6, false),
+          { geo: new THREE.BoxGeometry(hw * 0.82, 0.17, 0.06), pos: [0, -0.08, (zNose + 0.14) - engineZ] }
+        ];
+      });
     }
 
     if (isTruck) {
-      // Twin vertical chrome/steel exhaust stacks behind cab with curved turnout tips
-      for (let s = -1; s <= 1; s += 2) {
-        const stackCurve = new THREE.CatmullRomCurve3([
-          new THREE.Vector3(s * (hw * 0.86), ySill + 0.18, zRoofRear + 0.06),
-          new THREE.Vector3(s * (hw * 0.90), yBelt + 0.25, zRoofRear + 0.10),
-          new THREE.Vector3(s * (hw * 0.90), yRoof + 0.22, zRoofRear + 0.10),
-          new THREE.Vector3(s * (hw * 0.94), yRoof + 0.34, zRoofRear + 0.16)
-        ]);
-        chassisGroup.add(new THREE.Mesh(new THREE.TubeGeometry(stackCurve, 12, 0.046, 8, false), chromeMat));
-        // Perforated heat shield sleeve
-        const shieldCurve = new THREE.LineCurve3(
-          new THREE.Vector3(s * (hw * 0.90), yBelt + 0.10, zRoofRear + 0.10),
-          new THREE.Vector3(s * (hw * 0.90), yRoof - 0.08, zRoofRear + 0.10)
-        );
-        chassisGroup.add(new THREE.Mesh(new THREE.TubeGeometry(shieldCurve, 4, 0.062, 8, false), trimMat));
-      }
+      // E11: Merge twin vertical chrome exhaust stacks (2 -> 1) and heat shield sleeves (2 -> 1)
+      addMergedStatic(chassisGroup, 'truck_stacks_merged', chromeMat, function () {
+        const parts = [];
+        for (let s = -1; s <= 1; s += 2) {
+          const stackCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(s * (hw * 0.86), ySill + 0.18, zRoofRear + 0.06),
+            new THREE.Vector3(s * (hw * 0.90), yBelt + 0.25, zRoofRear + 0.10),
+            new THREE.Vector3(s * (hw * 0.90), yRoof + 0.22, zRoofRear + 0.10),
+            new THREE.Vector3(s * (hw * 0.94), yRoof + 0.34, zRoofRear + 0.16)
+          ]);
+          parts.push(new THREE.TubeGeometry(stackCurve, 12, 0.046, 8, false));
+        }
+        return parts;
+      });
+      addMergedStatic(chassisGroup, 'truck_shields_merged', trimMat, function () {
+        const parts = [];
+        for (let s = -1; s <= 1; s += 2) {
+          const shieldCurve = new THREE.LineCurve3(
+            new THREE.Vector3(s * (hw * 0.90), yBelt + 0.10, zRoofRear + 0.10),
+            new THREE.Vector3(s * (hw * 0.90), yRoof - 0.08, zRoofRear + 0.10)
+          );
+          parts.push(new THREE.TubeGeometry(shieldCurve, 4, 0.062, 8, false));
+        }
+        return parts;
+      });
     }
 
     chassisGroup.add(engineGroup);
     internals.engineBlock = engineGroup;
+    }
 
-    // 1c. Cylinder Head / Ribbed Valve Cover + Oil Cap
-    const headGroup = new THREE.Group();
+    // 1c. Cylinder Head / Ribbed Valve Cover + Oil Cap (E12: guarded with !isTraffic)
+    let headGroup = null;
+    let pulleyGroup = null;
+    let oilCapGeo = null;
+    if (!isTraffic) {
+    headGroup = new THREE.Group();
     headGroup.name = 'internal_cylinderHead';
     headGroup.position.set(0, engineY + 0.20, engineZ);
 
-    const vcShape = new THREE.Shape();
-    const vcW = isCoupe ? 0.23 : 0.16;
-    vcShape.moveTo(-vcW, 0);
-    vcShape.lineTo(vcW, 0);
-    vcShape.lineTo(vcW * 0.86, 0.09);
-    vcShape.lineTo(-vcW * 0.86, 0.09);
-    vcShape.closePath();
-    const vcGeo = new THREE.ExtrudeGeometry(vcShape, {
-      depth: 0.52,
-      bevelEnabled: true,
-      bevelThickness: 0.012,
-      bevelSize: 0.012,
-      bevelSegments: 2
+    const vcGeo = cachedGeo('eng_valveCover', function () {
+      const vcShape = new THREE.Shape();
+      const vcW = isCoupe ? 0.23 : 0.16;
+      vcShape.moveTo(-vcW, 0);
+      vcShape.lineTo(vcW, 0);
+      vcShape.lineTo(vcW * 0.86, 0.09);
+      vcShape.lineTo(-vcW * 0.86, 0.09);
+      vcShape.closePath();
+      const g = new THREE.ExtrudeGeometry(vcShape, {
+        depth: 0.52,
+        bevelEnabled: true,
+        bevelThickness: 0.012,
+        bevelSize: 0.012,
+        bevelSegments: 2
+      });
+      g.translate(0, 0, -0.26);
+      return g;
     });
-    vcGeo.translate(0, 0, -0.26);
     headGroup.add(new THREE.Mesh(vcGeo, valveCoverMat));
 
     // Oil filler cap (LatheGeometry)
-    const capPts = [
-      new THREE.Vector2(0.036, 0),
-      new THREE.Vector2(0.042, 0.012),
-      new THREE.Vector2(0.040, 0.032),
-      new THREE.Vector2(0.0, 0.034)
-    ];
-    const oilCap = new THREE.Mesh(new THREE.LatheGeometry(capPts, 10), rubberMat);
+    oilCapGeo = cachedGeo('eng_oilCap', function () {
+      const capPts = [
+        new THREE.Vector2(0.036, 0),
+        new THREE.Vector2(0.042, 0.012),
+        new THREE.Vector2(0.040, 0.032),
+        new THREE.Vector2(0.0, 0.034)
+      ];
+      return new THREE.LatheGeometry(capPts, 10);
+    });
+    const oilCap = new THREE.Mesh(oilCapGeo, rubberMat);
     oilCap.position.set(0, 0.09, -0.14);
     headGroup.add(oilCap);
 
     chassisGroup.add(headGroup);
     internals.cylinderHead = headGroup;
 
-    // 1d. Spinning Crankshaft Pulley & Serpentine Belt Assembly
-    const pulleyGroup = new THREE.Group();
+    // 1d. Spinning Crankshaft Pulley & Serpentine Belt Assembly (E12: guarded with !isTraffic)
+    pulleyGroup = new THREE.Group();
     pulleyGroup.name = 'internal_pulley';
     pulleyGroup.position.set(0, engineY + 0.02, engineZ - 0.32);
 
-    const pulleyPts = [
-      new THREE.Vector2(0.085, -0.025),
-      new THREE.Vector2(0.072, -0.010),
-      new THREE.Vector2(0.072, 0.010),
-      new THREE.Vector2(0.085, 0.025),
-      new THREE.Vector2(0.024, 0.025),
-      new THREE.Vector2(0.024, -0.025)
-    ];
-    const pulleyGeo = new THREE.LatheGeometry(pulleyPts, 14);
-    pulleyGeo.rotateX(Math.PI * 0.5);
+    const pulleyGeo = cachedGeo('eng_pulley', function () {
+      const pulleyPts = [
+        new THREE.Vector2(0.085, -0.025),
+        new THREE.Vector2(0.072, -0.010),
+        new THREE.Vector2(0.072, 0.010),
+        new THREE.Vector2(0.085, 0.025),
+        new THREE.Vector2(0.024, 0.025),
+        new THREE.Vector2(0.024, -0.025)
+      ];
+      const g = new THREE.LatheGeometry(pulleyPts, 14);
+      g.rotateX(Math.PI * 0.5);
+      return g;
+    });
     pulleyGroup.add(new THREE.Mesh(pulleyGeo, chromeMat));
 
-    // Crossbar spokes on pulley so rotation is clearly visible!
-    const spokeCurve1 = new THREE.LineCurve3(new THREE.Vector3(-0.07, 0, -0.02), new THREE.Vector3(0.07, 0, -0.02));
-    const spokeCurve2 = new THREE.LineCurve3(new THREE.Vector3(0, -0.07, -0.02), new THREE.Vector3(0, 0.07, -0.02));
-    pulleyGroup.add(new THREE.Mesh(new THREE.TubeGeometry(spokeCurve1, 2, 0.012, 5, false), rubberMat));
-    pulleyGroup.add(new THREE.Mesh(new THREE.TubeGeometry(spokeCurve2, 2, 0.012, 5, false), rubberMat));
+    // Crossbar spokes on pulley merged into 1 mesh (2 -> 1)
+    addMergedStatic(pulleyGroup, 'eng_pulleySpokes_merged', rubberMat, function () {
+      return [
+        new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(-0.07, 0, -0.02), new THREE.Vector3(0.07, 0, -0.02)), 2, 0.012, 5, false),
+        new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, -0.07, -0.02), new THREE.Vector3(0, 0.07, -0.02)), 2, 0.012, 5, false)
+      ];
+    });
 
     // Static alternator pulley + serpentine belt loop mounted on engineGroup
-    const beltCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, -0.055, -0.32),
-      new THREE.Vector3(0.14, 0.06, -0.32),
-      new THREE.Vector3(0.0, 0.16, -0.32),
-      new THREE.Vector3(-0.13, 0.05, -0.32)
-    ], true);
-    engineGroup.add(new THREE.Mesh(new THREE.TubeGeometry(beltCurve, 18, 0.012, 5, true), rubberMat));
+    const beltGeo = cachedGeo('eng_belt', function () {
+      const beltCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -0.055, -0.32),
+        new THREE.Vector3(0.14, 0.06, -0.32),
+        new THREE.Vector3(0.0, 0.16, -0.32),
+        new THREE.Vector3(-0.13, 0.05, -0.32)
+      ], true);
+      return new THREE.TubeGeometry(beltCurve, 18, 0.012, 5, true);
+    });
+    if (engineGroup) engineGroup.add(new THREE.Mesh(beltGeo, rubberMat));
 
     chassisGroup.add(pulleyGroup);
     internals.pulley = pulleyGroup;
+    }
 
     // 1e. Radiator Core, End-Tanks, Coolant Hoses & Shroud
-    const radiatorGroup = new THREE.Group();
-    radiatorGroup.name = 'internal_radiator';
     const radRestPos = new THREE.Vector3(0, ySill + 0.30, zNose + 0.24);
+    let radiatorGroup = null;
+    let fanGroup = null;
+    if (!isTraffic) {
+    radiatorGroup = new THREE.Group();
+    radiatorGroup.name = 'internal_radiator';
     radiatorGroup.position.copy(radRestPos);
 
     const radW = hw * 0.56;
     const radH = isCoupe ? 0.32 : 0.36;
-    const radShape = new THREE.Shape();
-    radShape.moveTo(-radW, -radH * 0.5);
-    radShape.lineTo(radW, -radH * 0.5);
-    radShape.lineTo(radW, radH * 0.5);
-    radShape.lineTo(-radW, radH * 0.5);
-    radShape.closePath();
-    const radGeo = new THREE.ExtrudeGeometry(radShape, {
-      depth: 0.06,
-      bevelEnabled: true,
-      bevelThickness: 0.012,
-      bevelSize: 0.01,
-      bevelSegments: 1
+    const radGeo = cachedGeo('rad_core', function () {
+      const radShape = new THREE.Shape();
+      radShape.moveTo(-radW, -radH * 0.5);
+      radShape.lineTo(radW, -radH * 0.5);
+      radShape.lineTo(radW, radH * 0.5);
+      radShape.lineTo(-radW, radH * 0.5);
+      radShape.closePath();
+      const g = new THREE.ExtrudeGeometry(radShape, {
+        depth: 0.06,
+        bevelEnabled: true,
+        bevelThickness: 0.012,
+        bevelSize: 0.01,
+        bevelSegments: 1
+      });
+      g.translate(0, 0, -0.03);
+      return g;
     });
-    radGeo.translate(0, 0, -0.03);
     radiatorGroup.add(new THREE.Mesh(radGeo, radiatorMat));
 
-    // Upper & lower coolant hoses connecting radiator to engine
+    // Upper & lower coolant hoses merged (2 -> 1)
     const hoseZSpan = (engineZ - 0.26) - radRestPos.z;
-    const upperHose = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-radW * 0.55, radH * 0.38, 0.03),
-      new THREE.Vector3(-radW * 0.38, radH * 0.44, hoseZSpan * 0.5),
-      new THREE.Vector3(-0.08, 0.12, hoseZSpan)
-    ]);
-    radiatorGroup.add(new THREE.Mesh(new THREE.TubeGeometry(upperHose, 10, 0.024, 6, false), rubberMat));
-
-    const lowerHose = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(radW * 0.55, -radH * 0.35, 0.03),
-      new THREE.Vector3(radW * 0.36, -radH * 0.30, hoseZSpan * 0.5),
-      new THREE.Vector3(0.10, -0.10, hoseZSpan)
-    ]);
-    radiatorGroup.add(new THREE.Mesh(new THREE.TubeGeometry(lowerHose, 10, 0.024, 6, false), rubberMat));
+    addMergedStatic(radiatorGroup, 'rad_hoses_merged', rubberMat, function () {
+      const upperHose = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-radW * 0.55, radH * 0.38, 0.03),
+        new THREE.Vector3(-radW * 0.38, radH * 0.44, hoseZSpan * 0.5),
+        new THREE.Vector3(-0.08, 0.12, hoseZSpan)
+      ]);
+      const lowerHose = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(radW * 0.55, -radH * 0.35, 0.03),
+        new THREE.Vector3(radW * 0.36, -radH * 0.30, hoseZSpan * 0.5),
+        new THREE.Vector3(0.10, -0.10, hoseZSpan)
+      ]);
+      return [
+        new THREE.TubeGeometry(upperHose, 10, 0.024, 6, false),
+        new THREE.TubeGeometry(lowerHose, 10, 0.024, 6, false)
+      ];
+    });
 
     // Radiator pressure cap
-    const radCap = new THREE.Mesh(new THREE.LatheGeometry(capPts, 8), chromeMat);
+    const radCap = new THREE.Mesh(oilCapGeo, chromeMat);
     radCap.position.set(radW * 0.65, radH * 0.5 + 0.005, 0);
     radiatorGroup.add(radCap);
 
     chassisGroup.add(radiatorGroup);
     internals.radiator = radiatorGroup;
 
-    // 1f. Multi-Blade Radiator Cooling Fan (child of radiatorGroup so it moves on crush)
-    const fanGroup = new THREE.Group();
+    // 1f. Multi-Blade Radiator Cooling Fan (E11: merge hub + 6 blades: 7 -> 1)
+    fanGroup = new THREE.Group();
     fanGroup.name = 'internal_fan';
     fanGroup.position.set(0, 0, 0.065);
-    const fanHubPts = [
-      new THREE.Vector2(0.042, -0.02),
-      new THREE.Vector2(0.042, 0.02),
-      new THREE.Vector2(0.0, 0.022)
-    ];
-    fanGroup.add(new THREE.Mesh(new THREE.LatheGeometry(fanHubPts, 8), rubberMat));
-    const bladeShape = new THREE.Shape();
-    bladeShape.moveTo(0.035, -0.018);
-    bladeShape.lineTo(0.145, -0.030);
-    bladeShape.lineTo(0.150, 0.024);
-    bladeShape.lineTo(0.035, 0.016);
-    bladeShape.closePath();
-    const bladeGeo = new THREE.ExtrudeGeometry(bladeShape, { depth: 0.008, bevelEnabled: false });
-    for (let b = 0; b < 6; b++) {
-      const blade = new THREE.Mesh(bladeGeo, rubberMat);
-      blade.rotation.z = (b / 6) * Math.PI * 2;
-      blade.rotation.x = 0.32;
-      fanGroup.add(blade);
-    }
+    addMergedStatic(fanGroup, 'rad_fan_merged', rubberMat, function () {
+      const fanHubPts = [
+        new THREE.Vector2(0.042, -0.02),
+        new THREE.Vector2(0.042, 0.02),
+        new THREE.Vector2(0.0, 0.022)
+      ];
+      const bladeShape = new THREE.Shape();
+      bladeShape.moveTo(0.035, -0.018);
+      bladeShape.lineTo(0.145, -0.030);
+      bladeShape.lineTo(0.150, 0.024);
+      bladeShape.lineTo(0.035, 0.016);
+      bladeShape.closePath();
+      const bladeGeo = cachedGeo('rad_fanBlade', function () {
+        return new THREE.ExtrudeGeometry(bladeShape, { depth: 0.008, bevelEnabled: false });
+      });
+      const parts = [new THREE.LatheGeometry(fanHubPts, 8)];
+      for (let b = 0; b < 6; b++) {
+        parts.push({ geo: bladeGeo, rot: [0.32, 0, (b / 6) * Math.PI * 2] });
+      }
+      return parts;
+    });
     radiatorGroup.add(fanGroup);
     internals.fan = fanGroup;
+    }
 
     // 1g. Full Exhaust System (header collector -> midpipe -> muffler -> tailpipe)
     const exhaustGroup = new THREE.Group();
     exhaustGroup.name = 'internal_exhaust';
-    const exPipeCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(blkW + 0.08, engineY - 0.14, engineZ + 0.24),
-      new THREE.Vector3(0.18, ySill + 0.02, zCowl + 0.15),
-      new THREE.Vector3(0.16, ySill + 0.01, 0.45),
-      new THREE.Vector3(0.24, ySill + 0.12, zRear),
-      new THREE.Vector3(0.38, ySill + 0.05, zTail - 0.38)
-    ]);
-    exhaustGroup.add(new THREE.Mesh(new THREE.TubeGeometry(exPipeCurve, 22, 0.028, 6, false), exhaustMat));
+    // E11: Merge exhaust pipe + oval rear muffler (2 -> 1)
+    addMergedStatic(exhaustGroup, 'ex_pipeMuffler_merged', exhaustMat, function () {
+      const exPipeCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(blkW + 0.08, engineY - 0.14, engineZ + 0.24),
+        new THREE.Vector3(0.18, ySill + 0.02, zCowl + 0.15),
+        new THREE.Vector3(0.16, ySill + 0.01, 0.45),
+        new THREE.Vector3(0.24, ySill + 0.12, zRear),
+        new THREE.Vector3(0.38, ySill + 0.05, zTail - 0.38)
+      ]);
+      const mufShape = new THREE.Shape();
+      mufShape.absellipse(0, 0, 0.11, 0.065, 0, Math.PI * 2, false, 0);
+      const mufG = new THREE.ExtrudeGeometry(mufShape, { depth: 0.42, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.01, bevelSegments: 1 });
+      return [
+        new THREE.TubeGeometry(exPipeCurve, 22, 0.028, 6, false),
+        { geo: mufG, pos: [0.38, ySill + 0.05, zTail - 0.42] }
+      ];
+    });
 
-    // Oval sculpted rear muffler
-    const mufShape = new THREE.Shape();
-    mufShape.absellipse(0, 0, 0.11, 0.065, 0, Math.PI * 2, false, 0);
-    const mufGeo = new THREE.ExtrudeGeometry(mufShape, { depth: 0.42, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.01, bevelSegments: 1 });
-    const muffler = new THREE.Mesh(mufGeo, exhaustMat);
-    muffler.position.set(0.38, ySill + 0.05, zTail - 0.42);
-    exhaustGroup.add(muffler);
-
-    // Chrome tailpipe tip (dual tips on coupeGT)
-    const tipPts = [
-      new THREE.Vector2(0.032, 0),
-      new THREE.Vector2(0.038, 0.16),
-      new THREE.Vector2(0.032, 0.17)
-    ];
-    const tipGeo = new THREE.LatheGeometry(tipPts, 10);
-    tipGeo.rotateX(Math.PI * 0.5);
-    const tip1 = new THREE.Mesh(tipGeo, chromeMat);
-    tip1.position.set(0.38, ySill + 0.05, zTail - 0.04);
-    exhaustGroup.add(tip1);
+    // Chrome tailpipe tip (dual tips on coupeGT/rally96 merged: 2 -> 1)
+    const tipGeo = cachedGeo('ex_tip', function () {
+      const tipPts = [
+        new THREE.Vector2(0.032, 0),
+        new THREE.Vector2(0.038, 0.16),
+        new THREE.Vector2(0.032, 0.17)
+      ];
+      const g = new THREE.LatheGeometry(tipPts, 10);
+      g.rotateX(Math.PI * 0.5);
+      return g;
+    });
+    const exhaustTipMat = chromeMat.clone();
     if (isCoupe || isRally) {
-      const tip2 = new THREE.Mesh(tipGeo, chromeMat);
-      tip2.position.set(0.49, ySill + 0.05, zTail - 0.04);
-      exhaustGroup.add(tip2);
+      addMergedStatic(exhaustGroup, 'ex_tips_merged', exhaustTipMat, function () {
+        return [
+          { geo: tipGeo, pos: [0.38, ySill + 0.05, zTail - 0.04] },
+          { geo: tipGeo, pos: [0.49, ySill + 0.05, zTail - 0.04] }
+        ];
+      });
+    } else {
+      const tip1 = new THREE.Mesh(tipGeo, exhaustTipMat);
+      tip1.position.set(0.38, ySill + 0.05, zTail - 0.04);
+      exhaustGroup.add(tip1);
     }
 
     chassisGroup.add(exhaustGroup);
@@ -1477,22 +1793,25 @@ import { clamp, lerp } from '../shared/math.js';
     // 1h. Ribbed Rear Fuel Tank beneath trunk
     const fuelTankGroup = new THREE.Group();
     fuelTankGroup.name = 'internal_fuelTank';
-    const tankShape = new THREE.Shape();
-    tankShape.moveTo(-0.34, -0.09);
-    tankShape.lineTo(0.34, -0.09);
-    tankShape.lineTo(0.38, 0.0);
-    tankShape.lineTo(0.32, 0.09);
-    tankShape.lineTo(-0.32, 0.09);
-    tankShape.lineTo(-0.38, 0.0);
-    tankShape.closePath();
-    const tankGeo = new THREE.ExtrudeGeometry(tankShape, {
-      depth: 0.44,
-      bevelEnabled: true,
-      bevelThickness: 0.02,
-      bevelSize: 0.02,
-      bevelSegments: 2
+    const tankGeo = cachedGeo('fuel_tank', function () {
+      const tankShape = new THREE.Shape();
+      tankShape.moveTo(-0.34, -0.09);
+      tankShape.lineTo(0.34, -0.09);
+      tankShape.lineTo(0.38, 0.0);
+      tankShape.lineTo(0.32, 0.09);
+      tankShape.lineTo(-0.32, 0.09);
+      tankShape.lineTo(-0.38, 0.0);
+      tankShape.closePath();
+      const g = new THREE.ExtrudeGeometry(tankShape, {
+        depth: 0.44,
+        bevelEnabled: true,
+        bevelThickness: 0.02,
+        bevelSize: 0.02,
+        bevelSegments: 2
+      });
+      g.translate(0, 0, -0.22);
+      return g;
     });
-    tankGeo.translate(0, 0, -0.22);
     const tankMat = makePSX({ map: tf.rustChassis || null, color: 0x525862 });
     fuelTankGroup.add(new THREE.Mesh(tankGeo, tankMat));
     fuelTankGroup.position.set(-0.08, ySill + 0.14, zRear + 0.36);
@@ -1500,7 +1819,10 @@ import { clamp, lerp } from '../shared/math.js';
     internals.fuelTank = fuelTankGroup;
 
     // 1i. Spinning Driveshaft + Rear Differential Housing
-    const driveshaftGroup = new THREE.Group();
+    let driveshaftGroup = null;
+    let diffGroup = null;
+    if (!isTraffic) {
+    driveshaftGroup = new THREE.Group();
     driveshaftGroup.name = 'internal_driveshaft';
     const dsStartZ = engineZ + 0.84;
     const dsEndZ = zRear - 0.12;
@@ -1508,88 +1830,130 @@ import { clamp, lerp } from '../shared/math.js';
     const dsMidZ = (dsStartZ + dsEndZ) * 0.5;
     driveshaftGroup.position.set(0, ySill + 0.14, dsMidZ);
 
-    const dsCurve = new THREE.LineCurve3(
-      new THREE.Vector3(0, 0, -dsLen * 0.5),
-      new THREE.Vector3(0, 0, dsLen * 0.5)
-    );
-    driveshaftGroup.add(new THREE.Mesh(new THREE.TubeGeometry(dsCurve, 6, 0.028, 8, false), chromeMat));
+    const dsGeo = cachedGeo('driveshaft_tube', function () {
+      const dsCurve = new THREE.LineCurve3(
+        new THREE.Vector3(0, 0, -dsLen * 0.5),
+        new THREE.Vector3(0, 0, dsLen * 0.5)
+      );
+      return new THREE.TubeGeometry(dsCurve, 6, 0.028, 8, false);
+    });
+    driveshaftGroup.add(new THREE.Mesh(dsGeo, chromeMat));
     // U-joint flange crossbar so driveshaft spin is clearly readable in X-Ray
-    const ujCurve = new THREE.LineCurve3(new THREE.Vector3(-0.055, 0, 0), new THREE.Vector3(0.055, 0, 0));
-    driveshaftGroup.add(new THREE.Mesh(new THREE.TubeGeometry(ujCurve, 2, 0.015, 5, false), frameMat));
+    const ujGeo = cachedGeo('driveshaft_uj', function () {
+      const ujCurve = new THREE.LineCurve3(new THREE.Vector3(-0.055, 0, 0), new THREE.Vector3(0.055, 0, 0));
+      return new THREE.TubeGeometry(ujCurve, 2, 0.015, 5, false);
+    });
+    driveshaftGroup.add(new THREE.Mesh(ujGeo, frameMat));
     chassisGroup.add(driveshaftGroup);
     internals.driveshaft = driveshaftGroup;
 
-    const diffGroup = new THREE.Group();
+    diffGroup = new THREE.Group();
     diffGroup.name = 'internal_diff';
     diffGroup.position.set(0, ySill + 0.14, zRear);
-    const diffPts = [
-      new THREE.Vector2(0.02, -0.14),
-      new THREE.Vector2(0.12, -0.09),
-      new THREE.Vector2(0.135, 0.0),
-      new THREE.Vector2(0.11, 0.10),
-      new THREE.Vector2(0.02, 0.13)
-    ];
-    diffGroup.add(new THREE.Mesh(new THREE.LatheGeometry(diffPts, 10), frameMat));
-    // Left & right axle half-shafts
-    const axleCurve = new THREE.LineCurve3(
-      new THREE.Vector3(-xTrack + 0.18, yHub - (ySill + 0.14), 0),
-      new THREE.Vector3(xTrack - 0.18, yHub - (ySill + 0.14), 0)
-    );
-    diffGroup.add(new THREE.Mesh(new THREE.TubeGeometry(axleCurve, 4, 0.026, 6, false), frameMat));
+    // E11: Merge differential housing + axle half-shafts (2 -> 1)
+    addMergedStatic(diffGroup, 'diff_merged', frameMat, function () {
+      const diffPts = [
+        new THREE.Vector2(0.02, -0.14),
+        new THREE.Vector2(0.12, -0.09),
+        new THREE.Vector2(0.135, 0.0),
+        new THREE.Vector2(0.11, 0.10),
+        new THREE.Vector2(0.02, 0.13)
+      ];
+      const axleCurve = new THREE.LineCurve3(
+        new THREE.Vector3(-xTrack + 0.18, yHub - (ySill + 0.14), 0),
+        new THREE.Vector3(xTrack - 0.18, yHub - (ySill + 0.14), 0)
+      );
+      return [
+        new THREE.LatheGeometry(diffPts, 10),
+        new THREE.TubeGeometry(axleCurve, 4, 0.026, 6, false)
+      ];
+    });
     chassisGroup.add(diffGroup);
     internals.diff = diffGroup;
+    }
 
     // 1j. Interior (Dashboard, Steering Wheel, Bucket Seats, Roll Bar on coupeGT)
     const interiorGroup = new THREE.Group();
     interiorGroup.name = 'internal_interior';
 
-    // Sculpted dashboard profile
-    const dashShape = new THREE.Shape();
-    dashShape.moveTo(0, 0);
-    dashShape.lineTo(0.32, 0);
-    dashShape.lineTo(0.30, 0.24);
-    dashShape.lineTo(0.14, 0.28);
-    dashShape.lineTo(0, 0.20);
-    dashShape.closePath();
-    const dashGeo = new THREE.ExtrudeGeometry(dashShape, { depth: hw * 1.48, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.012, bevelSegments: 1 });
-    dashGeo.rotateY(Math.PI * 0.5);
-    dashGeo.translate(-hw * 0.74, yBelt - 0.26, zCowl + 0.34);
-    interiorGroup.add(new THREE.Mesh(dashGeo, interiorMat));
-    // Solid cowl-to-dash deck seal so no under-hood metal peeks through windshield base
-    const cowlSeal = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.62, 0.08, 0.42), interiorMat);
-    cowlSeal.position.set(0, yBelt - 0.02, zCowl + 0.14);
-    interiorGroup.add(cowlSeal);
-
-    // Steering column + animated 3D wheel assembly (left-hand drive at -X, PROP-048)
     const driverX = -hw * 0.38;
     const steerWheelY = yBelt - 0.02;
     const steerWheelZ = zCowl + 0.50;
-    const steerColCurve = new THREE.LineCurve3(
-      new THREE.Vector3(driverX, yBelt - 0.12, zCowl + 0.18),
-      new THREE.Vector3(driverX, steerWheelY, steerWheelZ)
-    );
-    interiorGroup.add(new THREE.Mesh(new THREE.TubeGeometry(steerColCurve, 4, 0.022, 6, false), rubberMat));
-    const steerRimCurve = new THREE.CatmullRomCurve3(
-      Array.from({ length: 12 }, function (_, k) {
-        const a = (k / 12) * Math.PI * 2;
-        return new THREE.Vector3(Math.cos(a) * 0.16, Math.sin(a) * 0.16, 0);
-      }),
-      true
-    );
+
+    function makeSeatShape() {
+      const s = new THREE.Shape();
+      s.moveTo(-0.22, 0);
+      s.lineTo(0.18, 0);
+      s.lineTo(0.24, 0.12);
+      s.lineTo(0.26, 0.54);
+      s.lineTo(0.20, 0.66);
+      s.lineTo(0.12, 0.66);
+      s.lineTo(0.10, 0.14);
+      s.lineTo(-0.22, 0.10);
+      s.closePath();
+      return s;
+    }
+
+    // E11: Merge static interiorMat parts (dashboard, cowl seal, gauge binnacle, and rear bench on non-coupe: 3-4 -> 1)
+    addMergedStatic(interiorGroup, 'int_interiorMat_merged', interiorMat, function () {
+      const dashShape = new THREE.Shape();
+      dashShape.moveTo(0, 0);
+      dashShape.lineTo(0.32, 0);
+      dashShape.lineTo(0.30, 0.24);
+      dashShape.lineTo(0.14, 0.28);
+      dashShape.lineTo(0, 0.20);
+      dashShape.closePath();
+      const dashG = new THREE.ExtrudeGeometry(dashShape, { depth: hw * 1.48, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.012, bevelSegments: 1 });
+      dashG.rotateY(Math.PI * 0.5);
+      dashG.translate(-hw * 0.74, yBelt - 0.26, zCowl + 0.34);
+
+      const parts = [
+        dashG,
+        { geo: new THREE.BoxGeometry(hw * 1.62, 0.08, 0.42), pos: [0, yBelt - 0.02, zCowl + 0.14] },
+        { geo: new THREE.BoxGeometry(0.36, 0.19, 0.05), pos: [driverX, yBelt + 0.02, zCowl + 0.32], rot: [-0.18, 0, 0] }
+      ];
+      if (!isCoupe) {
+        const benchG = new THREE.ExtrudeGeometry(makeSeatShape(), { depth: hw * 1.38, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.015, bevelSegments: 1 });
+        benchG.rotateY(-Math.PI * 0.5);
+        benchG.translate(hw * 0.69, ySill + 0.12, zRoofRear - 0.14);
+        parts.push(benchG);
+      }
+      return parts;
+    });
+
+    // Steering column + animated 3D wheel assembly (left-hand drive at -X, PROP-048)
+    const steerColGeo = cachedGeo('int_steerCol', function () {
+      const steerColCurve = new THREE.LineCurve3(
+        new THREE.Vector3(driverX, yBelt - 0.12, zCowl + 0.18),
+        new THREE.Vector3(driverX, steerWheelY, steerWheelZ)
+      );
+      return new THREE.TubeGeometry(steerColCurve, 4, 0.022, 6, false);
+    });
+    interiorGroup.add(new THREE.Mesh(steerColGeo, rubberMat));
+    const steerRimGeo = cachedGeo('int_steerRim', function () {
+      const steerRimCurve = new THREE.CatmullRomCurve3(
+        Array.from({ length: 12 }, function (_, k) {
+          const a = (k / 12) * Math.PI * 2;
+          return new THREE.Vector3(Math.cos(a) * 0.16, Math.sin(a) * 0.16, 0);
+        }),
+        true
+      );
+      return new THREE.TubeGeometry(steerRimCurve, 16, 0.018, 6, true);
+    });
     const steerWheel = new THREE.Group();
     steerWheel.name = 'interior_steerWheel';
     steerWheel.position.set(driverX, steerWheelY, steerWheelZ);
     steerWheel.rotation.order = 'XYZ';
     steerWheel.rotation.x = -0.35;
-    steerWheel.add(new THREE.Mesh(new THREE.TubeGeometry(steerRimCurve, 16, 0.018, 6, true), rubberMat));
-    // Metallic 3-spoke core + horn pad so wheel rotation is crisp and readable in 3D cockpit
-    const spokeH = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.022, 0.016), chromeMat);
-    spokeH.position.set(0, -0.01, -0.005);
-    steerWheel.add(spokeH);
-    const spokeV = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.145, 0.016), chromeMat);
-    spokeV.position.set(0, -0.08, -0.005);
-    steerWheel.add(spokeV);
-    const hornHub = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.026, 8), interiorMat);
+    steerWheel.add(new THREE.Mesh(steerRimGeo, rubberMat));
+    // E11: Merge metallic 3-spoke core (spokeH + spokeV: 2 -> 1)
+    addMergedStatic(steerWheel, 'int_steerSpokes_merged', chromeMat, function () {
+      return [
+        { geo: new THREE.BoxGeometry(0.29, 0.022, 0.016), pos: [0, -0.01, -0.005] },
+        { geo: new THREE.BoxGeometry(0.024, 0.145, 0.016), pos: [0, -0.08, -0.005] }
+      ];
+    });
+    const hornHub = new THREE.Mesh(cachedGeo('int_hornHub', function () { return new THREE.CylinderGeometry(0.048, 0.052, 0.026, 8); }), interiorMat);
     hornHub.rotation.x = Math.PI * 0.5;
     steerWheel.add(hornHub);
     if (isCoupe || isRally || specKey === 'monster99' || specKey === 'buggy04') {
@@ -1598,7 +1962,7 @@ import { clamp, lerp } from '../shared/math.js';
         emissive: isRally ? 0x604c08 : 0x481008,
         emissiveIntensity: 0.45
       });
-      const topMarker = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.042, 0.042), topMarkerMat);
+      const topMarker = new THREE.Mesh(cachedGeo('int_topMarker', function () { return new THREE.BoxGeometry(0.022, 0.042, 0.042); }), topMarkerMat);
       topMarker.position.set(0, 0.16, 0);
       steerWheel.add(topMarker);
     }
@@ -1606,13 +1970,8 @@ import { clamp, lerp } from '../shared/math.js';
     internals.steerWheel = steerWheel;
 
     // 3D Instrument Cluster Screen (256x128 dynamic CanvasTexture bound by cockpit_view.js, PROP-048)
-    const gaugeBinnacle = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.19, 0.05), interiorMat);
-    gaugeBinnacle.position.set(driverX, yBelt + 0.02, zCowl + 0.32);
-    gaugeBinnacle.rotation.x = -0.18;
-    interiorGroup.add(gaugeBinnacle);
-
     const gaugeClusterMat = new THREE.MeshBasicMaterial({ color: 0x182028 });
-    const gaugeClusterMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.16), gaugeClusterMat);
+    const gaugeClusterMesh = new THREE.Mesh(cachedGeo('int_gaugeCluster', function () { return new THREE.PlaneGeometry(0.32, 0.16); }), gaugeClusterMat);
     gaugeClusterMesh.name = 'interior_gaugeCluster';
     gaugeClusterMesh.position.set(driverX, yBelt + 0.02, zCowl + 0.348);
     gaugeClusterMesh.rotation.x = -0.18;
@@ -1625,19 +1984,24 @@ import { clamp, lerp } from '../shared/math.js';
     const mirrorY = Math.max(yBelt + 0.24, yRoof - 0.105);
     const mirrorZ = zRoofFront + 0.04;
     rearviewGroup.position.set(0, mirrorY, mirrorZ);
-    const mirrorStalk = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.010, 0.085, 5), trimMat);
-    mirrorStalk.position.set(0, 0.05, -0.01);
-    rearviewGroup.add(mirrorStalk);
-    const mirrorHousing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.078, 0.024), trimMat);
-    rearviewGroup.add(mirrorHousing);
-    const mirrorPlateGeo = new THREE.PlaneGeometry(0.216, 0.064);
-    const mUv = mirrorPlateGeo.attributes.uv;
-    if (mUv) {
-      for (let ui = 0; ui < mUv.count; ui++) {
-        mUv.setX(ui, 1.0 - mUv.getX(ui));
+    // E11: Merge mirrorStalk + mirrorHousing (2 -> 1)
+    addMergedStatic(rearviewGroup, 'int_rearviewTrim_merged', trimMat, function () {
+      return [
+        { geo: new THREE.CylinderGeometry(0.008, 0.010, 0.085, 5), pos: [0, 0.05, -0.01] },
+        new THREE.BoxGeometry(0.24, 0.078, 0.024)
+      ];
+    });
+    const mirrorPlateGeo = cachedGeo('int_mirrorPlate', function () {
+      const g = new THREE.PlaneGeometry(0.216, 0.064);
+      const mUv = g.attributes.uv;
+      if (mUv) {
+        for (let ui = 0; ui < mUv.count; ui++) {
+          mUv.setX(ui, 1.0 - mUv.getX(ui));
+        }
+        mUv.needsUpdate = true;
       }
-      mUv.needsUpdate = true;
-    }
+      return g;
+    });
     const mirrorPlateMat = new THREE.MeshBasicMaterial({ color: 0x26323e });
     const mirrorPlateMesh = new THREE.Mesh(mirrorPlateGeo, mirrorPlateMat);
     mirrorPlateMesh.name = 'interior_rearviewMirror';
@@ -1655,83 +2019,73 @@ import { clamp, lerp } from '../shared/math.js';
     );
     internals.cockpitEyeLocal = cockpitEyeLocal;
 
-    // Two sculpted bucket seats (ExtrudeGeometry side profile)
-    const seatShape = new THREE.Shape();
-    seatShape.moveTo(-0.22, 0);
-    seatShape.lineTo(0.18, 0);
-    seatShape.lineTo(0.24, 0.12);
-    seatShape.lineTo(0.26, 0.54);
-    seatShape.lineTo(0.20, 0.66);
-    seatShape.lineTo(0.12, 0.66);
-    seatShape.lineTo(0.10, 0.14);
-    seatShape.lineTo(-0.22, 0.10);
-    seatShape.closePath();
-    const seatGeo = new THREE.ExtrudeGeometry(seatShape, { depth: 0.42, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2 });
-    seatGeo.rotateY(-Math.PI * 0.5);
-    seatGeo.translate(0.21, 0, 0);
-
+    // E11: Merge two sculpted bucket seats (2 -> 1)
     const driverSeatZ = Math.max(zCowl + 1.06, steerWheelZ + 0.56);
-    for (let s = -1; s <= 1; s += 2) {
-      const seat = new THREE.Mesh(seatGeo, seatAccentMat);
-      seat.position.set(s * (hw * 0.38), ySill + 0.12, driverSeatZ);
-      interiorGroup.add(seat);
-    }
+    addMergedStatic(interiorGroup, 'int_seats_merged', seatAccentMat, function () {
+      const seatGeo = cachedGeo('int_seat', function () {
+        const g = new THREE.ExtrudeGeometry(makeSeatShape(), { depth: 0.42, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2 });
+        g.rotateY(-Math.PI * 0.5);
+        g.translate(0.21, 0, 0);
+        return g;
+      });
+      return [
+        { geo: seatGeo, pos: [-(hw * 0.38), ySill + 0.12, driverSeatZ] },
+        { geo: seatGeo, pos: [(hw * 0.38), ySill + 0.12, driverSeatZ] }
+      ];
+    });
 
     // PROP-039: Low-poly Driver Silhouette (~36 tris) seated in occupied cabins (hidden in cockpit view)
     const driverSilhouette = new THREE.Group();
     driverSilhouette.name = 'driverSilhouette';
-    const driverSuitMat = makePSX({ color: 0x262c34, shininess: 8 });
-    const driverSkinMat = makePSX({ color: 0xc29876, shininess: 6 });
+    const driverSuitMat = makePSX({ color: 0x262c34 });
+    const driverSkinMat = makePSX({ color: 0xc29876 });
     const driverSeatBaseY = ySill + 0.22;
-    const driverTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.155, 0.38, 6), driverSuitMat);
-    driverTorso.position.set(driverX, driverSeatBaseY + 0.20, driverSeatZ + 0.02);
-    driverTorso.rotation.x = 0.12;
-    driverSilhouette.add(driverTorso);
 
     const driverHead = new THREE.Group();
     driverHead.name = 'driverHead';
     driverHead.position.set(driverX, Math.min(yRoof - 0.15, driverSeatBaseY + 0.48), driverSeatZ + 0.04);
-    const headMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.080, 0.088, 0.16, 6), driverSkinMat);
+    const headMesh = new THREE.Mesh(cachedGeo('drv_head', function () { return new THREE.CylinderGeometry(0.080, 0.088, 0.16, 6); }), driverSkinMat);
     driverHead.add(headMesh);
-    const capMesh = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.055, 0.185), trimMat);
+    const capMesh = new THREE.Mesh(cachedGeo('drv_cap', function () { return new THREE.BoxGeometry(0.165, 0.055, 0.185); }), trimMat);
     capMesh.position.set(0, 0.06, -0.01);
     driverHead.add(capMesh);
     driverSilhouette.add(driverHead);
 
-    // Driver arms reaching forward to grip the steering wheel rim
+    // E11: Merge driver torso + both arms (3 -> 1)
     const armLen = Math.max(0.22, Math.hypot(steerWheelZ - driverSeatZ, (steerWheelY - (driverSeatBaseY + 0.32))));
     const armMidZ = (driverSeatZ + steerWheelZ) * 0.5;
     const armMidY = (driverSeatBaseY + 0.32 + steerWheelY) * 0.5;
     const armPitch = Math.atan2(steerWheelY - (driverSeatBaseY + 0.32), driverSeatZ - steerWheelZ);
-    for (let s = -1; s <= 1; s += 2) {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, armLen), driverSuitMat);
-      arm.position.set(driverX + s * 0.145, armMidY, armMidZ);
-      arm.rotation.x = armPitch;
-      driverSilhouette.add(arm);
-    }
+    addMergedStatic(driverSilhouette, 'drv_body_merged', driverSuitMat, function () {
+      const driverArmGeo = cachedGeo('drv_arm', function () { return new THREE.BoxGeometry(0.055, 0.055, armLen); });
+      return [
+        { geo: new THREE.CylinderGeometry(0.125, 0.155, 0.38, 6), pos: [driverX, driverSeatBaseY + 0.20, driverSeatZ + 0.02], rot: [0.12, 0, 0] },
+        { geo: driverArmGeo, pos: [driverX - 0.145, armMidY, armMidZ], rot: [armPitch, 0, 0] },
+        { geo: driverArmGeo, pos: [driverX + 0.145, armMidY, armMidZ], rot: [armPitch, 0, 0] }
+      ];
+    });
     interiorGroup.add(driverSilhouette);
     internals.driverSilhouette = driverSilhouette;
     internals.driverHead = driverHead;
 
-    // Roll bar in coupeGT, rear bench in sedan90
+    // Roll bar in coupeGT (E11: merge hoop + diag: 2 -> 1)
     if (isCoupe) {
-      const hoopCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-hw * 0.64, ySill + 0.12, zBPillar + 0.12),
-        new THREE.Vector3(-hw * 0.56, yRoof - 0.10, zBPillar + 0.16),
-        new THREE.Vector3(hw * 0.56, yRoof - 0.10, zBPillar + 0.16),
-        new THREE.Vector3(hw * 0.64, ySill + 0.12, zBPillar + 0.12)
-      ]);
-      interiorGroup.add(new THREE.Mesh(new THREE.TubeGeometry(hoopCurve, 14, 0.024, 6, false), chromeMat));
-      const diagCurve = new THREE.LineCurve3(
-        new THREE.Vector3(-hw * 0.52, yRoof - 0.12, zBPillar + 0.16),
-        new THREE.Vector3(hw * 0.54, ySill + 0.14, zRear - 0.08)
-      );
-      interiorGroup.add(new THREE.Mesh(new THREE.TubeGeometry(diagCurve, 4, 0.020, 6, false), chromeMat));
-    } else {
-      const benchGeo = new THREE.ExtrudeGeometry(seatShape, { depth: hw * 1.38, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.015, bevelSegments: 1 });
-      benchGeo.rotateY(-Math.PI * 0.5);
-      benchGeo.translate(hw * 0.69, ySill + 0.12, zRoofRear - 0.14);
-      interiorGroup.add(new THREE.Mesh(benchGeo, interiorMat));
+      addMergedStatic(interiorGroup, 'int_rollbar_merged', chromeMat, function () {
+        const hoopCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-hw * 0.64, ySill + 0.12, zBPillar + 0.12),
+          new THREE.Vector3(-hw * 0.56, yRoof - 0.10, zBPillar + 0.16),
+          new THREE.Vector3(hw * 0.56, yRoof - 0.10, zBPillar + 0.16),
+          new THREE.Vector3(hw * 0.64, ySill + 0.12, zBPillar + 0.12)
+        ]);
+        const diagCurve = new THREE.LineCurve3(
+          new THREE.Vector3(-hw * 0.52, yRoof - 0.12, zBPillar + 0.16),
+          new THREE.Vector3(hw * 0.54, ySill + 0.14, zRear - 0.08)
+        );
+        return [
+          new THREE.TubeGeometry(hoopCurve, 14, 0.024, 6, false),
+          new THREE.TubeGeometry(diagCurve, 4, 0.020, 6, false)
+        ];
+      });
     }
 
     chassisGroup.add(interiorGroup);
@@ -1747,10 +2101,21 @@ import { clamp, lerp } from '../shared/math.js';
       { id: 'RR', side: 1, z: zRear, isFront: false }
     ];
 
-    const tireGeo = createSculptedTireGeometry(spec.wheelRadius, spec.wheelWidth);
-    const rimGeo = createDeepDishRimGeometry(spec.wheelRadius, spec.wheelWidth);
-    const discGeo = createBrakeDiscGeometry(spec.wheelRadius);
-    const springGeo = createHelixSpringGeometry(0.056, spec.restLength * 0.72, 6, 0.013);
+    const tireGeo = cachedGeo('wheel_tire', function () { return createSculptedTireGeometry(spec.wheelRadius, spec.wheelWidth); });
+    const discGeo = cachedGeo('wheel_disc', function () { return createBrakeDiscGeometry(spec.wheelRadius); });
+    const springGeo = cachedGeo('wheel_spring', function () { return createHelixSpringGeometry(0.056, spec.restLength * 0.72, 6, 0.013); });
+    const calGeo = cachedGeo('wheel_caliper', function () {
+      const calShape = new THREE.Shape();
+      calShape.moveTo(0.08, -0.05);
+      calShape.lineTo(0.18, -0.04);
+      calShape.lineTo(0.19, 0.05);
+      calShape.lineTo(0.08, 0.06);
+      calShape.closePath();
+      const g = new THREE.ExtrudeGeometry(calShape, { depth: 0.07, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.006, bevelSegments: 1 });
+      g.rotateY(Math.PI * 0.5);
+      g.translate(-0.035, 0, 0);
+      return g;
+    });
     const spokeCount = isRally ? 8 : (isCoupe || isTruck ? 6 : 5);
 
     const suspensionVisuals = [];
@@ -1769,15 +2134,17 @@ import { clamp, lerp } from '../shared/math.js';
       svGroup.position.set(inboardX, inboardY, wc.z);
       chassisGroup.add(svGroup);
 
-      // Articulating wishbone / A-arm group
+      // Articulating wishbone / A-arm group (E11: merge 3 wishbone tubes into 1 mesh per wheel: 12 -> 4)
       const armGroup = new THREE.Group();
       const armSpan = (wc.side * (xTrack - 0.12)) - inboardX;
-      const lowerArmA = new THREE.LineCurve3(new THREE.Vector3(0, -0.04, -0.14), new THREE.Vector3(armSpan, -0.05, 0));
-      const lowerArmB = new THREE.LineCurve3(new THREE.Vector3(0, -0.04, 0.14), new THREE.Vector3(armSpan, -0.05, 0));
-      const upperArm = new THREE.LineCurve3(new THREE.Vector3(0, 0.12, 0), new THREE.Vector3(armSpan * 0.92, 0.10, 0));
-      armGroup.add(new THREE.Mesh(new THREE.TubeGeometry(lowerArmA, 3, 0.018, 5, false), frameMat));
-      armGroup.add(new THREE.Mesh(new THREE.TubeGeometry(lowerArmB, 3, 0.018, 5, false), frameMat));
-      armGroup.add(new THREE.Mesh(new THREE.TubeGeometry(upperArm, 3, 0.015, 5, false), frameMat));
+      const sideKey = wc.side < 0 ? 'L' : 'R';
+      addMergedStatic(armGroup, 'susp_arms_' + sideKey, frameMat, function () {
+        return [
+          new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, -0.04, -0.14), new THREE.Vector3(armSpan, -0.05, 0)), 3, 0.018, 5, false),
+          new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, -0.04, 0.14), new THREE.Vector3(armSpan, -0.05, 0)), 3, 0.018, 5, false),
+          new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(0, 0.12, 0), new THREE.Vector3(armSpan * 0.92, 0.10, 0)), 3, 0.015, 5, false)
+        ];
+      });
       svGroup.add(armGroup);
 
       // Helical coil spring + shock absorber strut anchored at strut tower top
@@ -1786,11 +2153,14 @@ import { clamp, lerp } from '../shared/math.js';
       springMesh.position.set(strutTopLocal.x, strutTopLocal.y - spec.restLength * 0.38, 0);
       svGroup.add(springMesh);
 
-      const shockCurve = new THREE.LineCurve3(
-        new THREE.Vector3(strutTopLocal.x, strutTopLocal.y, 0),
-        new THREE.Vector3(strutTopLocal.x, strutTopLocal.y - spec.restLength * 0.78, 0)
-      );
-      const shockMesh = new THREE.Mesh(new THREE.TubeGeometry(shockCurve, 4, 0.020, 6, false), chromeMat);
+      const shockGeo = cachedGeo('susp_shock_' + sideKey, function () {
+        const shockCurve = new THREE.LineCurve3(
+          new THREE.Vector3(strutTopLocal.x, strutTopLocal.y, 0),
+          new THREE.Vector3(strutTopLocal.x, strutTopLocal.y - spec.restLength * 0.78, 0)
+        );
+        return new THREE.TubeGeometry(shockCurve, 4, 0.020, 6, false);
+      });
+      const shockMesh = new THREE.Mesh(shockGeo, chromeMat);
       svGroup.add(shockMesh);
 
       // Wheel hierarchy (hub group -> steerGroup -> spinGroup)
@@ -1817,15 +2187,6 @@ import { clamp, lerp } from '../shared/math.js';
       steerGroup.add(brakeDisc);
 
       // Sculpted brake caliper hugging the rotor
-      const calShape = new THREE.Shape();
-      calShape.moveTo(0.08, -0.05);
-      calShape.lineTo(0.18, -0.04);
-      calShape.lineTo(0.19, 0.05);
-      calShape.lineTo(0.08, 0.06);
-      calShape.closePath();
-      const calGeo = new THREE.ExtrudeGeometry(calShape, { depth: 0.07, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.006, bevelSegments: 1 });
-      calGeo.rotateY(Math.PI * 0.5);
-      calGeo.translate(-0.035, 0, 0);
       const caliper = new THREE.Mesh(calGeo, caliperMat);
       caliper.position.set(-wc.side * 0.04, 0.02, wc.isFront ? 0.02 : -0.02);
       steerGroup.add(caliper);
@@ -1836,21 +2197,28 @@ import { clamp, lerp } from '../shared/math.js';
       const tireMesh = new THREE.Mesh(tireGeo, tireMat);
       spinGroup.add(tireMesh);
 
-      const rimMesh = new THREE.Mesh(rimGeo, rimMat);
-      spinGroup.add(rimMesh);
-
-      // Sculpted multi-spoke alloy face
-      const spokeOutX = wc.side * (spec.wheelWidth * 0.34);
-      for (let sp = 0; sp < spokeCount; sp++) {
-        const ang = (sp / spokeCount) * Math.PI * 2;
+      // D11: Merge deep-dish rim + all multi-spoke tubes into a single cached BufferGeometry per side
+      const rimWithSpokesGeo = cachedGeo('wheel_rim_spokes_' + sideKey, function () {
+        const parts = [createDeepDishRimGeometry(spec.wheelRadius, spec.wheelWidth)];
+        const spokeOutX = wc.side * (spec.wheelWidth * 0.34);
         const rIn = spec.wheelRadius * 0.16;
         const rOut = spec.wheelRadius * 0.54;
-        const spCurve = new THREE.LineCurve3(
-          new THREE.Vector3(spokeOutX, Math.cos(ang) * rIn, Math.sin(ang) * rIn),
-          new THREE.Vector3(spokeOutX * 0.82, Math.cos(ang) * rOut, Math.sin(ang) * rOut)
-        );
-        spinGroup.add(new THREE.Mesh(new THREE.TubeGeometry(spCurve, 2, 0.016, 5, false), rimMat));
-      }
+        for (let sp = 0; sp < spokeCount; sp++) {
+          const ang = (sp / spokeCount) * Math.PI * 2;
+          const spCurve = new THREE.LineCurve3(
+            new THREE.Vector3(spokeOutX, Math.cos(ang) * rIn, Math.sin(ang) * rIn),
+            new THREE.Vector3(spokeOutX * 0.82, Math.cos(ang) * rOut, Math.sin(ang) * rOut)
+          );
+          parts.push(new THREE.TubeGeometry(spCurve, 2, 0.016, 5, false));
+        }
+        const merged = mergeBufferGeometries(parts);
+        for (let p = 0; p < parts.length; p++) {
+          if (parts[p] && typeof parts[p].dispose === 'function') parts[p].dispose();
+        }
+        return merged;
+      });
+      const rimMesh = new THREE.Mesh(rimWithSpokesGeo, rimMat);
+      spinGroup.add(rimMesh);
 
       const sv = {
         group: svGroup,
@@ -1891,46 +2259,46 @@ import { clamp, lerp } from '../shared/math.js';
     const pendingVisualEvents = [];
     const crackedGlassTex = makeCrackedGlassTexture();
 
-    function registerWindowPane(id, zones, mesh) {
-      const paneMat = glassMat.clone();
-      mesh.material = paneMat;
-      mesh.name = 'window_' + id;
+    // C11: Share base glassMat across all intact window panes; clone lazily only when a pane cracks/chips
+    function ensureUniquePaneMat(wr) {
+      if (wr.isCloned) return wr.mat;
+      const cloned = glassMat.clone();
+      wr.mat = cloned;
+      wr.mesh.material = cloned;
+      wr.isCloned = true;
       const extRec = {
-        mat: paneMat,
+        mat: cloned,
         isGlass: true,
-        origTransparent: Boolean(paneMat.transparent),
-        origOpacity: paneMat.opacity !== undefined ? paneMat.opacity : 0.62,
-        origDepthWrite: paneMat.depthWrite !== undefined ? paneMat.depthWrite : true
+        origTransparent: Boolean(cloned.transparent),
+        origOpacity: wr.origOpacity,
+        origDepthWrite: cloned.depthWrite !== undefined ? cloned.depthWrite : true
       };
+      wr.extRec = extRec;
       exteriorMaterialRecords.push(extRec);
+      return cloned;
+    }
+
+    function registerWindowPane(id, zones, mesh) {
+      mesh.material = glassMat;
+      mesh.name = 'window_' + id;
       windowRecords.push({
         id: id,
         zones: zones,
         mesh: mesh,
-        mat: paneMat,
-        extRec: extRec,
-        origMap: paneMat.map || null,
-        origOpacity: extRec.origOpacity,
+        mat: glassMat,
+        isCloned: false,
+        extRec: glassExtRec,
+        origMap: glassMat.map || null,
+        origOpacity: glassMat.opacity !== undefined ? glassMat.opacity : 0.44,
         state: 'intact'
       });
     }
 
+    // C11: Single geometry group / single material per panel (1 draw call instead of 3-group multi-material)
     function registerPanel(id, zone, built, mat, detachThreshold, mass, addWireframe) {
       const g = built.geometry;
-      let panelMat = mat;
-      if (g && g.userData && g.userData.outerIdxCount > 0 && g.userData.innerIdxCount > 0) {
-        const oCnt = g.userData.outerIdxCount;
-        const iCnt = g.userData.innerIdxCount;
-        const pCnt = Math.max(0, (g.userData.totalIdxCount || 0) - oCnt - iCnt);
-        if (typeof g.clearGroups === 'function') g.clearGroups();
-        if (typeof g.addGroup === 'function') {
-          g.addGroup(0, oCnt, 0);
-          g.addGroup(oCnt, iCnt, 1);
-          if (pCnt > 0) g.addGroup(oCnt + iCnt, pCnt, 0);
-          panelMat = [mat, innerSheetMat];
-        }
-      }
-      const mesh = new THREE.Mesh(g, panelMat);
+      if (g && typeof g.clearGroups === 'function') g.clearGroups();
+      const mesh = new THREE.Mesh(g, mat);
       mesh.name = 'panel_' + id;
       mesh.position.copy(built.center);
       chassisGroup.add(mesh);
@@ -1971,7 +2339,8 @@ import { clamp, lerp } from '../shared/math.js';
       const y = lerp(yHoodFront, yBelt + 0.01, v) + crown + powerBulge - noseDrop;
       return [x, y, z, 0, 1, 0];
     }, false);
-    registerPanel('hood', 'FL_FC_FR', hoodBuilt, bodyMat, 0.72, 22, true);
+    const hoodMat = trackExteriorMat(bodyMat.clone());
+    registerPanel('hood', 'FL_FC_FR', hoodBuilt, hoodMat, 0.72, 22, true);
 
     // 3b. Front Bumper (zone 'FC', wrap-around with air dam & license plate recess)
     const fBumperBuilt = createSculptedPanel(10, 4, 0.045, function (u, v) {
@@ -1994,39 +2363,45 @@ import { clamp, lerp } from '../shared/math.js';
     }, false);
     const fBumperPanel = registerPanel('bumperFront', 'FC', fBumperBuilt, (isCoupe || isRally) ? bodyMat : trimMat, 0.65, isTruck ? 34 : 16, true);
     if (isPickup) {
-      // Tubular steel bullbar & front skid plate mounted to bumperFront
+      // E11: Merge tubular steel bullbar loop + crossbar (2 -> 1)
       const bc = fBumperBuilt.center;
       const barYBot = ySill + 0.04 - bc.y;
       const barYTop = yHoodFront + 0.05 - bc.y;
       const barZ = -hl - 0.10 - bc.z;
-      const bullLoop = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-hw * 0.56, barYBot, barZ + 0.08),
-        new THREE.Vector3(-hw * 0.50, barYTop, barZ),
-        new THREE.Vector3(hw * 0.50, barYTop, barZ),
-        new THREE.Vector3(hw * 0.56, barYBot, barZ + 0.08)
-      ]);
-      fBumperPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(bullLoop, 12, 0.032, 6, false), trimMat));
-      const crossBar = new THREE.LineCurve3(
-        new THREE.Vector3(-hw * 0.52, (barYBot + barYTop) * 0.5, barZ + 0.02),
-        new THREE.Vector3(hw * 0.52, (barYBot + barYTop) * 0.5, barZ + 0.02)
-      );
-      fBumperPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(crossBar, 4, 0.024, 6, false), trimMat));
+      addMergedStatic(fBumperPanel.mesh, 'pickup_bullbar_merged', trimMat, function () {
+        const bullLoop = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-hw * 0.56, barYBot, barZ + 0.08),
+          new THREE.Vector3(-hw * 0.50, barYTop, barZ),
+          new THREE.Vector3(hw * 0.50, barYTop, barZ),
+          new THREE.Vector3(hw * 0.56, barYBot, barZ + 0.08)
+        ]);
+        const crossBar = new THREE.LineCurve3(
+          new THREE.Vector3(-hw * 0.52, (barYBot + barYTop) * 0.5, barZ + 0.02),
+          new THREE.Vector3(hw * 0.52, (barYBot + barYTop) * 0.5, barZ + 0.02)
+        );
+        return [
+          new THREE.TubeGeometry(bullLoop, 12, 0.032, 6, false),
+          new THREE.TubeGeometry(crossBar, 4, 0.024, 6, false)
+        ];
+      });
     }
     if (isRally) {
-      // Quad yellow rally fog light pods across the front nose
+      // E11: Merge quad yellow rally fog light pod housings (4 -> 1) and lenses (4 -> 1)
       const bc = fBumperBuilt.center;
       const fogMat = makePSX({ color: 0xf5d442, emissive: 0xe6b818, emissiveIntensity: 0.85, usePhong: true, shininess: 64 });
       const podXs = [-0.38, -0.14, 0.14, 0.38];
-      for (let fp = 0; fp < podXs.length; fp++) {
-        const podHousing = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.056, 0.08, 10), trimMat);
-        podHousing.rotation.x = Math.PI * 0.5;
-        podHousing.position.set(podXs[fp], (yHoodFront - 0.02) - bc.y, (-hl - 0.03) - bc.z);
-        fBumperPanel.mesh.add(podHousing);
-        const podLens = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.058, 0.02, 10), fogMat);
-        podLens.rotation.x = Math.PI * 0.5;
-        podLens.position.set(podXs[fp], (yHoodFront - 0.02) - bc.y, (-hl - 0.068) - bc.z);
-        fBumperPanel.mesh.add(podLens);
-      }
+      addMergedStatic(fBumperPanel.mesh, 'rally_podHousings_merged', trimMat, function () {
+        const podHousingGeo = cachedGeo('rally_podHousing', function () { return new THREE.CylinderGeometry(0.068, 0.056, 0.08, 10); });
+        return podXs.map(function (px) {
+          return { geo: podHousingGeo, pos: [px, (yHoodFront - 0.02) - bc.y, (-hl - 0.03) - bc.z], rot: [Math.PI * 0.5, 0, 0] };
+        });
+      });
+      addMergedStatic(fBumperPanel.mesh, 'rally_podLenses_merged', fogMat, function () {
+        const podLensGeo = cachedGeo('rally_podLens', function () { return new THREE.CylinderGeometry(0.058, 0.058, 0.02, 10); });
+        return podXs.map(function (px) {
+          return { geo: podLensGeo, pos: [px, (yHoodFront - 0.02) - bc.y, (-hl - 0.068) - bc.z], rot: [Math.PI * 0.5, 0, 0] };
+        });
+      });
     }
 
     // 3c. Rear Bumper (zone 'RC', wrap-around with lower valance & exhaust cutout)
@@ -2078,29 +2453,32 @@ import { clamp, lerp } from '../shared/math.js';
       }, side < 0);
       const pData = registerPanel(side < 0 ? 'doorL' : 'doorR', side < 0 ? 'ML' : 'MR', built, bodyMat, 0.78, 24, true);
 
-      // Attach sculpted side mirror + rubber trim strip as children of door mesh
-      const mirrorShape = new THREE.Shape();
-      mirrorShape.moveTo(0, -0.045);
-      mirrorShape.lineTo(0.13, -0.035);
-      mirrorShape.lineTo(0.14, 0.045);
-      mirrorShape.lineTo(0, 0.05);
-      mirrorShape.closePath();
-      const mirrorGeo = new THREE.ExtrudeGeometry(mirrorShape, { depth: 0.07, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 1 });
-      const mirror = new THREE.Mesh(mirrorGeo, trimMat);
-      mirror.position.set(
-        side * 0.02,
-        yBelt - built.center.y + 0.03,
-        (zCowl + 0.18) - built.center.z
-      );
-      if (side < 0) mirror.scale.x = -1;
-      pData.mesh.add(mirror);
-
-      // Door handle
-      const handleCurve = new THREE.LineCurve3(
-        new THREE.Vector3(side * 0.03, yBelt - built.center.y - 0.08, 0.14),
-        new THREE.Vector3(side * 0.03, yBelt - built.center.y - 0.08, 0.27)
-      );
-      pData.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(handleCurve, 2, 0.014, 5, false), trimMat));
+      // E11: Merge sculpted side mirror + door handle into 1 mesh per door (2 -> 1 per door, -2 total)
+      const doorSideKey = side < 0 ? 'L' : 'R';
+      addMergedStatic(pData.mesh, 'door_trim_' + doorSideKey, trimMat, function () {
+        const mirrorGeo = cachedGeo('door_mirror', function () {
+          const mirrorShape = new THREE.Shape();
+          mirrorShape.moveTo(0, -0.045);
+          mirrorShape.lineTo(0.13, -0.035);
+          mirrorShape.lineTo(0.14, 0.045);
+          mirrorShape.lineTo(0, 0.05);
+          mirrorShape.closePath();
+          return new THREE.ExtrudeGeometry(mirrorShape, { depth: 0.07, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.01, bevelSegments: 1 });
+        });
+        const handleCurve = new THREE.LineCurve3(
+          new THREE.Vector3(side * 0.03, yBelt - built.center.y - 0.08, 0.14),
+          new THREE.Vector3(side * 0.03, yBelt - built.center.y - 0.08, 0.27)
+        );
+        const mirrorEntry = {
+          geo: mirrorGeo,
+          pos: [side * 0.02, yBelt - built.center.y + 0.03, (zCowl + 0.18) - built.center.z]
+        };
+        if (side < 0) mirrorEntry.scale = [-1, 1, 1];
+        return [
+          mirrorEntry,
+          new THREE.TubeGeometry(handleCurve, 2, 0.014, 5, false)
+        ];
+      });
       return pData;
     }
     buildDoorPanel(-1);
@@ -2135,127 +2513,145 @@ import { clamp, lerp } from '../shared/math.js';
       return [x, y, z, 0, 1, 0];
     }, false);
     const roofPanel = registerPanel('roof', 'ROOF', roofBuilt, bodyMat, 99.0, isTruck ? 58 : 32, true);
-    if (isRally) {
-      // Sculpted roof air scoop
-      const scShape = new THREE.Shape();
-      scShape.moveTo(-0.14, 0);
-      scShape.lineTo(0.14, 0);
-      scShape.lineTo(0.10, 0.085);
-      scShape.lineTo(-0.10, 0.085);
-      scShape.closePath();
-      const scGeo = new THREE.ExtrudeGeometry(scShape, { depth: 0.34, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.008, bevelSegments: 1 });
-      scGeo.translate(0, 0.02, -0.26);
-      roofPanel.mesh.add(new THREE.Mesh(scGeo, bodyMat));
-    }
-    if (isTruck) {
-      // Sun visor jutting over cab windshield
-      const visGeo = new THREE.BoxGeometry(hw * 1.56, 0.04, 0.24);
-      const visor = new THREE.Mesh(visGeo, trimMat);
-      visor.position.set(0, 0.02, (zRoofFront - 0.10) - roofBuilt.center.z);
-      visor.rotation.x = 0.24;
-      roofPanel.mesh.add(visor);
-    }
-    if (isPickup) {
-      // Tubular steel rollbar behind cab with 4 roof floodlight pods
-      const rcP = roofBuilt.center;
-      const rbZ = (zRoofRear + 0.14) - rcP.z;
-      const rbYBot = (yBelt - 0.02) - rcP.y;
-      const rbYTop = (yRoof + 0.06) - rcP.y;
-      const rbCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(-hw * 0.80, rbYBot, rbZ),
-        new THREE.Vector3(-hw * 0.72, rbYTop, rbZ),
-        new THREE.Vector3(hw * 0.72, rbYTop, rbZ),
-        new THREE.Vector3(hw * 0.80, rbYBot, rbZ)
-      ]);
-      roofPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(rbCurve, 14, 0.036, 7, false), trimMat));
-      for (let s = -1; s <= 1; s += 2) {
-        const braceCurve = new THREE.LineCurve3(
-          new THREE.Vector3(s * hw * 0.72, rbYTop - 0.02, rbZ),
-          new THREE.Vector3(s * hw * 0.78, rbYBot, rbZ + 0.56)
-        );
-        roofPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(braceCurve, 4, 0.028, 6, false), trimMat));
-      }
-      const floodMat = makePSX({ color: 0xf4f0cc, emissive: 0xffe898, emissiveIntensity: 0.78, usePhong: true, shininess: 60 });
-      const fxList = [-0.42, -0.14, 0.14, 0.42];
-      for (let fi = 0; fi < fxList.length; fi++) {
-        const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.09, 10), trimMat);
-        pod.rotation.x = Math.PI * 0.5;
-        pod.position.set(fxList[fi], rbYTop + 0.07, rbZ - 0.02);
-        roofPanel.mesh.add(pod);
-        const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.056, 0.02, 10), floodMat);
-        lens.rotation.x = Math.PI * 0.5;
-        lens.position.set(fxList[fi], rbYTop + 0.07, rbZ - 0.068);
-        roofPanel.mesh.add(lens);
-      }
-    }
-
-    // Attach A/B/C pillars and tinted greenhouse glass to roof mesh
     const rc = roofBuilt.center;
     const beltX = hw - 0.10;
+
+    // E11: Merge static bodyMat roof children (A-pillars, C-pillars, rally scoop: 4-5 -> 1)
+    addMergedStatic(roofPanel.mesh, 'roof_bodyParts_merged', bodyMat, function () {
+      const parts = [];
+      if (isRally) {
+        const scShape = new THREE.Shape();
+        scShape.moveTo(-0.14, 0);
+        scShape.lineTo(0.14, 0);
+        scShape.lineTo(0.10, 0.085);
+        scShape.lineTo(-0.10, 0.085);
+        scShape.closePath();
+        const scG = new THREE.ExtrudeGeometry(scShape, { depth: 0.34, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.008, bevelSegments: 1 });
+        scG.translate(0, 0.02, -0.26);
+        parts.push(scG);
+      }
+      for (let s = -1; s <= 1; s += 2) {
+        const aCurve = new THREE.LineCurve3(
+          new THREE.Vector3(s * beltX - rc.x, yBelt - rc.y, zCowl + 0.02 - rc.z),
+          new THREE.Vector3(s * (roofW * 0.96) - rc.x, yRoof - rc.y, zRoofFront - rc.z)
+        );
+        parts.push(new THREE.TubeGeometry(aCurve, 3, 0.028, 6, false));
+        const cCurve = new THREE.LineCurve3(
+          new THREE.Vector3(s * beltX - rc.x, yBelt - rc.y, zTrunkFront - rc.z),
+          new THREE.Vector3(s * (roofW * 0.95) - rc.x, yRoof - rc.y, zRoofRear - rc.z)
+        );
+        parts.push(new THREE.TubeGeometry(cCurve, 3, isCoupe ? 0.048 : 0.038, 6, false));
+      }
+      return parts;
+    });
+
+    // E11: Merge static trimMat roof children (B-pillars, truck visor, pickup rollbar/braces/flood pods: 2-9 -> 1)
+    const rbZ = (zRoofRear + 0.14) - rc.z;
+    const rbYBot = (yBelt - 0.02) - rc.y;
+    const rbYTop = (yRoof + 0.06) - rc.y;
+    const fxList = [-0.42, -0.14, 0.14, 0.42];
+    addMergedStatic(roofPanel.mesh, 'roof_trimParts_merged', trimMat, function () {
+      const parts = [];
+      for (let s = -1; s <= 1; s += 2) {
+        const bCurve = new THREE.LineCurve3(
+          new THREE.Vector3(s * beltX - rc.x, yBelt - rc.y, zBPillar - rc.z),
+          new THREE.Vector3(s * roofW - rc.x, yRoof - rc.y, zBPillar - rc.z)
+        );
+        parts.push(new THREE.TubeGeometry(bCurve, 2, 0.032, 6, false));
+      }
+      if (isTruck) {
+        parts.push({ geo: new THREE.BoxGeometry(hw * 1.56, 0.04, 0.24), pos: [0, 0.02, (zRoofFront - 0.10) - rc.z], rot: [0.24, 0, 0] });
+      }
+      if (isPickup) {
+        const rbCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-hw * 0.80, rbYBot, rbZ),
+          new THREE.Vector3(-hw * 0.72, rbYTop, rbZ),
+          new THREE.Vector3(hw * 0.72, rbYTop, rbZ),
+          new THREE.Vector3(hw * 0.80, rbYBot, rbZ)
+        ]);
+        parts.push(new THREE.TubeGeometry(rbCurve, 14, 0.036, 7, false));
+        for (let s = -1; s <= 1; s += 2) {
+          const braceCurve = new THREE.LineCurve3(
+            new THREE.Vector3(s * hw * 0.72, rbYTop - 0.02, rbZ),
+            new THREE.Vector3(s * hw * 0.78, rbYBot, rbZ + 0.56)
+          );
+          parts.push(new THREE.TubeGeometry(braceCurve, 4, 0.028, 6, false));
+        }
+        const floodPodGeo = cachedGeo('pickup_floodPod', function () { return new THREE.CylinderGeometry(0.065, 0.055, 0.09, 10); });
+        for (let fi = 0; fi < fxList.length; fi++) {
+          parts.push({ geo: floodPodGeo, pos: [fxList[fi], rbYTop + 0.07, rbZ - 0.02], rot: [Math.PI * 0.5, 0, 0] });
+        }
+      }
+      return parts;
+    });
+
+    if (isPickup) {
+      // E11: Merge 4 pickup roof floodlight lenses (4 -> 1)
+      const floodMat = makePSX({ color: 0xf4f0cc, emissive: 0xffe898, emissiveIntensity: 0.78, usePhong: true, shininess: 60 });
+      addMergedStatic(roofPanel.mesh, 'roof_pickupFloodLens_merged', floodMat, function () {
+        const floodLensGeo = cachedGeo('pickup_floodLens', function () { return new THREE.CylinderGeometry(0.056, 0.056, 0.02, 10); });
+        return fxList.map(function (fx) {
+          return { geo: floodLensGeo, pos: [fx, rbYTop + 0.07, rbZ - 0.068], rot: [Math.PI * 0.5, 0, 0] };
+        });
+      });
+    }
+
+    // Attach tinted greenhouse glass to roof mesh (each pane stays separate for independent cracking/shattering)
     for (let s = -1; s <= 1; s += 2) {
-      // A-pillar
-      const aCurve = new THREE.LineCurve3(
-        new THREE.Vector3(s * beltX - rc.x, yBelt - rc.y, zCowl + 0.02 - rc.z),
-        new THREE.Vector3(s * (roofW * 0.96) - rc.x, yRoof - rc.y, zRoofFront - rc.z)
-      );
-      roofPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(aCurve, 3, 0.028, 6, false), bodyMat));
-
-      // B-pillar
-      const bCurve = new THREE.LineCurve3(
-        new THREE.Vector3(s * beltX - rc.x, yBelt - rc.y, zBPillar - rc.z),
-        new THREE.Vector3(s * roofW - rc.x, yRoof - rc.y, zBPillar - rc.z)
-      );
-      roofPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(bCurve, 2, 0.032, 6, false), trimMat));
-
-      // C-pillar (thick sculpted sail panel)
-      const cCurve = new THREE.LineCurve3(
-        new THREE.Vector3(s * beltX - rc.x, yBelt - rc.y, zTrunkFront - rc.z),
-        new THREE.Vector3(s * (roofW * 0.95) - rc.x, yRoof - rc.y, zRoofRear - rc.z)
-      );
-      roofPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(cCurve, 3, isCoupe ? 0.048 : 0.038, 6, false), bodyMat));
-
-      // Side window tinted glass
-      const sideGlassBuilt = createSculptedPanel(4, 2, 0.012, function (u, v) {
-        const zBot = lerp(zCowl + 0.05, zTrunkFront - 0.06, u);
-        const zTop = lerp(zRoofFront + 0.04, zRoofRear - 0.04, u);
-        const z = lerp(zBot, zTop, v) - rc.z;
-        const y = lerp(yBelt + 0.01, yRoof - 0.02, v) - rc.y;
-        const x = s * lerp(beltX - 0.02, roofW - 0.02, v) - rc.x;
-        return [x, y, z, s, 0.2, 0];
-      }, s < 0);
-      const sgMesh = new THREE.Mesh(sideGlassBuilt.geometry, glassMat);
-      sgMesh.position.copy(sideGlassBuilt.center);
+      // Side window tinted glass (non-deforming, cached per spec)
+      const sgGeo = cachedGeo('glass_side_' + s, function () {
+        const built = createSculptedPanel(4, 2, 0.012, function (u, v) {
+          const zBot = lerp(zCowl + 0.05, zTrunkFront - 0.06, u);
+          const zTop = lerp(zRoofFront + 0.04, zRoofRear - 0.04, u);
+          const z = lerp(zBot, zTop, v) - rc.z;
+          const y = lerp(yBelt + 0.01, yRoof - 0.02, v) - rc.y;
+          const x = s * lerp(beltX - 0.02, roofW - 0.02, v) - rc.x;
+          return [x, y, z, s, 0.2, 0];
+        }, s < 0);
+        built.geometry.userData._cachedCenter = built.center.clone();
+        return built.geometry;
+      });
+      const sgMesh = new THREE.Mesh(sgGeo, glassMat);
+      if (sgGeo.userData._cachedCenter) sgMesh.position.copy(sgGeo.userData._cachedCenter);
       registerWindowPane(s < 0 ? 'sideGlassL' : 'sideGlassR', [s < 0 ? 'ML' : 'MR', 'ROOF'], sgMesh);
       roofPanel.mesh.add(sgMesh);
     }
 
-    // Front Windshield (sloped tinted glass)
-    const frontGlassBuilt = createSculptedPanel(4, 3, 0.014, function (u, v) {
-      const halfSpan = lerp(beltX - 0.03, roofW * 0.94, v);
-      const x = (u - 0.5) * 2 * halfSpan - rc.x;
-      const uMid = Math.abs(u - 0.5) * 2;
-      const curveZ = (1.0 - uMid * uMid) * -0.04;
-      const z = lerp(zCowl + 0.02, zRoofFront, v) + curveZ - rc.z;
-      const y = lerp(yBelt + 0.01, yRoof, v) - rc.y;
-      return [x, y, z, 0, 0.65, -0.76];
-    }, false);
-    const fgMesh = new THREE.Mesh(frontGlassBuilt.geometry, glassMat);
-    fgMesh.position.copy(frontGlassBuilt.center);
+    // Front Windshield (sloped tinted glass, non-deforming, cached per spec)
+    const fgGeo = cachedGeo('glass_front', function () {
+      const built = createSculptedPanel(4, 3, 0.014, function (u, v) {
+        const halfSpan = lerp(beltX - 0.03, roofW * 0.94, v);
+        const x = (u - 0.5) * 2 * halfSpan - rc.x;
+        const uMid = Math.abs(u - 0.5) * 2;
+        const curveZ = (1.0 - uMid * uMid) * -0.04;
+        const z = lerp(zCowl + 0.02, zRoofFront, v) + curveZ - rc.z;
+        const y = lerp(yBelt + 0.01, yRoof, v) - rc.y;
+        return [x, y, z, 0, 0.65, -0.76];
+      }, false);
+      built.geometry.userData._cachedCenter = built.center.clone();
+      return built.geometry;
+    });
+    const fgMesh = new THREE.Mesh(fgGeo, glassMat);
+    if (fgGeo.userData._cachedCenter) fgMesh.position.copy(fgGeo.userData._cachedCenter);
     registerWindowPane('windshield', ['FC', 'ROOF'], fgMesh);
     roofPanel.mesh.add(fgMesh);
 
-    // Rear Window (sloped fastback on coupeGT, classic rake on sedan90)
-    const rearGlassBuilt = createSculptedPanel(4, 3, 0.014, function (u, v) {
-      const halfSpan = lerp(beltX - 0.04, roofW * 0.92, v);
-      const x = (u - 0.5) * 2 * halfSpan - rc.x;
-      const uMid = Math.abs(u - 0.5) * 2;
-      const curveZ = (1.0 - uMid * uMid) * 0.035;
-      const z = lerp(zTrunkFront, zRoofRear, v) + curveZ - rc.z;
-      const y = lerp(yBelt + 0.01, yRoof, v) - rc.y;
-      return [x, y, z, 0, 0.65, 0.76];
-    }, true);
-    const rgMesh = new THREE.Mesh(rearGlassBuilt.geometry, glassMat);
-    rgMesh.position.copy(rearGlassBuilt.center);
+    // Rear Window (sloped fastback on coupeGT, classic rake on sedan90, cached per spec)
+    const rgGeo = cachedGeo('glass_rear', function () {
+      const built = createSculptedPanel(4, 3, 0.014, function (u, v) {
+        const halfSpan = lerp(beltX - 0.04, roofW * 0.92, v);
+        const x = (u - 0.5) * 2 * halfSpan - rc.x;
+        const uMid = Math.abs(u - 0.5) * 2;
+        const curveZ = (1.0 - uMid * uMid) * 0.035;
+        const z = lerp(zTrunkFront, zRoofRear, v) + curveZ - rc.z;
+        const y = lerp(yBelt + 0.01, yRoof, v) - rc.y;
+        return [x, y, z, 0, 0.65, 0.76];
+      }, true);
+      built.geometry.userData._cachedCenter = built.center.clone();
+      return built.geometry;
+    });
+    const rgMesh = new THREE.Mesh(rgGeo, glassMat);
+    if (rgGeo.userData._cachedCenter) rgMesh.position.copy(rgGeo.userData._cachedCenter);
     registerWindowPane('rearGlass', ['RC', 'ROOF'], rgMesh);
     roofPanel.mesh.add(rgMesh);
 
@@ -2277,42 +2673,45 @@ import { clamp, lerp } from '../shared/math.js';
       const tc = trunkBuilt.center;
       const bedLen = (zTail - zTrunkFront) - 0.10;
       const bedW = hw * 1.88;
-      const bedMat = makePSX({ map: tf.metalBody || null, color: 0x4b4338, shininess: 10 });
-      const bedDeck = new THREE.Mesh(new THREE.BoxGeometry(bedW, 0.08, bedLen), bedMat);
+      const bedMat = makePSX({ map: tf.metalBody || null, color: 0x4b4338 });
+      const bedDeck = new THREE.Mesh(cachedGeo('truck_bedDeck', function () { return new THREE.BoxGeometry(bedW, 0.08, bedLen); }), bedMat);
       bedDeck.position.set(0, (yBelt - 0.04) - tc.y, 0);
       trunkPanel.mesh.add(bedDeck);
-      // Longitudinal steel bed ribs
-      for (let rb = -3; rb <= 3; rb++) {
-        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, bedLen - 0.08), trimMat);
-        rib.position.set(rb * (bedW * 0.13), (yBelt + 0.01) - tc.y, 0);
-        trunkPanel.mesh.add(rib);
-      }
-      // Side stake rails (left & right)
-      for (let s = -1; s <= 1; s += 2) {
-        for (let tier = 0; tier < 2; tier++) {
-          const rail = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.06, bedLen), trimMat);
-          rail.position.set(s * (bedW * 0.48), (yBelt + 0.24 + tier * 0.24) - tc.y, 0);
-          trunkPanel.mesh.add(rail);
+      // E11: Merge 7 bed ribs + 4 side rails + 8 stakes into 1 mesh (19 -> 1)
+      addMergedStatic(trunkPanel.mesh, 'truck_bedTrim_merged', trimMat, function () {
+        const parts = [];
+        const ribGeo = cachedGeo('truck_bedRib', function () { return new THREE.BoxGeometry(0.06, 0.03, bedLen - 0.08); });
+        for (let rb = -3; rb <= 3; rb++) {
+          parts.push({ geo: ribGeo, pos: [rb * (bedW * 0.13), (yBelt + 0.01) - tc.y, 0] });
         }
-        for (let post = 0; post < 4; post++) {
-          const pz = lerp(-bedLen * 0.46, bedLen * 0.46, post / 3);
-          const stake = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.56, 0.05), trimMat);
-          stake.position.set(s * (bedW * 0.48), (yBelt + 0.26) - tc.y, pz);
-          trunkPanel.mesh.add(stake);
+        const railGeo = cachedGeo('truck_bedRail', function () { return new THREE.BoxGeometry(0.04, 0.06, bedLen); });
+        const stakeGeo = cachedGeo('truck_bedStake', function () { return new THREE.BoxGeometry(0.05, 0.56, 0.05); });
+        for (let s = -1; s <= 1; s += 2) {
+          for (let tier = 0; tier < 2; tier++) {
+            parts.push({ geo: railGeo, pos: [s * (bedW * 0.48), (yBelt + 0.24 + tier * 0.24) - tc.y, 0] });
+          }
+          for (let post = 0; post < 4; post++) {
+            const pz = lerp(-bedLen * 0.46, bedLen * 0.46, post / 3);
+            parts.push({ geo: stakeGeo, pos: [s * (bedW * 0.48), (yBelt + 0.26) - tc.y, pz] });
+          }
         }
-      }
+        return parts;
+      });
     } else if (isPickup) {
       // Open pickup cargo bed floor + side bed walls & tailgate lip
       const tc = trunkBuilt.center;
       const bedLen = (zTail - zTrunkFront) - 0.06;
-      const bedFloor = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.54, 0.05, bedLen), trimMat);
+      const bedFloor = new THREE.Mesh(cachedGeo('pickup_bedFloor', function () { return new THREE.BoxGeometry(hw * 1.54, 0.05, bedLen); }), trimMat);
       bedFloor.position.set(0, (yBelt - 0.22) - tc.y, 0);
       trunkPanel.mesh.add(bedFloor);
-      for (let s = -1; s <= 1; s += 2) {
-        const bedRail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.24, bedLen), bodyMat);
-        bedRail.position.set(s * (hw * 0.78), (yBelt - 0.08) - tc.y, 0);
-        trunkPanel.mesh.add(bedRail);
-      }
+      // E11: Merge left & right pickup bed rails (2 -> 1)
+      addMergedStatic(trunkPanel.mesh, 'pickup_bedRails_merged', bodyMat, function () {
+        const bedRailGeo = cachedGeo('pickup_bedRail', function () { return new THREE.BoxGeometry(0.06, 0.24, bedLen); });
+        return [
+          { geo: bedRailGeo, pos: [-(hw * 0.78), (yBelt - 0.08) - tc.y, 0] },
+          { geo: bedRailGeo, pos: [(hw * 0.78), (yBelt - 0.08) - tc.y, 0] }
+        ];
+      });
     }
 
     if (isCoupe || isRally) {
@@ -2320,51 +2719,58 @@ import { clamp, lerp } from '../shared/math.js';
       const wingSpan = hw * (isRally ? 1.56 : 1.66);
       const wingY = isRally ? 0.22 : 0.21;
       const wingZ = isRally ? 0.16 : 0.14;
-      const foilShape = new THREE.Shape();
-      foilShape.moveTo(-0.11, 0.015);
-      foilShape.lineTo(0.11, 0.042);
-      foilShape.lineTo(0.11, 0.018);
-      foilShape.lineTo(-0.10, -0.008);
-      foilShape.closePath();
-      const foilGeo = new THREE.ExtrudeGeometry(foilShape, { depth: wingSpan, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.006, bevelSegments: 1 });
-      foilGeo.rotateY(Math.PI * 0.5);
-      foilGeo.translate(-wingSpan * 0.5, wingY, wingZ);
-      const lowerFoil = new THREE.Mesh(foilGeo, bodyMat);
-      lowerFoil.name = isRally ? 'rally_spoiler_lower' : 'coupe_spoiler_wing';
-      trunkPanel.mesh.add(lowerFoil);
+      const foilGeo = cachedGeo('spoiler_foil', function () {
+        const foilShape = new THREE.Shape();
+        foilShape.moveTo(-0.11, 0.015);
+        foilShape.lineTo(0.11, 0.042);
+        foilShape.lineTo(0.11, 0.018);
+        foilShape.lineTo(-0.10, -0.008);
+        foilShape.closePath();
+        const g = new THREE.ExtrudeGeometry(foilShape, { depth: wingSpan, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.006, bevelSegments: 1 });
+        g.rotateY(Math.PI * 0.5);
+        g.translate(-wingSpan * 0.5, wingY, wingZ);
+        return g;
+      });
+      if (isRally) {
+        // E11: Merge lower + upper rally wing elements (2 -> 1)
+        addMergedStatic(trunkPanel.mesh, 'rally_spoilerFoils_merged', bodyMat, function () {
+          return [
+            foilGeo,
+            { geo: foilGeo, pos: [0, 0.10, 0.02] }
+          ];
+        }, { name: 'rally_spoiler_wing' });
+      } else {
+        const lowerFoil = new THREE.Mesh(foilGeo, bodyMat);
+        lowerFoil.name = 'coupe_spoiler_wing';
+        trunkPanel.mesh.add(lowerFoil);
+      }
 
-      // Twin wing uprights + endplates (bases embedded cleanly into trunk deck at y = -0.015)
+      // E11: Merge twin wing uprights + endplates (4 -> 1)
       const pylonX = hw * (isRally ? 0.56 : 0.52);
       const pylonTopY = isRally ? (wingY + 0.105) : wingY;
-      for (let s = -1; s <= 1; s += 2) {
-        const pylonCurve = new THREE.LineCurve3(
-          new THREE.Vector3(s * pylonX, -0.015, wingZ - 0.03),
-          new THREE.Vector3(s * pylonX, pylonTopY, wingZ + (isRally ? 0.02 : 0.0))
-        );
-        const pylon = new THREE.Mesh(new THREE.TubeGeometry(pylonCurve, 2, 0.018, 5, false), trimMat);
-        pylon.name = s < 0 ? 'spoiler_pylon_L' : 'spoiler_pylon_R';
-        trunkPanel.mesh.add(pylon);
-
-        const endShape = new THREE.Shape();
-        endShape.moveTo(-0.13, -0.03);
-        endShape.lineTo(0.13, -0.02);
-        endShape.lineTo(0.14, isRally ? 0.15 : 0.08);
-        endShape.lineTo(-0.11, isRally ? 0.12 : 0.05);
-        endShape.closePath();
-        const endGeo = new THREE.ExtrudeGeometry(endShape, { depth: 0.014, bevelEnabled: false });
-        endGeo.rotateY(Math.PI * 0.5);
-        const endplate = new THREE.Mesh(endGeo, trimMat);
-        endplate.name = s < 0 ? 'spoiler_endplate_L' : 'spoiler_endplate_R';
-        endplate.position.set(s * (wingSpan * 0.5), wingY, wingZ);
-        trunkPanel.mesh.add(endplate);
-      }
-      if (isRally) {
-        // Upper twin-plane rally wing element supported by extended uprights & endplates
-        const upperFoil = new THREE.Mesh(foilGeo.clone(), bodyMat);
-        upperFoil.name = 'rally_spoiler_upper';
-        upperFoil.position.set(0, 0.10, 0.02);
-        trunkPanel.mesh.add(upperFoil);
-      }
+      addMergedStatic(trunkPanel.mesh, 'spoiler_mounts_merged', trimMat, function () {
+        const endGeo = cachedGeo('spoiler_endplate', function () {
+          const endShape = new THREE.Shape();
+          endShape.moveTo(-0.13, -0.03);
+          endShape.lineTo(0.13, -0.02);
+          endShape.lineTo(0.14, isRally ? 0.15 : 0.08);
+          endShape.lineTo(-0.11, isRally ? 0.12 : 0.05);
+          endShape.closePath();
+          const g = new THREE.ExtrudeGeometry(endShape, { depth: 0.014, bevelEnabled: false });
+          g.rotateY(Math.PI * 0.5);
+          return g;
+        });
+        const parts = [];
+        for (let s = -1; s <= 1; s += 2) {
+          const pylonCurve = new THREE.LineCurve3(
+            new THREE.Vector3(s * pylonX, -0.015, wingZ - 0.03),
+            new THREE.Vector3(s * pylonX, pylonTopY, wingZ + (isRally ? 0.02 : 0.0))
+          );
+          parts.push(new THREE.TubeGeometry(pylonCurve, 2, 0.018, 5, false));
+          parts.push({ geo: endGeo, pos: [s * (wingSpan * 0.5), wingY, wingZ] });
+        }
+        return parts;
+      }, { name: 'spoiler_mounts' });
     }
 
     // 3i. Fragile Lights & Front Grille (headlightL/R, taillightL/R, grille)
@@ -2403,23 +2809,47 @@ import { clamp, lerp } from '../shared/math.js';
     createLampPanel('taillightL', 'RL', -hw * 0.58, lampYRear, zTail + 0.024, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
     createLampPanel('taillightR', 'RR', hw * 0.58, lampYRear, zTail + 0.024, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
 
-    // White reverse light lenses inboard of the taillights (lit when ls.reverse > 0.5)
+    // White reverse light lenses inboard of the taillights (E11: merge L+R into 1 mesh: 2 -> 1)
     const reverseLightMats = [];
     const reverseLightMeshes = [];
+    const revMat = trackExteriorMat(makePSX({
+      color: 0xd8dde4,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.0,
+      usePhong: true,
+      shininess: 60
+    }), false);
+    const revLensMerged = addMergedStatic(chassisGroup, 'lamp_reverseLights_merged', revMat, function () {
+      const revLensGeo = cachedGeo('lamp_revLens', function () { return new THREE.BoxGeometry(0.14, 0.09, 0.03); });
+      return [
+        { geo: revLensGeo, pos: [-hw * 0.33, lampYRear, zTail + 0.032] },
+        { geo: revLensGeo, pos: [hw * 0.33, lampYRear, zTail + 0.032] }
+      ];
+    }, { name: 'reverseLights' });
+    reverseLightMats.push(revMat);
+    reverseLightMeshes.push(revLensMerged);
+
+    // A19: Diegetic blinking amber turn signal lenses (E11: merge front+rear per side: 4 -> 2)
+    const turnSignalMats = [];
+    const turnSignalMeshes = [];
     for (let side = -1; side <= 1; side += 2) {
-      const revMat = trackExteriorMat(makePSX({
-        color: 0xd8dde4,
-        emissive: 0xffffff,
+      const tsMat = trackExteriorMat(makePSX({
+        color: 0xb86812,
+        emissive: 0xff9d1a,
         emissiveIntensity: 0.0,
         usePhong: true,
-        shininess: 60
+        shininess: 50
       }), false);
-      const revLens = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.03), revMat);
-      revLens.position.set(side * hw * 0.33, lampYRear, zTail + 0.032);
-      revLens.name = side < 0 ? 'reverseLightL' : 'reverseLightR';
-      chassisGroup.add(revLens);
-      reverseLightMats.push(revMat);
-      reverseLightMeshes.push(revLens);
+      const tsSideKey = side < 0 ? 'L' : 'R';
+      const tsMerged = addMergedStatic(chassisGroup, 'lamp_turnSignal_' + tsSideKey, tsMat, function () {
+        const tsGeo = cachedGeo('lamp_turnSignal', function () { return new THREE.BoxGeometry(0.11, 0.08, 0.035); });
+        return [
+          { geo: tsGeo, pos: [side * hw * 0.84, lampYFront - 0.02, zNose - 0.026] },
+          { geo: tsGeo, pos: [side * hw * 0.84, lampYRear - 0.02, zTail + 0.034] }
+        ];
+      }, { name: 'turnSignal' + tsSideKey });
+      turnSignalMats.push(tsMat);
+      turnSignalMeshes.push(tsMerged);
     }
 
     // Front Grille (zone 'FC')
@@ -2439,22 +2869,30 @@ import { clamp, lerp } from '../shared/math.js';
     const headlights = [];
     const headlightMats = [];
     const headlightSpots = [];
-    const beamConeGeo = new THREE.ConeGeometry(1.15, 9.5, 10, 1, true);
-    beamConeGeo.rotateX(Math.PI * 0.5);
-    beamConeGeo.translate(0, -0.22, -4.75);
+    const beamConeGeo = cachedGeo('lamp_beamCone', function () {
+      const g = new THREE.ConeGeometry(1.15, 9.5, 10, 1, true);
+      g.rotateX(Math.PI * 0.5);
+      g.translate(0, -0.22, -4.75);
+      return g;
+    });
     const useRealSpot = Boolean(opts && opts.enableSpotlights);
 
+    const beamAlphaMap = getHeadlightBeamAlphaMap();
     for (let s = -1; s <= 1; s += 2) {
       const bMat = new THREE.MeshBasicMaterial({
         color: 0xfff0c2,
         transparent: true,
-        opacity: 0.18,
+        opacity: 0.22,
+        alphaMap: beamAlphaMap || null,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
-        side: THREE.DoubleSide
+        side: THREE.FrontSide
       });
       const cone = new THREE.Mesh(beamConeGeo, bMat);
       cone.name = s < 0 ? 'headlightBeamL' : 'headlightBeamR';
+      cone.userData.noShadow = true;
+      cone.castShadow = false;
+      cone.receiveShadow = false;
       cone.position.set(s * hw * 0.60, lampYFront, zNose - 0.04);
       cone.visible = false;
       cone.raycast = function () {};
@@ -2477,19 +2915,21 @@ import { clamp, lerp } from '../shared/math.js';
     // --- Police Lightbar (3D PSX roof beacon bar) ---
     const policeBarGroup = new THREE.Group();
     policeBarGroup.name = 'policeLightbar';
-    const pBarBaseMat = makePSX({ color: 0x1a1e26, shininess: 22 });
-    const pBarRedMat = new THREE.MeshLambertMaterial({ color: 0xff2222, emissive: 0xff1111, emissiveIntensity: 0.2 });
-    const pBarBlueMat = new THREE.MeshLambertMaterial({ color: 0x2266ff, emissive: 0x1155ff, emissiveIntensity: 0.2 });
-    const pBarWhiteMat = new THREE.MeshLambertMaterial({ color: 0xf4f8ff, emissive: 0xffffff, emissiveIntensity: 0.15 });
-    const pBarBase = new THREE.Mesh(new THREE.BoxGeometry(Math.min(1.06, hw * 1.15), 0.055, 0.17), pBarBaseMat);
+    // C13: Unified police lightbar materials onto makePSX
+    const pBarBaseMat = makePSX({ color: 0x1a1e26 });
+    const pBarRedMat = makePSX({ color: 0xff2222, emissive: 0xff1111, emissiveIntensity: 0.2 });
+    const pBarBlueMat = makePSX({ color: 0x2266ff, emissive: 0x1155ff, emissiveIntensity: 0.2 });
+    const pBarWhiteMat = makePSX({ color: 0xf4f8ff, emissive: 0xffffff, emissiveIntensity: 0.15 });
+    const pBarBase = new THREE.Mesh(cachedGeo('pbar_base', function () { return new THREE.BoxGeometry(Math.min(1.06, hw * 1.15), 0.055, 0.17); }), pBarBaseMat);
     policeBarGroup.add(pBarBase);
-    const pBarRed = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.09, 0.15), pBarRedMat);
+    const pBarSideGeo = cachedGeo('pbar_side', function () { return new THREE.BoxGeometry(0.36, 0.09, 0.15); });
+    const pBarRed = new THREE.Mesh(pBarSideGeo, pBarRedMat);
     pBarRed.position.set(-0.28, 0.05, 0);
     policeBarGroup.add(pBarRed);
-    const pBarBlue = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.09, 0.15), pBarBlueMat);
+    const pBarBlue = new THREE.Mesh(pBarSideGeo, pBarBlueMat);
     pBarBlue.position.set(0.28, 0.05, 0);
     policeBarGroup.add(pBarBlue);
-    const pBarCenter = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.085, 0.15), pBarWhiteMat);
+    const pBarCenter = new THREE.Mesh(cachedGeo('pbar_center', function () { return new THREE.BoxGeometry(0.16, 0.085, 0.15); }), pBarWhiteMat);
     pBarCenter.position.set(0, 0.048, 0);
     policeBarGroup.add(pBarCenter);
     policeBarGroup.position.set(0, yRoof + 0.06, (zRoofFront + zRoofRear) * 0.5);
@@ -2510,31 +2950,51 @@ import { clamp, lerp } from '../shared/math.js';
       if (thermalVision) {
         if (bodyMat.color && bodyMat.color.setHex) bodyMat.color.setHex(0x16246a);
         if (bodyMat.emissive && bodyMat.emissive.setHex) bodyMat.emissive.setHex(0x0b1648);
+        if (hoodMat.color && hoodMat.color.setHex) hoodMat.color.setHex(0x16246a);
         if (trimMat.color && trimMat.color.setHex) trimMat.color.setHex(0x0f1848);
         if (trimMat.emissive && trimMat.emissive.setHex) trimMat.emissive.setHex(0x060b28);
         if (!xrayEnabled && frameMat.color && frameMat.color.setHex) frameMat.color.setHex(0x142258);
         if (rubberMat.color && rubberMat.color.setHex) rubberMat.color.setHex(0x1c2c66);
         if (glassMat.color && glassMat.color.setHex) glassMat.color.setHex(0x1c387a);
+        for (let i = 0; i < windowRecords.length; i++) {
+          const wr = windowRecords[i];
+          if (wr && wr.isCloned && wr.mat && wr.mat.color && wr.mat.color.setHex) {
+            wr.mat.color.setHex(0x1c387a);
+          }
+        }
         return;
       }
       if (bodyMat.emissive && bodyMat.emissive.setHex) bodyMat.emissive.setHex(0x000000);
+      if (hoodMat.emissive && hoodMat.emissive.setHex) hoodMat.emissive.setHex(0x000000);
       if (trimMat.emissive && trimMat.emissive.setHex) trimMat.emissive.setHex(0x000000);
+      if (grilleMat.emissive && grilleMat.emissive.setHex) grilleMat.emissive.setHex(0x000000);
+      if (tireMat.emissive && tireMat.emissive.setHex) tireMat.emissive.setHex(0x000000);
+      if (exhaustTipMat.emissive && exhaustTipMat.emissive.setHex) exhaustTipMat.emissive.setHex(0x000000);
+      if (!xrayEnabled && caliperMat.emissive && caliperMat.emissive.setHex) caliperMat.emissive.setHex(0x000000);
       if (!xrayEnabled && frameMat.color && frameMat.color.setHex) frameMat.color.setHex(0x5c626a); // X-ray keeps its tint
       if (rubberMat.color && rubberMat.color.setHex) rubberMat.color.setHex(0x1e2024);
       if (glassMat.color && glassMat.color.setHex) glassMat.color.setHex(0x89a8be);
+      for (let i = 0; i < windowRecords.length; i++) {
+        const wr = windowRecords[i];
+        if (wr && wr.isCloned && wr.mat && wr.mat.color && wr.mat.color.setHex) {
+          wr.mat.color.setHex(0x89a8be);
+        }
+      }
       if (policeMode) {
         if (bodyMat.color && bodyMat.color.setHex) bodyMat.color.setHex(0xe8edf2);
+        if (hoodMat.color && hoodMat.color.setHex) hoodMat.color.setHex(0xe8edf2);
         if (trimMat.color && trimMat.color.setHex) trimMat.color.setHex(0x141822);
       } else {
         if (bodyMat.color && bodyMat.color.setHex) bodyMat.color.setHex(customBodyColor);
+        if (hoodMat.color && hoodMat.color.setHex) hoodMat.color.setHex(customBodyColor);
         if (trimMat.color && trimMat.color.setHex) trimMat.color.setHex(customTrimColor);
       }
-      if (bodyMat.shininess !== undefined) {
-        bodyMat.shininess = customFinish === 'matte' ? 8 : (customFinish === 'metallic' ? 84 : (isCoupe ? 48 : 32));
-      }
-      if (bodyMat.specular && bodyMat.specular.setHex) {
-        bodyMat.specular.setHex(customFinish === 'matte' ? 0x1a1e22 : (customFinish === 'metallic' ? 0xb4c6da : 0x6c7580));
-      }
+      const nextShininess = customFinish === 'matte' ? 8 : (customFinish === 'metallic' ? 84 : (isCoupe ? 48 : 32));
+      if (bodyMat.shininess !== undefined) bodyMat.shininess = nextShininess;
+      if (hoodMat.shininess !== undefined) hoodMat.shininess = nextShininess;
+      const nextSpec = customFinish === 'matte' ? 0x1a1e22 : (customFinish === 'metallic' ? 0xb4c6da : 0x6c7580);
+      if (bodyMat.specular && bodyMat.specular.setHex) bodyMat.specular.setHex(nextSpec);
+      if (hoodMat.specular && hoodMat.specular.setHex) hoodMat.specular.setHex(nextSpec);
     }
 
     function setPaintColor(hex, finish) {
@@ -2591,7 +3051,9 @@ import { clamp, lerp } from '../shared/math.js';
       if (splitRearDebris && splitRearDebris.group) {
         if (splitRearDebris.group.parent) splitRearDebris.group.parent.remove(splitRearDebris.group);
         splitRearDebris.group.traverse(function (o) {
-          if (o.geometry && typeof o.geometry.dispose === 'function') o.geometry.dispose();
+          if (o.geometry && typeof o.geometry.dispose === 'function' && !(o.geometry.userData && (o.geometry.userData.shared || o.geometry.userData._sharedCached))) {
+            o.geometry.dispose();
+          }
         });
       }
       splitRearDebris = null;
@@ -2729,7 +3191,7 @@ import { clamp, lerp } from '../shared/math.js';
     // 4. VISUAL METHODS (Deformation, Detach, X-Ray, Thermal, Dynamic, Reset)
     // =========================================================================
     let xrayEnabled = false;
-    let lastThermal = { engineTemp: 75, coolantTemp: 75, oilTemp: 75, brakeTemp: 30 };
+    let lastThermal = { engineTemp: 75, coolantTemp: 75, oilTemp: 75, brakeTemp: 30, speedMs: 0, tireSlip: 0 };
 
     function getZoneDamage(zoneMap, zoneKey) {
       if (!zoneMap) return 0;
@@ -2875,8 +3337,10 @@ import { clamp, lerp } from '../shared/math.js';
       const frontDmg = Math.max(fcDmg, (flDmg + frDmg) * 0.5);
       if (frontDmg > 0.12) {
         const crush = clamp(frontDmg, 0, 1);
-        radiatorGroup.position.set(radRestPos.x, radRestPos.y - crush * 0.04, radRestPos.z + crush * 0.16);
-        radiatorGroup.rotation.x = crush * 0.26;
+        if (radiatorGroup) {
+          radiatorGroup.position.set(radRestPos.x, radRestPos.y - crush * 0.04, radRestPos.z + crush * 0.16);
+          radiatorGroup.rotation.x = crush * 0.26;
+        }
         const hoodPanel = panels.get('hood');
         if (hoodPanel && !hoodPanel.detached) {
           hoodPanel.mesh.rotation.x = -crush * 0.10;
@@ -2926,12 +3390,13 @@ import { clamp, lerp } from '../shared/math.js';
           });
         } else if (paneDmg >= 0.30 && wr.state === 'intact') {
           wr.state = 'cracked';
+          const paneMat = ensureUniquePaneMat(wr);
           if (crackedGlassTex) {
-            wr.mat.map = crackedGlassTex;
+            paneMat.map = crackedGlassTex;
           }
           wr.extRec.origOpacity = 0.82;
-          wr.mat.opacity = xrayEnabled ? 0.14 : 0.82;
-          wr.mat.needsUpdate = true;
+          paneMat.opacity = xrayEnabled ? 0.14 : 0.82;
+          paneMat.needsUpdate = true;
         }
       }
     }
@@ -3048,11 +3513,6 @@ import { clamp, lerp } from '../shared/math.js';
     function setXRay(enabled) {
       xrayEnabled = Boolean(enabled);
       applyXRaySystemColors(xrayEnabled);
-      innerSheetMat.visible = !xrayEnabled;
-      innerSheetMat.transparent = xrayEnabled;
-      innerSheetMat.opacity = xrayEnabled ? 0.0 : 1.0;
-      innerSheetMat.depthWrite = !xrayEnabled;
-      innerSheetMat.needsUpdate = true;
       for (let i = 0; i < exteriorMaterialRecords.length; i++) {
         const rec = exteriorMaterialRecords[i];
         if (xrayEnabled) {
@@ -3102,11 +3562,15 @@ import { clamp, lerp } from '../shared/math.js';
       const coolantTemp = t.coolantTemp !== undefined ? t.coolantTemp : 75;
       const oilTemp = t.oilTemp !== undefined ? t.oilTemp : 75;
       const brakeTemp = t.brakeTemp !== undefined ? t.brakeTemp : 30;
+      const speedMs = t.speedMs !== undefined ? t.speedMs : (lastThermal.speedMs || 0);
+      const tireSlip = t.tireSlip !== undefined ? t.tireSlip : (lastThermal.tireSlip || 0);
 
       lastThermal.engineTemp = engineTemp;
       lastThermal.coolantTemp = coolantTemp;
       lastThermal.oilTemp = oilTemp;
       lastThermal.brakeTemp = brakeTemp;
+      lastThermal.speedMs = speedMs;
+      lastThermal.tireSlip = tireSlip;
 
       const boost = thermalVision ? 1.85 : (xrayEnabled ? 1.45 : 1.0);
 
@@ -3124,19 +3588,38 @@ import { clamp, lerp } from '../shared/math.js';
         : clamp((coolantTemp - 98) / 35, 0, 1);
       applyHeatRGB(radiatorMat, radHeat, boost);
 
-      // Exhaust headers & pipe
+      // Exhaust headers, pipe & visible tailpipe tip
       const exHeat = thermalVision
         ? clamp((engineTemp - 40) / 62, 0.28, 1.0)
         : clamp((engineTemp - 92) / 45, 0, 1) * 0.75;
       applyHeatRGB(exhaustMat, exHeat, boost);
+      applyHeatRGB(exhaustTipMat, thermalVision ? clamp(exHeat * 1.08, 0.32, 1.0) : (exHeat * 0.65), boost * 1.15);
 
-      // 4 Brake discs
+      // 4 Brake discs & calipers
+      let maxBrakeHeat = 0;
       for (let i = 0; i < 4; i++) {
         const bt = Array.isArray(brakeTemp) ? (brakeTemp[i] || 30) : brakeTemp;
         const bHeat = thermalVision
-          ? clamp((bt - 35) / 220, 0.08, 1.0)
+          ? clamp((bt - 35) / 220, 0.12, 1.0)
           : clamp((bt - 180) / 270, 0, 1);
+        if (bHeat > maxBrakeHeat) maxBrakeHeat = bHeat;
         applyHeatRGB(brakeDiscMats[i], bHeat, boost * 1.45);
+      }
+
+      // B11: External visible surfaces in FLIR (tires, front grille, hood, brake calipers)
+      if (thermalVision) {
+        const tireHeat = clamp(0.16 + Math.abs(speedMs) * 0.018 + clamp(tireSlip, 0, 1) * 0.55, 0.16, 0.95);
+        applyHeatRGB(tireMat, tireHeat, boost * 0.88);
+        const grilleHeat = clamp(engHeat * 0.72 + radHeat * 0.42, 0.24, 1.0);
+        applyHeatRGB(grilleMat, grilleHeat, boost * 1.05);
+        const hoodHeat = clamp(engHeat * 0.62, 0.14, 0.88);
+        applyHeatRGB(hoodMat, hoodHeat, boost * 0.85);
+        applyHeatRGB(caliperMat, clamp(maxBrakeHeat * 0.85 + 0.10, 0.14, 1.0), boost * 1.2);
+      } else {
+        applyHeatRGB(tireMat, 0, 1.0);
+        applyHeatRGB(grilleMat, 0, 1.0);
+        applyHeatRGB(hoodMat, 0, 1.0);
+        if (!xrayEnabled) applyHeatRGB(caliperMat, maxBrakeHeat * 0.45, 1.0);
       }
     }
 
@@ -3145,21 +3628,28 @@ import { clamp, lerp } from '../shared/math.js';
       const step = Math.max(0, dt || 0);
       const rpm = s.rpm !== undefined ? s.rpm : spec.idleRpm;
       const speedMs = s.speedMs !== undefined ? s.speedMs : 0;
+      lastThermal.speedMs = speedMs;
       const steerAngle = s.steerAngle !== undefined ? s.steerAngle : 0;
       const coolantTemp = s.coolantTemp !== undefined ? s.coolantTemp : 82;
       const wheelStates = s.wheelStates || null;
 
       // Spin crankshaft pulley with engine RPM
-      const pulleyOmega = (rpm / 60) * Math.PI * 2 * 0.25;
-      pulleyGroup.rotation.z += pulleyOmega * step;
+      if (pulleyGroup) {
+        const pulleyOmega = (rpm / 60) * Math.PI * 2 * 0.25;
+        pulleyGroup.rotation.z += pulleyOmega * step;
+      }
 
       // Spin radiator fan (ramps up smoothly when coolantTemp > 85°C)
-      const fanSpeed = 5.5 + clamp((coolantTemp - 80) / 35, 0, 1) * 24.0 + (rpm / spec.redlineRpm) * 4.0;
-      fanGroup.rotation.z += fanSpeed * step;
+      if (fanGroup) {
+        const fanSpeed = 5.5 + clamp((coolantTemp - 80) / 35, 0, 1) * 24.0 + (rpm / spec.redlineRpm) * 4.0;
+        fanGroup.rotation.z += fanSpeed * step;
+      }
 
       // Spin driveshaft proportional to road speed & final drive
-      const dsOmega = (speedMs / spec.wheelRadius) * spec.finalDrive * 0.45;
-      driveshaftGroup.rotation.z += dsOmega * step;
+      if (driveshaftGroup) {
+        const dsOmega = (speedMs / spec.wheelRadius) * spec.finalDrive * 0.45;
+        driveshaftGroup.rotation.z += dsOmega * step;
+      }
 
       // PROP-048: Animate 3D steering wheel & PROP-039 driver head anticipation smoothly with live steering
       steerWheel.rotation.z = -steerAngle * 3.1;
@@ -3302,10 +3792,20 @@ import { clamp, lerp } from '../shared/math.js';
           if (lrRear && lrRear.mat) {
             lrRear.mat.emissiveIntensity = rv > 0.05 ? (brakeBoost * rv) : 0.0;
           }
-          if (reverseLightMats[i]) {
-            const revIntact = !lrRear || !lrRear.shattered;
-            reverseLightMats[i].emissiveIntensity = (reverseOn && revIntact && rv > 0.05) ? (1.85 * rv) : 0.0;
+          if (turnSignalMats[i]) {
+            const haz = (ls.hazard || 0) > 0.5;
+            const sideOn = i === 0 ? ((ls.turnL || 0) > 0.5 || haz) : ((ls.turnR || 0) > 0.5 || haz);
+            turnSignalMats[i].emissiveIntensity = sideOn ? 2.1 : 0.0;
           }
+        }
+        if (reverseLightMats[0]) {
+          let revMax = 0;
+          for (let i = 0; i < 2; i++) {
+            const lrRear = lightRecords[i + 2];
+            const rv = i === 0 ? (ls.tlL !== undefined ? ls.tlL : 1) : (ls.tlR !== undefined ? ls.tlR : 1);
+            if ((!lrRear || !lrRear.shattered) && rv > revMax) revMax = rv;
+          }
+          reverseLightMats[0].emissiveIntensity = (reverseOn && revMax > 0.05) ? (1.85 * revMax) : 0.0;
         }
       }
     }
@@ -3349,30 +3849,33 @@ import { clamp, lerp } from '../shared/math.js';
         }, side < 0);
         registerPanel('busSideHeader' + sideTag, 'ROOF', busSideHeader, bodyMat, 0.92, 65, true);
 
+        const busPaneGeo = cachedGeo('bus_sidePane', function () { return new THREE.BoxGeometry(0.06, hh * 0.42, hl * 0.21); });
         for (let wi = 0; wi < 6; wi++) {
           const wz = -hl * 0.72 + wi * (hl * 0.28);
-          const pane = new THREE.Mesh(new THREE.BoxGeometry(0.06, hh * 0.42, hl * 0.21), busWindowMat);
+          const pane = new THREE.Mesh(busPaneGeo, busWindowMat);
           pane.position.set(side * (hw * 0.97), hh * 0.56, wz);
           chassisGroup.add(pane);
           const winZone = wi < 2 ? (side < 0 ? 'FL' : 'FR') : (wi < 4 ? sideZone : (side < 0 ? 'RL' : 'RR'));
           registerWindowPane('busSide_' + sideTag + '_' + wi, [winZone, 'ROOF'], pane);
         }
       }
+      const busHatchGeo = cachedGeo('bus_hatch', function () { return new THREE.BoxGeometry(0.76, 0.10, 0.76); });
       for (let hi = -1; hi <= 1; hi += 2) {
-        const hatch = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.10, 0.76), trimMat);
+        const hatch = new THREE.Mesh(busHatchGeo, trimMat);
         hatch.position.set(0, busYTop + 0.09, hi * hl * 0.35);
         chassisGroup.add(hatch);
       }
     } else if (specKey === 'monster99') {
       // Tall lifted monster-truck tubular shock towers & roof light-pod rollbar
+      const monsterStrutGeo = cachedGeo('monster_strut', function () { return new THREE.CylinderGeometry(0.055, 0.055, 0.88, 6); });
       for (let side = -1; side <= 1; side += 2) {
         for (let end = -1; end <= 1; end += 2) {
-          const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.88, 6), chromeTubeMat);
+          const strut = new THREE.Mesh(monsterStrutGeo, chromeTubeMat);
           strut.position.set(side * (hw * 0.62), -hh * 0.55, end * (hl * 0.58));
           chassisGroup.add(strut);
         }
       }
-      const lightBar = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.35, 0.14, 0.16), steelTubeMat);
+      const lightBar = new THREE.Mesh(cachedGeo('monster_lightBar', function () { return new THREE.BoxGeometry(hw * 1.35, 0.14, 0.16); }), steelTubeMat);
       lightBar.position.set(0, hh * 0.96, -0.15);
       chassisGroup.add(lightBar);
     } else if (specKey === 'buggy04') {
@@ -3388,13 +3891,15 @@ import { clamp, lerp } from '../shared/math.js';
         const pA = new THREE.Vector3(c[0], c[1], c[2]);
         const pB = new THREE.Vector3(c[3], c[4], c[5]);
         const len = pA.distanceTo(pB);
-        const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, len, 6), steelTubeMat);
+        const barGeo = cachedGeo('buggy_cage_' + ci, function () { return new THREE.CylinderGeometry(0.042, 0.042, len, 6); });
+        const bar = new THREE.Mesh(barGeo, steelTubeMat);
         bar.position.copy(pA).add(pB).multiplyScalar(0.5);
         bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), pB.clone().sub(pA).normalize());
         chassisGroup.add(bar);
       }
+      const buggyPipeGeo = cachedGeo('buggy_pipe', function () { return new THREE.CylinderGeometry(0.055, 0.045, 0.72, 6); });
       for (let side = -1; side <= 1; side += 2) {
-        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.045, 0.72, 6), chromeTubeMat);
+        const pipe = new THREE.Mesh(buggyPipeGeo, chromeTubeMat);
         pipe.rotation.x = Math.PI * 0.42;
         pipe.position.set(side * 0.32, hh * 0.25, hl * 0.92);
         chassisGroup.add(pipe);
@@ -3406,14 +3911,15 @@ import { clamp, lerp } from '../shared/math.js';
     bullbarGroup.name = 'garage_bullbar';
     bullbarGroup.visible = false;
     {
-      const mainBeam = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.92, 0.16, 0.14), steelTubeMat);
+      const mainBeam = new THREE.Mesh(cachedGeo('gar_bullMain', function () { return new THREE.BoxGeometry(hw * 1.92, 0.16, 0.14); }), steelTubeMat);
       mainBeam.position.set(0, -hh * 0.18, -hl - 0.12);
       bullbarGroup.add(mainBeam);
-      const topBar = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.66, 0.09, 0.09), steelTubeMat);
+      const topBar = new THREE.Mesh(cachedGeo('gar_bullTop', function () { return new THREE.BoxGeometry(hw * 1.66, 0.09, 0.09); }), steelTubeMat);
       topBar.position.set(0, hh * 0.18, -hl - 0.16);
       bullbarGroup.add(topBar);
+      const bullUpGeo = cachedGeo('gar_bullUp', function () { return new THREE.BoxGeometry(0.09, 0.44, 0.12); });
       for (let s = -1; s <= 1; s += 2) {
-        const up = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.44, 0.12), steelTubeMat);
+        const up = new THREE.Mesh(bullUpGeo, steelTubeMat);
         up.position.set(s * hw * 0.52, 0.0, -hl - 0.14);
         bullbarGroup.add(up);
       }
@@ -3425,20 +3931,21 @@ import { clamp, lerp } from '../shared/math.js';
     rollcageGroup.visible = false;
     {
       const cageColorMat = makePSX({ color: 0xe0b222, map: tf.gantrySteel || tf.metalBody });
-      const topRailL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, hl * 0.95), cageColorMat);
+      const topRailL = new THREE.Mesh(cachedGeo('gar_cageRail', function () { return new THREE.BoxGeometry(0.07, 0.07, hl * 0.95); }), cageColorMat);
       topRailL.position.set(-hw * 0.82, hh * 0.92, 0.05);
       rollcageGroup.add(topRailL);
       const topRailR = topRailL.clone();
       topRailR.position.x = hw * 0.82;
       rollcageGroup.add(topRailR);
-      const crossF = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.68, 0.07, 0.07), cageColorMat);
+      const crossF = new THREE.Mesh(cachedGeo('gar_cageCross', function () { return new THREE.BoxGeometry(hw * 1.68, 0.07, 0.07); }), cageColorMat);
       crossF.position.set(0, hh * 0.92, -hl * 0.40);
       rollcageGroup.add(crossF);
       const crossR = crossF.clone();
       crossR.position.z = hl * 0.50;
       rollcageGroup.add(crossR);
+      const cagePostGeo = cachedGeo('gar_cagePost', function () { return new THREE.BoxGeometry(0.07, hh * 0.85, 0.07); });
       for (let s = -1; s <= 1; s += 2) {
-        const postF = new THREE.Mesh(new THREE.BoxGeometry(0.07, hh * 0.85, 0.07), cageColorMat);
+        const postF = new THREE.Mesh(cagePostGeo, cageColorMat);
         postF.position.set(s * hw * 0.82, hh * 0.50, -hl * 0.40);
         rollcageGroup.add(postF);
         const postR = postF.clone();
@@ -3452,15 +3959,17 @@ import { clamp, lerp } from '../shared/math.js';
     spoilerGroup.name = 'garage_spoiler';
     spoilerGroup.visible = false;
     {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.88, 0.07, 0.32), trimMat);
+      const wing = new THREE.Mesh(cachedGeo('gar_wing', function () { return new THREE.BoxGeometry(hw * 1.88, 0.07, 0.32); }), trimMat);
       wing.position.set(0, hh * 0.48, hl - 0.14);
       wing.rotation.x = 0.14;
       spoilerGroup.add(wing);
+      const gStrutGeo = cachedGeo('gar_wingStrut', function () { return new THREE.BoxGeometry(0.06, 0.34, 0.18); });
+      const gEndGeo = cachedGeo('gar_wingEnd', function () { return new THREE.BoxGeometry(0.04, 0.22, 0.36); });
       for (let s = -1; s <= 1; s += 2) {
-        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, 0.18), steelTubeMat);
+        const strut = new THREE.Mesh(gStrutGeo, steelTubeMat);
         strut.position.set(s * hw * 0.58, hh * 0.30, hl - 0.16);
         spoilerGroup.add(strut);
-        const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.36), bodyMat);
+        const endplate = new THREE.Mesh(gEndGeo, bodyMat);
         endplate.position.set(s * hw * 0.94, hh * 0.48, hl - 0.14);
         spoilerGroup.add(endplate);
       }
@@ -3484,15 +3993,19 @@ import { clamp, lerp } from '../shared/math.js';
         } else if (stage >= 2) {
           wr.state = 'cracked';
           wr.mesh.visible = true;
-          if (typeof crackedGlassTex !== 'undefined' && crackedGlassTex) wr.mat.map = crackedGlassTex;
-          wr.mat.opacity = xrayEnabled ? 0.14 : Math.min(0.95, wr.origOpacity + 0.16);
-          wr.mat.needsUpdate = true;
+          const pm = ensureUniquePaneMat(wr);
+          if (typeof crackedGlassTex !== 'undefined' && crackedGlassTex) pm.map = crackedGlassTex;
+          wr.extRec.origOpacity = Math.min(0.95, wr.origOpacity + 0.16);
+          pm.opacity = xrayEnabled ? 0.14 : wr.extRec.origOpacity;
+          pm.needsUpdate = true;
         } else if (stage === 1) {
           wr.state = 'chipped';
           wr.mesh.visible = true;
-          if (typeof crackedGlassTex !== 'undefined' && crackedGlassTex) wr.mat.map = crackedGlassTex;
-          wr.mat.opacity = xrayEnabled ? 0.14 : wr.origOpacity;
-          wr.mat.needsUpdate = true;
+          const pm = ensureUniquePaneMat(wr);
+          if (typeof crackedGlassTex !== 'undefined' && crackedGlassTex) pm.map = crackedGlassTex;
+          wr.extRec.origOpacity = wr.origOpacity;
+          pm.opacity = xrayEnabled ? 0.14 : wr.origOpacity;
+          pm.needsUpdate = true;
         }
       }
     }
@@ -3500,7 +4013,7 @@ import { clamp, lerp } from '../shared/math.js';
     let engineEjectedVisual = false;
     let rearAxleDetachedVisual = false;
     function ejectEngine() {
-      if (engineEjectedVisual) return null;
+      if (engineEjectedVisual || !engineGroup) return null;
       engineEjectedVisual = true;
       if (typeof root.updateMatrixWorld === 'function') root.updateMatrixWorld(true);
       engineGroup.visible = false;
@@ -3524,7 +4037,7 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     function detachRearAxle() {
-      if (rearAxleDetachedVisual) return null;
+      if (rearAxleDetachedVisual || !diffGroup) return null;
       rearAxleDetachedVisual = true;
       if (typeof root.updateMatrixWorld === 'function') root.updateMatrixWorld(true);
       diffGroup.visible = false;
@@ -3577,21 +4090,26 @@ import { clamp, lerp } from '../shared/math.js';
       setHeadlights(headlightsOn);
 
       // Restore radiator transform
-      radiatorGroup.position.copy(radRestPos);
-      radiatorGroup.rotation.set(0, 0, 0);
+      if (radiatorGroup) {
+        radiatorGroup.position.copy(radRestPos);
+        radiatorGroup.rotation.set(0, 0, 0);
+      }
 
       // Clear thermal glow
       updateThermalTint({ engineTemp: 75, coolantTemp: 75, oilTemp: 75, brakeTemp: 30 });
 
-      // Restore independent glass window panes
+      // Restore independent glass window panes (D07: preserve cockpit opacity via glassExtRec.origOpacity)
       for (let i = 0; i < windowRecords.length; i++) {
         const wr = windowRecords[i];
         wr.state = 'intact';
         wr.mesh.visible = true;
-        wr.mat.map = wr.origMap;
-        wr.extRec.origOpacity = wr.origOpacity;
-        wr.mat.opacity = xrayEnabled ? 0.14 : wr.origOpacity;
-        wr.mat.needsUpdate = true;
+        if (wr.isCloned) {
+          const baseOp = glassExtRec ? glassExtRec.origOpacity : wr.origOpacity;
+          wr.mat.map = wr.origMap;
+          wr.extRec.origOpacity = baseOp;
+          wr.mat.opacity = xrayEnabled ? 0.14 : baseOp;
+          wr.mat.needsUpdate = true;
+        }
       }
       pendingVisualEvents.length = 0;
 
@@ -3624,40 +4142,76 @@ import { clamp, lerp } from '../shared/math.js';
 
       engineEjectedVisual = false;
       rearAxleDetachedVisual = false;
-      engineGroup.visible = true;
-      diffGroup.visible = true;
-      fuelTankGroup.visible = true;
+      if (engineGroup) engineGroup.visible = true;
+      if (diffGroup) diffGroup.visible = true;
+      if (fuelTankGroup) fuelTankGroup.visible = true;
       for (let i = 0; i < reverseLightMeshes.length; i++) {
         reverseLightMeshes[i].visible = true;
       }
 
       // Reset spinning & steering internals angles
-      pulleyGroup.rotation.set(0, 0, 0);
-      fanGroup.rotation.set(0, 0, 0);
-      driveshaftGroup.rotation.set(0, 0, 0);
+      if (pulleyGroup) pulleyGroup.rotation.set(0, 0, 0);
+      if (fanGroup) fanGroup.rotation.set(0, 0, 0);
+      if (driveshaftGroup) driveshaftGroup.rotation.set(0, 0, 0);
       steerWheel.rotation.z = 0;
       if (driverHead) driverHead.rotation.y = 0;
     }
 
-    const shadow = makeContactShadow(spec, root);
+    const shadow = makeContactShadow(spec, root, cacheSpecId);
+
+    // C14: Single simplified shadow-caster proxy hull (1 shadow draw call per cascade instead of ~160-190 sub-meshes)
+    const proxyH = Math.max(0.55, (yRoof - ySill) * 0.94);
+    const shadowProxyGeo = cachedGeo('shadow_proxy', function () {
+      return new THREE.BoxGeometry(hw * 1.92, proxyH, hl * 1.94);
+    });
+    const shadowProxy = new THREE.Mesh(shadowProxyGeo, getShadowProxyMaterial());
+    shadowProxy.name = 'shadowProxy';
+    shadowProxy.position.set(0, (ySill + yRoof) * 0.5, 0);
+    shadowProxy.castShadow = false;
+    shadowProxy.receiveShadow = false;
+    shadowProxy.visible = false;
+    shadowProxy.raycast = function () {};
+    shadowProxy.userData = {
+      isShadowProxy: true,
+      skipThermal: true
+    };
+    chassisGroup.add(shadowProxy);
+
+    let _lodLevel = 'high';
+    function setLodLevel(level) {
+      const next = (level === 'mid' || level === 1) ? 'mid' : 'high';
+      if (next === _lodLevel) return;
+      _lodLevel = next;
+      const showDetail = (_lodLevel === 'high');
+      if (interiorGroup) interiorGroup.visible = showDetail;
+      if (engineGroup) engineGroup.visible = showDetail && !engineEjectedVisual;
+      if (headGroup) headGroup.visible = showDetail;
+      if (pulleyGroup) pulleyGroup.visible = showDetail;
+      if (frameGroup) frameGroup.visible = showDetail;
+      if (radiatorGroup) radiatorGroup.visible = showDetail;
+      if (exhaustGroup) exhaustGroup.visible = showDetail;
+      if (fuelTankGroup) fuelTankGroup.visible = showDetail && !rearAxleDetachedVisual;
+      if (driveshaftGroup) driveshaftGroup.visible = showDetail;
+      if (diffGroup) diffGroup.visible = showDetail && !rearAxleDetachedVisual;
+      for (let i = 0; i < suspensionVisuals.length; i++) {
+        const sv = suspensionVisuals[i];
+        if (!sv) continue;
+        if (sv.armGroup) sv.armGroup.visible = showDetail;
+        if (sv.springMesh) sv.springMesh.visible = showDetail;
+        if (sv.shockMesh) sv.shockMesh.visible = showDetail;
+        if (sv.brakeDisc) sv.brakeDisc.visible = showDetail;
+        if (sv.caliper) sv.caliper.visible = showDetail;
+      }
+    }
+    if (options.lod === 'mid') setLodLevel('mid');
 
     let _castShadowState = false;
     function setCastShadow(enabled) {
       const flag = Boolean(enabled);
       if (flag === _castShadowState) return;
       _castShadowState = flag;
-      chassisGroup.traverse(function (obj) {
-        if (obj.isMesh && obj !== shadow && !obj.name.startsWith('window_') && !obj.name.includes('wireframe')) {
-          obj.castShadow = flag;
-        }
-      });
-      for (let i = 0; i < wheels.length; i++) {
-        if (wheels[i] && wheels[i].group) {
-          wheels[i].group.traverse(function (obj) {
-            if (obj.isMesh) obj.castShadow = flag;
-          });
-        }
-      }
+      shadowProxy.castShadow = flag;
+      shadowProxy.visible = flag;
     }
 
     return {
@@ -3665,6 +4219,8 @@ import { clamp, lerp } from '../shared/math.js';
       shadow: shadow,
       chassisGroup: chassisGroup,
       setCastShadow: setCastShadow,
+      setLodLevel: setLodLevel,
+      getLodLevel: function () { return _lodLevel; },
       spec: spec,
       panels: panels,
       internals: internals,
@@ -3690,8 +4246,19 @@ import { clamp, lerp } from '../shared/math.js';
       detachRearAxle: detachRearAxle,
       setDriverVisible: function setDriverVisible(v) {
         if (driverSilhouette) driverSilhouette.visible = Boolean(v);
+        const targetOp = v ? 0.44 : 0.20;
         if (glassMat) {
-          glassMat.opacity = v ? 0.44 : 0.20;
+          glassExtRec.origOpacity = targetOp;
+          glassMat.opacity = xrayEnabled ? 0.14 : targetOp;
+          glassMat.needsUpdate = true;
+        }
+        for (let i = 0; i < windowRecords.length; i++) {
+          const wr = windowRecords[i];
+          if (!wr || !wr.isCloned || !wr.mat) continue;
+          if (wr.state === 'shattered' || wr.state === 'cracked' || wr.state === 'chipped' || !wr.mesh.visible) continue;
+          wr.extRec.origOpacity = targetOp;
+          wr.mat.opacity = xrayEnabled ? 0.14 : targetOp;
+          wr.mat.needsUpdate = true;
         }
       },
       setClusterTexture: function setClusterTexture(tex) {
@@ -3719,7 +4286,7 @@ import { clamp, lerp } from '../shared/math.js';
         const disposedMats = new Set();
         const disposedTex = new Set();
         root.traverse(function (obj) {
-          if (obj.geometry && typeof obj.geometry.dispose === 'function' && !disposedGeos.has(obj.geometry) && !(obj.geometry.userData && obj.geometry.userData.shared)) {
+          if (obj.geometry && typeof obj.geometry.dispose === 'function' && !disposedGeos.has(obj.geometry) && !(obj.geometry.userData && (obj.geometry.userData.shared || obj.geometry.userData._sharedCached))) {
             disposedGeos.add(obj.geometry);
             obj.geometry.dispose();
           }

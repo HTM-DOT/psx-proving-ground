@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { Bucket, ROAD_LIFT } from './bucket.js';
-import { ROAD_LAYER_LIFT } from './ground.js';
+import { ROAD_LAYER_LIFT, sampleSurfaceNormal } from './ground.js';
 import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
-import { propGeometry, parkedCarGeometry, urbanTreeGeometry, PROP_BASE } from './street_kit.js';
+import { propGeometry, parkedCarGeometry, urbanTreeGeometry, streetlightGeometry, PROP_BASE } from './street_kit.js';
 import { STOREFRONT_SLOTS } from './materials.js';
 import { hash2i } from './rng.js';
 
@@ -16,6 +16,7 @@ const SIZE = 256;
 const SLAB = 3.0; // sidewalk 2x2 slab texture repeat (m)
 const inChunk = (x, z, cx, cz) => Math.floor(x / SIZE) === cx && Math.floor(z / SIZE) === cz;
 const WHITE = [1, 1, 1];
+const _snTmp = [0, 1, 0];
 const PARK_COLORS = [0x8a2a22, 0x2a4f8a, 0xc8c4b8, 0x26282c, 0x3a6a42, 0xb8902e, 0x7a7f86, 0x5a2a4e, 0x9a6a3a, 0x40586a];
 const GREENS = [new THREE.Color(1, 1, 1), new THREE.Color(0.85, 0.95, 0.8), new THREE.Color(1.1, 1.05, 0.8)];
 
@@ -82,7 +83,8 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
             oi: B.v(qo.x, yo + CURB, qo.z, v, 0.25, lip), ob: B.v(qo.x, yo - 0.4, qo.z, v, 0, lip),
           };
           if (prev) {
-            B.quad(prev.ti, prev.to, row.to, row.ti, 0, 1, 0);
+            sampleSurfaceNormal(region.ground, (qi.x + qo.x) * 0.5, (qi.z + qo.z) * 0.5, _snTmp);
+            B.quad(prev.ti, prev.to, row.to, row.ti, _snTmp[0], _snTmp[1], _snTmp[2]);
             const fr = fRoad(row.q), fo = fOut(row.q);
             B.quad(prev.cb, row.cb, row.ci, prev.ci, fr[0], 0, fr[2]);
             B.quad(prev.ob, row.ob, row.oi, prev.oi, fo[0], 0, fo[2]);
@@ -110,7 +112,8 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
           return [q.x, H(q.x, q.z) + ROAD_LAYER_LIFT.crossings, q.z];
         });
         const k = 0.9 + 0.1 * Math.sin(lat * 7 + ca);
-        paint.face(pts[0], pts[1], pts[2], pts[3], [0, 1, 0], [k, k, k], 2, 0.4);
+        sampleSurfaceNormal(region.ground, (pts[0][0] + pts[2][0]) * 0.5, (pts[0][2] + pts[2][2]) * 0.5, _snTmp);
+        paint.face(pts[0], pts[1], pts[2], pts[3], _snTmp, [k, k, k], 2, 0.4);
       }
     }
   }
@@ -149,7 +152,8 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
         const vo1 = B.v(qo1.x, yo1, qo1.z, qo1.x / SLAB, qo1.z / SLAB, top);
         const vi2 = B.v(qi2.x, yi2, qi2.z, qi2.x / SLAB, qi2.z / SLAB, top);
         const vo2 = B.v(qo2.x, yo2, qo2.z, qo2.x / SLAB, qo2.z / SLAB, top);
-        B.quad(vi1, vo1, vo2, vi2, 0, 1, 0);
+        sampleSurfaceNormal(region.ground, (qi1.x + qo2.x) * 0.5, (qi1.z + qo2.z) * 0.5, _snTmp);
+        B.quad(vi1, vo1, vo2, vi2, _snTmp[0], _snTmp[1], _snTmp[2]);
         addSkirt(qi1.x, yi1, qi1.z, qi2.x, yi2, qi2.z, CURB + 0.04, curbCol, -cp.n1x, -cp.n1z);
         addSkirt(qo1.x, yo1, qo1.z, qo2.x, yo2, qo2.z, CURB + 0.42, lip, cp.n1x, cp.n1z);
       } else {
@@ -166,12 +170,13 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
           aYs.push(ay);
           aVerts.push(B.v(arc[k].x, ay, arc[k].z, arc[k].x / SLAB, arc[k].z / SLAB, top));
         }
-        // Fan triangles from pOut to outer endpoints and curved inner curb arc
-        B.tri(vOut, vo1, aVerts[0], 0, 1, 0);
+        // Fan triangles from pOut to outer endpoints and curved inner curb arc (A34 terrain normal)
+        sampleSurfaceNormal(region.ground, pOut.x, pOut.z, _snTmp);
+        B.tri(vOut, vo1, aVerts[0], _snTmp[0], _snTmp[1], _snTmp[2]);
         for (let k = 0; k < aVerts.length - 1; k++) {
-          B.tri(vOut, aVerts[k], aVerts[k + 1], 0, 1, 0);
+          B.tri(vOut, aVerts[k], aVerts[k + 1], _snTmp[0], _snTmp[1], _snTmp[2]);
         }
-        B.tri(vOut, aVerts[aVerts.length - 1], vo2, 0, 1, 0);
+        B.tri(vOut, aVerts[aVerts.length - 1], vo2, _snTmp[0], _snTmp[1], _snTmp[2]);
         // 3-segment curved inner curb skirt
         for (let k = 0; k < arc.length - 1; k++) {
           const a = arc[k], b = arc[k + 1];
@@ -280,7 +285,10 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
           const qL = at(-0.55, out, 0), qR = at(0.55, out, 0);
           const vL = walk.v(qL[0], H(qL[0], qL[2]) + lift, qL[2], 0, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
           const vR = walk.v(qR[0], H(qR[0], qR[2]) + lift, qR[2], 0.7, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
-          if (prevL !== null) walk.quad(prevL, prevR, vR, vL, 0, 1, 0);
+          if (prevL !== null) {
+            sampleSurfaceNormal(region.ground, (qL[0] + qR[0]) * 0.5, (qL[2] + qR[2]) * 0.5, _snTmp);
+            walk.quad(prevL, prevR, vR, vL, _snTmp[0], _snTmp[1], _snTmp[2]);
+          }
           prevL = vL; prevR = vR;
         }
       }
@@ -358,8 +366,9 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
       t.generateMipmaps = true;
       t.anisotropy = Math.min(4, maxAniso);
       t.userData = { disposable: true };
-      const signOpts = { map: t, emissive: 0x202020, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 };
-      const p = mats.makeLocal ? mats.makeLocal(signOpts) : new THREE.MeshLambertMaterial(signOpts);
+      const signOpts = { map: t, vertexColors: true, usePhong: false, emissive: 0x202020, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 };
+      const p = mats.makeLocal ? mats.makeLocal(signOpts) : new THREE.MeshLambertMaterial({ map: t, vertexColors: true, emissive: 0x202020, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+      if (typeof mats._ensureChunkFade === 'function') mats._ensureChunkFade(p, false);
       const m = new THREE.Mesh(sb.geometry(), p);
       m.name = offset === 0 ? 'shop-signs' : ('shop-signs-' + (offset / PER_SHEET));
       m.userData.ownMaterial = true;
@@ -471,23 +480,34 @@ function lod1TreeGeometry() {
   return _lod1TreeGeo;
 }
 
+const TRUNK_BARK_TINT = new THREE.Color(0.38, 0.28, 0.20);
+
 function mergeBucketInto(merge, bucket) {
   if (!bucket || bucket.empty()) return;
-  const g = bucket.geometry();
-  merge.add(g, _idMat, GREENS[0]);
-  g.dispose();
+  const vc = bucket.vCount;
+  const ic = bucket.iCount;
+  const baseV = merge.vCount;
+  const baseI = merge.iCount;
+  merge._growV(baseV + vc);
+  merge._growI(baseI + ic);
+  merge.p.set(bucket._p.subarray(0, vc * 3), baseV * 3);
+  merge.uv.set(bucket._uv.subarray(0, vc * 2), baseV * 2);
+  merge.c.set(bucket._c.subarray(0, vc * 3), baseV * 3);
+  const srcI = bucket._i;
+  const dstI = merge.i;
+  for (let k = 0; k < ic; k++) dstI[baseI + k] = srcI[k] + baseV;
+  merge.vCount = baseV + vc;
+  merge.iCount = baseI + ic;
 }
-const _idMat = new THREE.Matrix4();
 
 function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const ch = S.chunk(cx, cz);
   const M = new Merge();
   const ML = new Merge();
+  const MLP = new Merge();
   const MT = new Merge();
-  const MTB = new Merge();
   const MC = new Merge();
-  const MM = new Merge();
   if (lod === 0 && sharedBuckets) {
     mergeBucketInto(M, sharedBuckets.trim);
     mergeBucketInto(ML, sharedBuckets.lamps);
@@ -519,24 +539,55 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     const sc = tree ? p.s || 1 : 1;
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
     if (tree && lod === 0) {
-      // PROP-062: Route urban tree trunk -> mats.bark, iron grate -> mats.street, canopy -> mats.foliage
+      // C12: Fold bark-tinted urban tree trunks + iron grates into unified street-props (M); canopy -> mats.foliage
       const [gTrunk, gGrate, gCanopy] = urbanTreeGeometry(p.kind === 'lawnTree');
-      if (gTrunk) MTB.add(gTrunk, _m, GREENS[0]);
+      if (gTrunk) M.add(gTrunk, _m, TRUNK_BARK_TINT);
       if (gGrate) M.add(gGrate, _m, GREENS[0]);
       if (gCanopy) MT.add(gCanopy, _m, GREENS[p.g || 0]);
+    } else if (kind === 'streetlight' && lod === 0) {
+      // A36, B21 & E22: pole metal -> M, emissive bulb -> ML, slope-aligned sodium pool -> MLP at road height + 0.03
+      const [gPole, gBulb, gPool] = streetlightGeometry();
+      if (gPole) M.add(gPole, _m, GREENS[0]);
+      if (gBulb) ML.add(gBulb, _m, GREENS[0]);
+      if (gPool) {
+        const yaw = -(p.yaw || 0);
+        const poolOffZ = 2.6;
+        const poolX = p.x + Math.sin(yaw) * poolOffZ;
+        const poolZ = p.z + Math.cos(yaw) * poolOffZ;
+        const poolY = H(poolX, poolZ) + roadLift + 0.03;
+        sampleSurfaceNormal(region.ground, poolX, poolZ, _snTmp);
+        _sn.set(_snTmp[0], _snTmp[1], _snTmp[2]).normalize();
+        _qTilt.setFromUnitVectors(_up, _sn);
+        _q.setFromAxisAngle(_up, yaw);
+        _q.premultiply(_qTilt);
+        _v.set(0, 0, poolOffZ).applyQuaternion(_q);
+        _m.compose(_p.set(poolX - _v.x, poolY - _v.y, poolZ - _v.z), _q, _s.set(1, 1, 1));
+        MLP.add(gPool, _m, GREENS[0]);
+      }
     } else {
-      const target = tree ? MT : kind === 'streetlight' ? ML : kind === 'manhole' ? MM : M;
+      const target = tree ? MT : kind === 'streetlight' ? ML : M;
       const geo = lod >= 1 ? lod1Geo : propGeometry(kind, p.v || 0);
       target.add(geo, _m, tree ? GREENS[p.g || 0] : GREENS[0]);
     }
   }
   if (lod === 0) {
+    if (region.roads && !region.roads._edgeKindById) {
+      const ek = new Map();
+      for (const re of (region.roads.edges || [])) ek.set(re.id, re.kind);
+      region.roads._edgeKindById = ek;
+    }
+    const edgeKindById = region.roads && region.roads._edgeKindById;
     for (const c of ch.parked) {
-      const [gPaint, gTrim] = parkedCarGeometry(c.shape);
+      const [gPaint, gTrim, gGlass] = parkedCarGeometry(c.shape);
       alignToSlope(H, c.x, c.z, c.yaw, 1.6, _q);
-      _m.compose(_p.set(c.x, H(c.x, c.z) + ROAD_LIFT, c.z), _q, _s.set(1, 1, 1));
+      // A35: Align parked car elevation to ROAD_LAYER_LIFT[edge.kind] so tires never sink on avenues/rings
+      const rKind = c.roadKind || (c.edge != null && edgeKindById ? edgeKindById.get(c.edge) : null);
+      const carLift = (rKind && ROAD_LAYER_LIFT[rKind] != null) ? ROAD_LAYER_LIFT[rKind] : ROAD_LAYER_LIFT.street;
+      _m.compose(_p.set(c.x, H(c.x, c.z) + carLift, c.z), _q, _s.set(1, 1, 1));
+      // C15: Consolidate parked car body + dark tinted glass into MC (1 draw call) and matte trim/wheels into M
       MC.add(gPaint, _m, _c.setHex(PARK_COLORS[c.color % PARK_COLORS.length]));
-      M.add(gTrim, _m, GREENS[0]);
+      if (gGlass) MC.add(gGlass, _m, GREENS[0]);
+      if (gTrim) M.add(gTrim, _m, GREENS[0]);
     }
   }
   if (!MT.empty()) {
@@ -545,19 +596,12 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
     group.add(m);
   }
-  if (!MTB.empty()) {
-    const m = new THREE.Mesh(MTB.geometry(), mats.bark || mats.wood || mats.street);
-    m.name = 'street-tree-trunks';
-    m.castShadow = true; m.receiveShadow = true;
-    group.add(m);
-  }
   if (!MC.empty()) {
     const m = new THREE.Mesh(MC.geometry(), mats.parkedCar || mats.street);
     m.name = 'parked-cars';
     m.castShadow = true; m.receiveShadow = true;
     group.add(m);
   }
-
   if (!M.empty()) {
     const m = new THREE.Mesh(M.geometry(), mats.street);
     m.name = 'street-props';
@@ -567,13 +611,16 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   if (!ML.empty()) {
     const m = new THREE.Mesh(ML.geometry(), mats.lamp || mats.street);
     m.name = 'street-lamps';
-    if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
+    m.castShadow = false;
+    m.receiveShadow = false;
     group.add(m);
   }
-  if (!MM.empty()) {
-    const m = new THREE.Mesh(MM.geometry(), mats.manhole || mats.street);
-    m.name = 'street-manholes';
-    if (lod === 0) { m.receiveShadow = true; }
+  if (!MLP.empty() && mats.lampPool) {
+    const m = new THREE.Mesh(MLP.geometry(), mats.lampPool);
+    m.name = 'street-lamp-pools';
+    m.castShadow = false;
+    m.receiveShadow = false;
+    m.renderOrder = 2;
     group.add(m);
   }
 }

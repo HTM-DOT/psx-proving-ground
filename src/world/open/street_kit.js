@@ -159,14 +159,42 @@ const BUILDERS = {
     b.face([-0.17, 6.92, 1.07], [0.17, 6.92, 1.07], [0.17, 6.92, 1.63], [-0.17, 6.92, 1.63], [0, -1, 0], [1.45, 1.35, 1.05]);
   },
   trafficlight: (b) => {
-    // PROP-067: 6-sided pole with base flange + mast arm + gusset brace + visored signal heads
+    // PROP-067 + A35: 6-sided pole + mast arm + gusset brace + circular hooded 3-lens housings
     b.prism(0, 0, -0.18, 0.28, 0.185, 6, C.iron, { r1: 0.145, uv: UV });
     b.prism(0, 0, 0.28, 5.65, 0.13, 6, C.iron, { r1: 0.085, cap: false, uv: UV });
     b.box(-1.35, 0, 5.35, 5.5, 1.4, 0.07, 0, C.iron, UV);
     b.face([-0.10, 4.75, -0.04], [-0.10, 4.75, 0.04], [-0.95, 5.35, 0.04], [-0.95, 5.35, -0.04], [-0.6, -0.8, 0], C.iron);
+    const lensColors = [[0.92, 0.16, 0.12], [0.96, 0.72, 0.12], [0.16, 0.86, 0.34]];
     for (const [hx, y0] of [[-2.3, 4.35], [0, 3.1]]) {
-      b.box(hx, 0.05, y0, y0 + 1.08, 0.22, 0.18, 0, C.dark, UV);
-      b.box(hx, 0.25, y0 + 1.02, y0 + 1.08, 0.21, 0.09, 0, C.iron);
+      // Backplate & housing
+      b.box(hx, 0.05, y0, y0 + 1.12, 0.23, 0.18, 0, C.dark, UV);
+      for (let li = 0; li < 3; li++) {
+        const ly = y0 + 0.90 - li * 0.33;
+        const lCol = lensColors[li];
+        // Circular 8-sided lens face on +Z front (z = 0.245)
+        const cV = b.v(hx, ly, 0.245, 0.5, 0.5, lCol);
+        const ring = [];
+        const rL = 0.105;
+        for (let k = 0; k <= 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          ring.push(b.v(hx + Math.cos(a) * rL, ly + Math.sin(a) * rL, 0.245, 0.5 + Math.cos(a) * 0.4, 0.5 + Math.sin(a) * 0.4, lCol));
+        }
+        for (let k = 0; k < 8; k++) b.tri(cV, ring[k], ring[k + 1], 0, 0, 1);
+        // Protruding semicircular visor hood over the upper half of each circular lens
+        const rH = 0.12;
+        for (let k = 0; k < 4; k++) {
+          const a0 = (k / 4) * Math.PI, a1 = ((k + 1) / 4) * Math.PI;
+          const x0 = hx + Math.cos(a0) * rH, yA = ly + Math.sin(a0) * rH;
+          const x1 = hx + Math.cos(a1) * rH, yB = ly + Math.sin(a1) * rH;
+          const zBack = 0.23, zTip = 0.41;
+          const v0 = b.v(x0, yA, zBack, 0, 0, C.iron);
+          const v1 = b.v(x1, yB, zBack, 0.25, 0, C.iron);
+          const v2 = b.v(x1, yB, zTip, 0.25, 0.5, C.dark);
+          const v3 = b.v(x0, yA, zTip, 0, 0.5, C.dark);
+          const am = (a0 + a1) * 0.5;
+          b.quad(v0, v1, v2, v3, Math.cos(am), Math.sin(am), 0);
+        }
+      }
     }
   },
   tree: (b) => tree(b, false),
@@ -338,6 +366,31 @@ const BUILDERS = {
   },
 };
 
+// A36: Split streetlight into [poleGeo (non-emissive metal), bulbGeo (emissive sodium lamp head)]
+let _streetlightSplitCache = null;
+export function streetlightGeometry() {
+  if (_streetlightSplitCache) return _streetlightSplitCache;
+  const pole = new Bucket();
+  pole.prism(0, 0, -0.18, 0.28, 0.175, 6, C.iron, { r1: 0.135, uv: UV });
+  pole.prism(0, 0, 0.28, 7.1, 0.12, 6, C.steel, { r1: 0.065, cap: false, uv: UV });
+  pole.box(0, 0.65, 6.98, 7.1, 0.055, 0.72, 0, C.steel, UV);
+  pole.face([-0.03, 6.35, 0.08], [0.03, 6.35, 0.08], [0.03, 6.98, 0.78], [-0.03, 6.98, 0.78], [0, -0.7, 0.7], C.steel);
+  pole.box(0, 1.35, 6.94, 7.14, 0.22, 0.36, 0, C.iron, UV);
+  const bulb = new Bucket();
+  bulb.face([-0.17, 6.92, 1.07], [0.17, 6.92, 1.07], [0.17, 6.92, 1.63], [-0.17, 6.92, 1.63], [0, -1, 0], [1.0, 0.92, 0.72]);
+  const pool = new Bucket();
+  const pr = 5.4, pz = 2.6, py = 0.0;
+  pool.face([-pr, py, pz - pr], [pr, py, pz - pr], [pr, py, pz + pr], [-pr, py, pz + pr], [0, 1, 0], [1, 1, 1]);
+  const poleGeo = pole.geometry();
+  const bulbGeo = bulb.geometry();
+  const poolGeo = pool.geometry();
+  poleGeo.userData.shared = true;
+  bulbGeo.userData.shared = true;
+  poolGeo.userData.shared = true;
+  _streetlightSplitCache = [poleGeo, bulbGeo, poolGeo];
+  return _streetlightSplitCache;
+}
+
 const cache = new Map();
 /** Shared geometry for a prop kind (and variant). */
 export function propGeometry(kind, v = 0) {
@@ -357,14 +410,14 @@ export function propGeometry(kind, v = 0) {
 const carCache = new Map();
 export function parkedCarGeometry(shape) {
   if (carCache.has(shape)) return carCache.get(shape);
-  const paint = new Bucket(), trim = new Bucket();
+  const paint = new Bucket(), trim = new Bucket(), glassB = new Bucket();
   const W = shape === 2 ? 0.98 : 0.9, Lh = shape === 2 ? 2.45 : shape === 1 ? 2.0 : 2.3;
   const body = [1, 1, 1], glass = [0.16, 0.2, 0.26], tyre = [0.07, 0.07, 0.08], hub = [0.55, 0.56, 0.58];
   paint.box(0, 0, 0.32, 0.86, W, Lh, 0, body, UV);
   if (shape === 2) {
     paint.box(0, 0.35, 0.86, 1.95, W * 0.97, Lh - 0.55, 0, body, UV);
-    trim.box(0, -1.57, 0.95, 1.6, W * 0.9, 0.02, 0, glass); // windshield flush on cabin front (-1.55)
-    for (const sx of [-1, 1]) trim.box(sx * (W * 0.97 + 0.02), -1.00, 1.05, 1.6, 0.01, 0.45, 0, glass);
+    glassB.box(0, -1.57, 0.95, 1.6, W * 0.9, 0.02, 0, glass); // windshield flush on cabin front (-1.55)
+    for (const sx of [-1, 1]) glassB.box(sx * (W * 0.97 + 0.02), -1.00, 1.05, 1.6, 0.01, 0.45, 0, glass);
   } else {
     const cabZ = shape === 1 ? 0.35 : 0.15, cabL = shape === 1 ? 1.25 : 1.05, roof = 1.42;
     // cabin as a trapezoid: slanted screens front and back
@@ -372,10 +425,10 @@ export function parkedCarGeometry(shape) {
     const p = (x, y, z) => [x, y, z];
     const iw = W * 0.86;
     paint.face(p(-iw, roof, f + 0.45), p(iw, roof, f + 0.45), p(iw, roof, r - (shape === 1 ? 0.1 : 0.35)), p(-iw, roof, r - (shape === 1 ? 0.1 : 0.35)), [0, 1, 0], body);
-    trim.face(p(-W * 0.92, 0.86, f), p(W * 0.92, 0.86, f), p(iw, roof, f + 0.45), p(-iw, roof, f + 0.45), [0, 0.6, -1], glass);
-    trim.face(p(-W * 0.92, 0.86, r), p(W * 0.92, 0.86, r), p(iw, roof, r - (shape === 1 ? 0.1 : 0.35)), p(-iw, roof, r - (shape === 1 ? 0.1 : 0.35)), [0, 0.6, 1], glass);
+    glassB.face(p(-W * 0.92, 0.86, f), p(W * 0.92, 0.86, f), p(iw, roof, f + 0.45), p(-iw, roof, f + 0.45), [0, 0.6, -1], glass);
+    glassB.face(p(-W * 0.92, 0.86, r), p(W * 0.92, 0.86, r), p(iw, roof, r - (shape === 1 ? 0.1 : 0.35)), p(-iw, roof, r - (shape === 1 ? 0.1 : 0.35)), [0, 0.6, 1], glass);
     for (const sx of [-1, 1]) {
-      trim.face(p(sx * W * 0.92, 0.86, f), p(sx * W * 0.92, 0.86, r), p(sx * iw, roof, r - (shape === 1 ? 0.1 : 0.35)), p(sx * iw, roof, f + 0.45), [sx, 0.3, 0], glass);
+      glassB.face(p(sx * W * 0.92, 0.86, f), p(sx * W * 0.92, 0.86, r), p(sx * iw, roof, r - (shape === 1 ? 0.1 : 0.35)), p(sx * iw, roof, f + 0.45), [sx, 0.3, 0], glass);
       paint.box(sx * W * 0.9, (f + r) / 2 + 0.1, 0.86, roof - 0.02, 0.012, 0.04, 0, body); // B pillar
     }
   }
@@ -412,7 +465,7 @@ export function parkedCarGeometry(shape) {
       trim.tri(cHub, rHub[k], rHub[kn], sx, 0, 0);
     }
   }
-  const out = [paint.geometry(), trim.geometry()];
+  const out = [paint.geometry(), trim.geometry(), glassB.geometry()];
   out.forEach((g) => { g.userData.shared = true; });
   carCache.set(shape, out);
   return out;

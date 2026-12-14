@@ -3,8 +3,9 @@ import { streetscape, PROP_SIZE } from './streetscape.js';
 import { ROAD_LIFT } from './bucket.js';
 
 // Streams open-world chunks around the player across 3 LOD rings (LOD0 / LOD1 / LOD2)
-// with asymmetric ±24 m hysteresis, frustum-prioritized strict frame budgeting,
-// incremental per-chunk collider caching, zero-leak disposal, and physics colliders near the player.
+// with asymmetric 16 m hysteresis, frustum-prioritized strict <= 3.0 ms frame budgeting,
+// incremental per-chunk collider updates, 180 ms Bayer cross-fade capped at 2 chunks,
+// zero-leak disposal, and live stream stats.
 
 const SIZE = 256;
 const HALF_CHUNKS = 18; // ±4500 m
@@ -22,13 +23,14 @@ const DEFAULT_PROP_SIZE = { r: 0.4 };
 const DEFAULT_SHADOW_FRUSTUM_RADIUS = 140;
 const DEFAULT_MAX_SHADOW_THROW = 60;
 const SHADOW_HYSTERESIS = 24;
-const LOD_HYSTERESIS = 24; // PROP-48: ±24 m (48 m deadband) around each LOD ring boundary
-const MAX_FRAME_BUDGET_MS = 5.0; // PROP-095: strict ceiling per frame
+const LOD_HYSTERESIS = 16;     // A32: 16 m hysteresis band between LOD downgrade & upgrade
+const MAX_FRAME_BUDGET_MS = 3.0; // A38: strict <= 3.0 ms per-frame build budget
 const COLLIDER_CACHE_MAX = 128;
-const FADE_DURATION_MS = 350;  // PROP-101: 350 ms Bayer dither fade-in / cross-fade
-const LOOKAHEAD_SEC = 2.5;     // PROP-100: velocity-based streaming lookahead horizon
-const LOOKAHEAD_MAX_M = 180;   // PROP-100: clamp lookahead shift <= 180 m
-const ADAPT_HYSTERESIS_MS = 3000; // PROP-100: 3 s hysteresis before changing adaptive LoD tier
+const FADE_DURATION_MS = 180;  // A41: 180 ms Bayer dither fade-in / cross-fade
+const MAX_FADING_OUT = 2;      // A41: cap fadingOut to max 2 chunks (evict oldest immediately)
+const LOOKAHEAD_SEC = 2.5;
+const LOOKAHEAD_MAX_M = 180;
+const ADAPT_HYSTERESIS_MS = 3000;
 
 /** PROP-096: Packed integer chunk key (eliminates string template allocation in hot Maps/Sets). */
 export function chunkKey(cx, cz) {
@@ -45,13 +47,13 @@ export function chunkAABBShadowDistSq(cx, cz, sx, sz, size = SIZE) {
 }
 
 /**
- * PROP-47 & PROP-48: 3-tier LOD selection with asymmetric ±24 m hysteresis deadband.
+ * A32 / PROP-47: 3-tier LOD selection with asymmetric 16 m hysteresis band.
  * promote < R - hyst, demote > R + hyst.
  * @param {number} dist distance from player to chunk center
  * @param {0|1|2|null|undefined} prevLod previously loaded LOD (or null/undefined)
  * @param {number} lod0 LOD0->LOD1 radius
  * @param {number} lod1 LOD1->LOD2 radius
- * @param {number} [hyst=24] half-deadband in metres
+ * @param {number} [hyst=16] hysteresis band in metres
  * @returns {0|1|2}
  */
 export function selectChunkLod(dist, prevLod, lod0, lod1, hyst = LOD_HYSTERESIS) {
@@ -82,12 +84,11 @@ export function disposeGroup(group) {
 }
 
 const FAR_REBUILD_DIST_SQ = 16 * 16;
-const STREET_RADIUS = 150; // street furniture and parked cars: only near the player
+const STREET_RADIUS = 150;
 const STREET_RADIUS_SQ = STREET_RADIUS * STREET_RADIUS;
 const NOT_IN_THE_WAY = { manhole: 1, ac: 1 };
 
 const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
-const COLLIDER_RADIUS_SQ = COLLIDER_RADIUS * COLLIDER_RADIUS;
 const cmpTodoScore = (a, b) => a.score - b.score;
 
 function collectShadowLists(group, lod, shadowCasters, lod1Receivers) {
@@ -112,17 +113,18 @@ export function createStreamer(region, parent, mats, opts = {}) {
   const lod1 = opts.lod1Radius || 640;
   const lod2 = opts.lod2Radius || Math.max(lod1 + 256, 1280);
   const perUpdate = opts.buildsPerUpdate || 4;
-  const steadyBudgetMs = Math.min(MAX_FRAME_BUDGET_MS, Math.max(1.0, opts.budgetMs || 3.5));
+  const steadyBudgetMs = Math.min(MAX_FRAME_BUDGET_MS, Math.max(1.0, opts.budgetMs || 3.0));
   const rendererRef = opts.renderer || null;
 
-  // PROP-100: EMA frame-time adaptive LoD & velocity lookahead state
-  let emaFrameMs = 16.6;
+  // A38 / A41: Adaptive LoD driven by clamped frameWorkMs (or frame dt fallback) with 3 s hysteresis
+  let emaFrameMs = 12.0;
   let lastFrameNow = 0;
   let highLoadMs = 0;
   let lowLoadMs = 0;
   let lodAdaptTier = 0; // 0 = full, 1 = throttled
   let effLod0 = lod0;
   let effLod1 = lod1;
+  let effLod2 = lod2;
   let effPerUpdate = perUpdate;
   let effSteadyBudgetMs = steadyBudgetMs;
   let prevPlayerX = null;
@@ -132,10 +134,16 @@ export function createStreamer(region, parent, mats, opts = {}) {
   const radiiState = { lod0, lod1, lod2, guaranteedEdge: lod2 - SIZE };
 
   const loaded = new Map(); // intKey -> {cx, cz, lod, group, shadowCasters, lod1Receivers, casting, fadeStartMs}
-  const fadingOut = [];     // PROP-101: old LOD groups retained during 350 ms Bayer cross-fade
+  const fadingOut = [];     // A41: capped to MAX_FADING_OUT = 2
   const chunkColliders = new Map(); // intKey -> { macro: Collider[], trees: Collider[], street: Collider[] | null }
+  const activeColliderChunks = new Map(); // A40: intKey -> { cx, cz, hasStreet, entry }
+  const nextColliderKeys = new Set();
+  const colliderQueue = []; // D12: incremental queue drained under MAX_FRAME_BUDGET_MS
+  let collidersDirty = false;
   const colliders = [];
   let lastFill = null;
+  let lastRefillPcx = Infinity;
+  let lastRefillPcz = Infinity;
   let lastFarX = Infinity;
   let lastFarZ = Infinity;
   const H = region.ground.sampleHeight;
@@ -149,17 +157,16 @@ export function createStreamer(region, parent, mats, opts = {}) {
   const farColliders = [];
 
   function makeCollider(cx, cz, cy, hy, hx, hz, yaw, solid, label) {
-    return { cx, cz, cy, hy, hx, hz, yaw, solid, label };
+    const y = yaw || 0;
+    return { cx, cz, cy, hy, hx, hz, yaw: y, cosYaw: Math.cos(y), sinYaw: Math.sin(y), solid, label };
   }
 
-  // PROP-77: Structural sub-colliders by archetype (gas station canopy & 4 pillars, house porch columns/roof, crane 4 legs, watertower 4 legs)
   function appendBuildingColliders(b, ground, out) {
     const base = ground - 2, top = ground + b.h + (b.kind === 'silo' ? 3 : 0);
     out.push(makeCollider(b.x, b.z, (base + top) / 2, (top - base) / 2, b.hx, b.hz, -b.yaw, true, b.kind));
     if (b.kind === 'station') {
       const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
       const cxS = b.x + c * (b.hx + 5), czS = b.z + s * (b.hx + 5);
-      // Overhead canopy roof (drivable underneath, blocks tall jumps/roofs)
       out.push(makeCollider(cxS, czS, ground + 4.4, 0.25, 5.0, b.hz + 2.0, -b.yaw, true, 'station_canopy'));
       const pu = 3.8, pv = b.hz + 0.8;
       for (let pi = 0; pi < 4; pi++) {
@@ -174,7 +181,6 @@ export function createStreamer(region, parent, mats, opts = {}) {
       const nx = -s * b.f, nz = c * b.f;
       const fx = b.x + nx * b.hz, fz = b.z + nz * b.hz;
       const fy = ground + 0.35;
-      // Overhead porch roof + 2 front columns (zero array literal allocation)
       out.push(makeCollider(fx + nx * 0.8, fz + nz * 0.8, fy + 2.45, 0.12, 1.45, 0.85, -b.yaw, true, 'porch_roof'));
       for (let si = 0; si < 2; si++) {
         const sg = si === 0 ? -1 : 1;
@@ -187,7 +193,6 @@ export function createStreamer(region, parent, mats, opts = {}) {
 
   function appendPropColliders(p, ground, out) {
     if (p.kind === 'crane') {
-      // 4 individual crane legs keeping central portal drivable + overhead gantry boom
       for (let li = 0; li < 4; li++) {
         const ox = (li & 1) ? 4 : -4, oz = (li & 2) ? 4 : -4;
         const lx = p.x + ox, lz = p.z + oz;
@@ -216,7 +221,11 @@ export function createStreamer(region, parent, mats, opts = {}) {
   function getChunkColliders(cx, cz, needStreet) {
     const key = chunkKey(cx, cz);
     let entry = chunkColliders.get(key);
-    if (!entry) {
+    if (entry) {
+      // B37: LRU touch so active/reused chunks move to the newest slot
+      chunkColliders.delete(key);
+      chunkColliders.set(key, entry);
+    } else {
       const macro = [];
       const trees = [];
       const c = region.lots.get(cx, cz);
@@ -239,9 +248,17 @@ export function createStreamer(region, parent, mats, opts = {}) {
         }
       }
       entry = { macro, trees, street: null };
-      if (chunkColliders.size >= COLLIDER_CACHE_MAX) {
-        const oldestKey = chunkColliders.keys().next().value;
-        if (oldestKey !== undefined) chunkColliders.delete(oldestKey);
+      // B37: Evict inactive oldest keys until cache is below COLLIDER_CACHE_MAX (prevents unbounded growth)
+      while (chunkColliders.size >= COLLIDER_CACHE_MAX) {
+        let evicted = false;
+        for (const k of chunkColliders.keys()) {
+          if (!activeColliderChunks.has(k)) {
+            chunkColliders.delete(k);
+            evicted = true;
+            break;
+          }
+        }
+        if (!evicted) break;
       }
       chunkColliders.set(key, entry);
     }
@@ -300,56 +317,153 @@ export function createStreamer(region, parent, mats, opts = {}) {
     return farColliders;
   }
 
-  function refillColliders(x, z) {
+  function rebuildCollidersFlat() {
     colliders.length = 0;
-    const r = Math.ceil(COLLIDER_RADIUS / SIZE);
-    const rs = Math.ceil(STREET_RADIUS / SIZE);
-    const pcx = Math.floor(x / SIZE), pcz = Math.floor(z / SIZE);
-    for (let cx = pcx - r; cx <= pcx + r; cx++) for (let cz = pcz - r; cz <= pcz + r; cz++) {
-      const inStreetRange = Math.abs(cx - pcx) <= rs && Math.abs(cz - pcz) <= rs;
-      const entry = getChunkColliders(cx, cz, inStreetRange);
+    for (const item of activeColliderChunks.values()) {
+      const entry = item.entry;
       const macro = entry.macro;
-      for (let i = 0; i < macro.length; i++) {
-        const col = macro[i];
-        const dx = col.cx - x, dz = col.cz - z;
-        if (dx * dx + dz * dz > COLLIDER_RADIUS_SQ) continue;
-        colliders.push(col);
-      }
-      if (inStreetRange) {
+      for (let i = 0; i < macro.length; i++) colliders.push(macro[i]);
+      if (item.hasStreet) {
         const trees = entry.trees;
-        for (let i = 0; i < trees.length; i++) {
-          const col = trees[i];
-          const dx = col.cx - x, dz = col.cz - z;
-          if (dx * dx + dz * dz > STREET_RADIUS_SQ) continue;
-          colliders.push(col);
-        }
+        for (let i = 0; i < trees.length; i++) colliders.push(trees[i]);
         const street = entry.street;
         if (street) {
-          for (let i = 0; i < street.length; i++) {
-            const col = street[i];
-            if (Math.abs(col.cx - x) > STREET_RADIUS || Math.abs(col.cz - z) > STREET_RADIUS) continue;
-            colliders.push(col);
+          for (let i = 0; i < street.length; i++) colliders.push(street[i]);
+        }
+      }
+    }
+    collidersDirty = false;
+  }
+
+  function drainColliderQueue(frameStart, budgetMs) {
+    if (colliderQueue.length === 0) return;
+    let drained = 0;
+    while (colliderQueue.length > 0) {
+      if (drained > 0 && nowMs() - frameStart >= budgetMs) break;
+      const q = colliderQueue.pop();
+      if (!nextColliderKeys.has(q.key)) continue;
+      const existing = activeColliderChunks.get(q.key);
+      if (existing) {
+        if (q.hasStreet && existing.entry.street === null) {
+          existing.entry = getChunkColliders(q.cx, q.cz, true);
+        }
+        existing.hasStreet = q.hasStreet;
+      } else {
+        const entry = getChunkColliders(q.cx, q.cz, q.hasStreet);
+        activeColliderChunks.set(q.key, { cx: q.cx, cz: q.cz, hasStreet: q.hasStreet, entry });
+      }
+      collidersDirty = true;
+      drained++;
+    }
+    if (collidersDirty) rebuildCollidersFlat();
+  }
+
+  /** A40 / D12: Incremental collider window update — populates current chunk synchronously and queues remaining ring chunks. */
+  function refillColliders(x, z, syncAll = false) {
+    const pcx = Math.floor(x / SIZE), pcz = Math.floor(z / SIZE);
+    if (!syncAll && lastFill && pcx === lastRefillPcx && pcz === lastRefillPcz) {
+      lastFill.x = x;
+      lastFill.z = z;
+      return;
+    }
+    lastRefillPcx = pcx;
+    lastRefillPcz = pcz;
+
+    const r = Math.ceil(COLLIDER_RADIUS / SIZE);
+    const rs = Math.ceil(STREET_RADIUS / SIZE);
+    nextColliderKeys.clear();
+    colliderQueue.length = 0;
+
+    for (let cx = pcx - r; cx <= pcx + r; cx++) {
+      for (let cz = pcz - r; cz <= pcz + r; cz++) {
+        const key = chunkKey(cx, cz);
+        nextColliderKeys.add(key);
+        const dcx = cx - pcx, dcz = cz - pcz;
+        const inStreetRange = Math.abs(dcx) <= rs && Math.abs(dcz) <= rs;
+        const isCenter = dcx === 0 && dcz === 0;
+        let isNearBorder = false;
+        if (!isCenter && Math.abs(dcx) <= 1 && Math.abs(dcz) <= 1) {
+          const minX = cx * SIZE, maxX = minX + SIZE;
+          const minZ = cz * SIZE, maxZ = minZ + SIZE;
+          const bdx = x < minX ? minX - x : (x > maxX ? x - maxX : 0);
+          const bdz = z < minZ ? minZ - z : (z > maxZ ? z - maxZ : 0);
+          isNearBorder = (bdx * bdx + bdz * bdz) < 64 * 64;
+        }
+        const buildSync = syncAll || isCenter || isNearBorder;
+        const existing = activeColliderChunks.get(key);
+        if (!existing) {
+          if (buildSync) {
+            const entry = getChunkColliders(cx, cz, inStreetRange);
+            activeColliderChunks.set(key, { cx, cz, hasStreet: inStreetRange, entry });
+            collidersDirty = true;
+          } else {
+            const dx = (cx + 0.5) * SIZE - x;
+            const dz = (cz + 0.5) * SIZE - z;
+            colliderQueue.push({ key, cx, cz, hasStreet: inStreetRange, distSq: dx * dx + dz * dz });
+          }
+        } else if (existing.hasStreet !== inStreetRange) {
+          if (inStreetRange && existing.entry.street === null) {
+            if (buildSync) {
+              existing.entry = getChunkColliders(cx, cz, true);
+              existing.hasStreet = true;
+              collidersDirty = true;
+            } else {
+              const dx = (cx + 0.5) * SIZE - x;
+              const dz = (cz + 0.5) * SIZE - z;
+              colliderQueue.push({ key, cx, cz, hasStreet: true, distSq: dx * dx + dz * dz });
+            }
+          } else {
+            existing.hasStreet = inStreetRange;
+            collidersDirty = true;
           }
         }
       }
     }
+
+    // Sort descending by distSq so colliderQueue.pop() drains closest chunks first in O(1)
+    if (colliderQueue.length > 1) {
+      colliderQueue.sort((a, b) => b.distSq - a.distSq);
+    }
+
+    // Evict chunks that left the active window
+    for (const key of activeColliderChunks.keys()) {
+      if (!nextColliderKeys.has(key)) {
+        activeColliderChunks.delete(key);
+        collidersDirty = true;
+      }
+    }
+
+    if (collidersDirty) rebuildCollidersFlat();
+
     if (!lastFill) lastFill = { x, z };
     else { lastFill.x = x; lastFill.z = z; }
   }
 
-  // PROP-097: Dispose only evicted chunk geometry/owned resources — never call renderer.renderLists.dispose() mid-drive
   function evictGroup(grp) {
     parent.remove(grp);
     disposeGroup(grp);
   }
 
-  function update(x, z, heading) {
+  function pushFadingOut(grp, startMs) {
+    // A41: Cap fadingOut to MAX_FADING_OUT (2), evicting oldest immediately
+    while (fadingOut.length >= MAX_FADING_OUT) {
+      const oldest = fadingOut.shift();
+      if (oldest) evictGroup(oldest.group);
+    }
+    beginChunkFade(grp, 1.0);
+    fadingOut.push({ group: grp, fadeStartMs: startMs });
+  }
+
+  function update(x, z, heading, frameWorkMs) {
     const frameStart = nowMs();
-    // PROP-100: EMA frame-time adaptive LoD with 3 s hysteresis + velocity lookahead
+    // A38 & A41: Adaptive LoD driven from clamped frameWorkMs (or frame dt fallback) + update radiiState.guaranteedEdge
     let dtMs = 16.6;
     if (lastFrameNow > 0) {
       dtMs = Math.min(100, Math.max(1, frameStart - lastFrameNow));
-      emaFrameMs = emaFrameMs * 0.9 + dtMs * 0.1;
+      const loadSample = (typeof frameWorkMs === 'number' && Number.isFinite(frameWorkMs))
+        ? Math.min(100, Math.max(1, frameWorkMs))
+        : dtMs;
+      emaFrameMs = emaFrameMs * 0.9 + loadSample * 0.1;
       if (emaFrameMs > 18.0) {
         highLoadMs += dtMs;
         lowLoadMs = 0;
@@ -357,10 +471,13 @@ export function createStreamer(region, parent, mats, opts = {}) {
           lodAdaptTier = 1;
           effLod0 = Math.max(160, Math.round(lod0 * 0.78));
           effLod1 = Math.max(360, Math.round(lod1 * 0.80));
+          effLod2 = Math.max(effLod1 + SIZE, Math.round(lod2 * 0.85));
           effPerUpdate = Math.max(1, Math.min(2, perUpdate - 1));
-          effSteadyBudgetMs = Math.min(steadyBudgetMs, 2.5);
+          effSteadyBudgetMs = Math.min(steadyBudgetMs, 2.2);
           radiiState.lod0 = effLod0;
           radiiState.lod1 = effLod1;
+          radiiState.lod2 = effLod2;
+          radiiState.guaranteedEdge = effLod2 - SIZE;
         }
       } else if (emaFrameMs < 14.5) {
         lowLoadMs += dtMs;
@@ -369,10 +486,13 @@ export function createStreamer(region, parent, mats, opts = {}) {
           lodAdaptTier = 0;
           effLod0 = lod0;
           effLod1 = lod1;
+          effLod2 = lod2;
           effPerUpdate = perUpdate;
           effSteadyBudgetMs = steadyBudgetMs;
           radiiState.lod0 = effLod0;
           radiiState.lod1 = effLod1;
+          radiiState.lod2 = effLod2;
+          radiiState.guaranteedEdge = effLod2 - SIZE;
         }
       } else {
         highLoadMs = Math.max(0, highLoadMs - dtMs * 0.5);
@@ -404,7 +524,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
     const focusX = x + laX;
     const focusZ = z + laZ;
 
-    // PROP-101: Step active Bayer dither fade-in and cross-fade-out transitions
+    // A41: Step active 180 ms Bayer dither fade-in and cross-fade-out transitions
     for (const v of loaded.values()) {
       if (v.fadeStartMs >= 0) {
         const t = (frameStart - v.fadeStartMs) / FADE_DURATION_MS;
@@ -427,11 +547,14 @@ export function createStreamer(region, parent, mats, opts = {}) {
       }
     }
 
-    if (!lastFill || Math.hypot(x - lastFill.x, z - lastFill.z) > COLLIDER_REFILL) refillColliders(x, z);
-    const fx = -Math.sin(heading || 0), fz = -Math.cos(heading || 0); // cars face -Z at yaw 0
+    if (!lastFill || Math.hypot(x - lastFill.x, z - lastFill.z) > COLLIDER_REFILL) refillColliders(x, z, false);
+    if (loaded.size > 0 && colliderQueue.length > 0) {
+      drainColliderQueue(frameStart, Math.min(MAX_FRAME_BUDGET_MS, effSteadyBudgetMs));
+    }
+    const fx = -Math.sin(heading || 0), fz = -Math.cos(heading || 0);
     wanted.clear();
     let poolIdx = 0;
-    const r = Math.ceil(lod2 / SIZE);
+    const r = Math.ceil(effLod2 / SIZE);
     const pcx = Math.floor(focusX / SIZE), pcz = Math.floor(focusZ / SIZE);
     for (let cx = pcx - r; cx <= pcx + r; cx++) for (let cz = pcz - r; cz <= pcz + r; cz++) {
       if (cx < -HALF_CHUNKS || cz < -HALF_CHUNKS || cx >= HALF_CHUNKS || cz >= HALF_CHUNKS) continue;
@@ -441,7 +564,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
       const dxP = chunkX - x, dzP = chunkZ - z;
       const dPlayer = Math.hypot(dxP, dzP);
       const dEff = Math.min(dFocus, dPlayer);
-      if (dEff > lod2) continue;
+      if (dEff > effLod2) continue;
       const dot = dPlayer > 1 ? (dxP * fx + dzP * fz) / dPlayer : 0;
       let e = entryPool[poolIdx];
       if (!e) { e = { key: 0, cx: 0, cz: 0, lod: 0, score: 0, dist: 0 }; entryPool[poolIdx] = e; }
@@ -449,15 +572,15 @@ export function createStreamer(region, parent, mats, opts = {}) {
       const k = chunkKey(cx, cz);
       const prev = loaded.get(k);
       const nextLod = selectChunkLod(dEff, prev ? prev.lod : null, effLod0, effLod1, LOD_HYSTERESIS);
-      // PROP-50 & PROP-100: Velocity lookahead + heading-prioritized score
       e.key = k; e.cx = cx; e.cz = cz; e.lod = nextLod; e.dist = dPlayer; e.score = dFocus - dot * 200;
       wanted.set(k, e);
     }
+
     // Drop chunks well outside the outer LOD2 ring
     dropKeys.length = 0;
     for (const [k, v] of loaded) {
       if (wanted.has(k)) continue;
-      if (Math.hypot((v.cx + 0.5) * SIZE - x, (v.cz + 0.5) * SIZE - z) < lod2 + SIZE * 0.5) continue;
+      if (Math.hypot((v.cx + 0.5) * SIZE - x, (v.cz + 0.5) * SIZE - z) < effLod2 + SIZE * 0.5) continue;
       evictGroup(v.group);
       dropKeys.push(k);
     }
@@ -474,10 +597,8 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
     if (todo.length > 1) todo.sort(cmpTodoScore);
 
-    // PROP-095 & PROP-100: Strict per-frame build budget measured from frameStart (includes collider + eviction work).
-    // Only allow the single immediate center chunk when loaded.size === 0 so boot never spawns into void;
-    // every subsequent chunk strictly respects budgetMs (<= 5.0 ms) and caps LOD0 to 1/frame.
-    const budgetMs = hasNearMissing ? Math.min(MAX_FRAME_BUDGET_MS, Math.max(effSteadyBudgetMs, 4.5)) : effSteadyBudgetMs;
+    // A38: Strict <= 3.0 ms per-frame build budget, max 1 LOD0 build per frame during motion
+    const budgetMs = hasNearMissing ? Math.min(MAX_FRAME_BUDGET_MS, Math.max(effSteadyBudgetMs, 3.0)) : effSteadyBudgetMs;
     const maxBuilds = Math.min(todo.length, effPerUpdate);
     let built = 0;
     let lod0Built = 0;
@@ -500,9 +621,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
       }
       if (old) {
         if (!isInitialCenter) {
-          // PROP-101: Keep old LOD chunk alive while cross-fading over 350 ms
-          beginChunkFade(old.group, 1.0);
-          fadingOut.push({ group: old.group, fadeStartMs: frameStart });
+          pushFadingOut(old.group, frameStart);
         } else {
           evictGroup(old.group);
         }
@@ -513,7 +632,12 @@ export function createStreamer(region, parent, mats, opts = {}) {
       if (w.lod === 0) lod0Built++;
     }
 
-    // PROP-24: Exact chunk AABB vs shadow frustum + solar throw with ±24 m hysteresis (eliminates border blink)
+    // D12: Drain any remaining collider ring chunks within the shared MAX_FRAME_BUDGET_MS budget
+    if (colliderQueue.length > 0) {
+      drainColliderQueue(frameStart, budgetMs);
+    }
+
+    // PROP-24: Exact chunk AABB vs shadow frustum + solar throw with ±24 m hysteresis
     const sceneRoot = parent && parent.parent && parent.parent.userData ? parent.parent.userData : null;
     const sf = sceneRoot && sceneRoot.shadowFocus ? sceneRoot.shadowFocus : null;
     const sx = sf ? sf.x : (x + fx * (DEFAULT_SHADOW_FRUSTUM_RADIUS * 0.55));
@@ -536,9 +660,46 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
   }
 
-  /** Fast non-blocking initial preload: fills colliders and builds only the immediate center chunk(s). */
+  /** A41: Preload inner 3x3 LOD0 ring cleanly around spawn point (instant opacity, full colliders). */
   function preloadAround(x, z, heading = 0) {
+    refillColliders(x, z, true);
+    const pcx = Math.floor(x / SIZE);
+    const pcz = Math.floor(z / SIZE);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const cx = pcx + dx;
+        const cz = pcz + dz;
+        if (cx < -HALF_CHUNKS || cz < -HALF_CHUNKS || cx >= HALF_CHUNKS || cz >= HALF_CHUNKS) continue;
+        const k = chunkKey(cx, cz);
+        const existing = loaded.get(k);
+        if (existing && existing.lod === 0) continue;
+        if (existing) evictGroup(existing.group);
+        const group = buildChunk(region, cx, cz, 0, mats);
+        const shadowCasters = [];
+        const lod1Receivers = [];
+        collectShadowLists(group, 0, shadowCasters, lod1Receivers);
+        parent.add(group);
+        loaded.set(k, { cx, cz, lod: 0, group, shadowCasters, lod1Receivers, casting: true, fadeStartMs: -1 });
+      }
+    }
     update(x, z, heading);
+  }
+
+  /** A43: Live streaming telemetry for F3 perf panel and diagnostics. */
+  function getStreamStats() {
+    let lod0Cnt = 0, lod1Cnt = 0, lod2Cnt = 0;
+    for (const v of loaded.values()) {
+      if (v.lod === 0) lod0Cnt++;
+      else if (v.lod === 1) lod1Cnt++;
+      else lod2Cnt++;
+    }
+    return {
+      total: loaded.size,
+      lod0: lod0Cnt,
+      lod1: lod1Cnt,
+      lod2: lod2Cnt,
+      fading: fadingOut.length,
+    };
   }
 
   function dispose() {
@@ -552,10 +713,15 @@ export function createStreamer(region, parent, mats, opts = {}) {
       disposeGroup(fadingOut[i].group);
     }
     fadingOut.length = 0;
+    activeColliderChunks.clear();
     chunkColliders.clear();
+    colliderQueue.length = 0;
+    collidersDirty = false;
     colliders.length = 0;
     farColliders.length = 0;
     lastFill = null;
+    lastRefillPcx = Infinity;
+    lastRefillPcz = Infinity;
     lastFarX = Infinity;
     lastFarZ = Infinity;
     if (rendererRef && rendererRef.renderLists && typeof rendererRef.renderLists.dispose === 'function') {
@@ -570,6 +736,8 @@ export function createStreamer(region, parent, mats, opts = {}) {
     preloadAround,
     update,
     loadedCount: () => loaded.size,
+    get chunkCount() { return loaded.size; },
+    getStreamStats,
     radii: radiiState,
     dispose,
   };

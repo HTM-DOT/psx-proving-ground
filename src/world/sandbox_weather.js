@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { getStrings, onLangChange } from '../ui/i18n.js';
 
 (function () {
   'use strict';
@@ -102,37 +103,8 @@ import { registry } from '../registry.js';
     return { near: p.fogNear * scale, far: p.fogFar * scale };
   }
 
-  function createWeatherSystem(scene, lights, hudRoot) {
-    // Low-res pixelated rain streak overlay canvas
-    const RW = 320;
-    const RH = 240;
-    const rainCanvas = document.createElement('canvas');
-    rainCanvas.id = 'psx-rain-canvas';
-    rainCanvas.width = RW;
-    rainCanvas.height = RH;
-    rainCanvas.style.position = 'fixed';
-    rainCanvas.style.inset = '0';
-    rainCanvas.style.width = '100%';
-    rainCanvas.style.height = '100%';
-    rainCanvas.style.pointerEvents = 'none';
-    rainCanvas.style.zIndex = '5';
-    rainCanvas.style.imageRendering = 'pixelated';
-    rainCanvas.style.display = 'none';
-    hudRoot.parentNode.insertBefore(rainCanvas, hudRoot);
-
-    const rctx = rainCanvas.getContext('2d');
-    rctx.imageSmoothingEnabled = false;
-
-    const drops = [];
-    for (let i = 0; i < 110; i++) {
-      drops.push({
-        x: Math.random() * RW,
-        y: Math.random() * RH,
-        len: 7 + Math.random() * 9,
-        spd: 170 + Math.random() * 110
-      });
-    }
-
+  function createWeatherSystem(scene, lights, _hudRoot) {
+    // A37: Duplicate 2D rain overlay canvas removed (3D volumetric rain curtains in volumetric_atmosphere.js handle precipitation).
     let current = WEATHER_PRESETS.day;
     let rainActive = false;
     const effective = Object.assign({}, WEATHER_PRESETS.day);
@@ -150,17 +122,16 @@ import { registry } from '../registry.js';
     function setRainActive(on) {
       rainActive = Boolean(on);
       syncEffective();
-      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
       return effective;
     }
 
     function apply(weatherId) {
       const p = WEATHER_PRESETS[weatherId] || WEATHER_PRESETS.day;
       current = p;
+      if (!p.rain) rainActive = false;
       syncEffective();
       if (indoorMode) {
         if (scene) scene.userData.weatherPreset = p.id;
-        rainCanvas.style.display = 'none';
         return effective;
       }
       if (scene) {
@@ -196,7 +167,15 @@ import { registry } from '../registry.js';
         lights.hemi.groundColor.setHex(p.hemiGround);
         lights.hemi.intensity = p.hemiIntensity;
       }
-      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
+      if (lights && lights.rim) {
+        if (p.nightMode) {
+          lights.rim.intensity = 0.06;
+          lights.rim.color.setHex(0x22324d);
+        } else {
+          lights.rim.intensity = 0.20;
+          lights.rim.color.setHex(0x7c97b5);
+        }
+      }
       return effective;
     }
 
@@ -204,32 +183,11 @@ import { registry } from '../registry.js';
     function setIndoorMode(on) {
       const wasIndoor = indoorMode;
       indoorMode = !!on;
-      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
       if (wasIndoor && !indoorMode && current) apply(current.id);
     }
 
-    function update(dt, speedKmh) {
-      if (!effective.rain || indoorMode) return;
-      rctx.clearRect(0, 0, RW, RH);
-      rctx.strokeStyle = 'rgba(195, 218, 238, 0.52)';
-      rctx.lineWidth = 1;
-      const windX = -32 - Math.min(80, (speedKmh || 0) * 0.4);
-      rctx.beginPath();
-      for (let i = 0; i < drops.length; i++) {
-        const d = drops[i];
-        d.x += windX * dt;
-        d.y += d.spd * dt;
-        if (d.y > RH + 10) {
-          d.y = -10;
-          d.x = Math.random() * (RW + 60);
-        }
-        if (d.x < -10) d.x += RW + 20;
-        const x0 = Math.round(d.x);
-        const y0 = Math.round(d.y);
-        rctx.moveTo(x0, y0);
-        rctx.lineTo(x0 - 2, y0 + Math.round(d.len));
-      }
-      rctx.stroke();
+    function update(_dt, _speedKmh) {
+      // No-op: 3D volumetric rain handles precipitation without duplicate 2D canvas draws.
     }
 
     return {
@@ -244,6 +202,10 @@ import { registry } from '../registry.js';
   }
 
   function createSandboxDrawer(hudRoot, callbacks) {
+    let SB = getStrings('sandbox');
+    let AM = getStrings('aiModes');
+    const langUpdaters = [];
+
     const drawer = document.createElement('div');
     drawer.id = 'psx-sandbox-drawer';
     drawer.className = 'sb-drawer sb-hidden';
@@ -252,7 +214,8 @@ import { registry } from '../registry.js';
     header.className = 'sb-header';
     const title = document.createElement('span');
     title.className = 'sb-title';
-    title.textContent = 'SANDBOX MENU [TAB]';
+    title.textContent = SB.title || 'SANDBOX MENU [TAB]';
+    langUpdaters.push(function () { title.textContent = SB.title || 'SANDBOX MENU [TAB]'; });
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'sb-close';
@@ -268,12 +231,23 @@ import { registry } from '../registry.js';
 
     const btnGroups = {};
 
-    function addSection(secTitle, groupKey, items, onPick) {
+    function resolveLabel(it) {
+      if (it.labelFn) return it.labelFn(SB, AM);
+      if (it.key && SB[it.key] !== undefined) return SB[it.key];
+      if (it.aiModeKey && AM[it.aiModeKey] !== undefined) return AM[it.aiModeKey];
+      return it.label;
+    }
+
+    function addSection(secTitleOrKey, groupKey, items, onPick) {
       const sec = document.createElement('div');
       sec.className = 'sb-sec';
       const lbl = document.createElement('div');
       lbl.className = 'sb-sec-title';
-      lbl.textContent = secTitle;
+      const isKey = typeof secTitleOrKey === 'object' && secTitleOrKey !== null;
+      lbl.textContent = isKey ? (SB[secTitleOrKey.key] || secTitleOrKey.fallback) : secTitleOrKey;
+      if (isKey) {
+        langUpdaters.push(function () { lbl.textContent = SB[secTitleOrKey.key] || secTitleOrKey.fallback; });
+      }
       sec.appendChild(lbl);
 
       const grid = document.createElement('div');
@@ -285,7 +259,10 @@ import { registry } from '../registry.js';
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'sb-btn';
-        b.textContent = it.label;
+        b.textContent = resolveLabel(it);
+        if (it.key || it.aiModeKey || it.labelFn) {
+          langUpdaters.push(function () { b.textContent = resolveLabel(it); });
+        }
         b.dataset.val = String(it.value);
         b.addEventListener('click', function () {
           onPick(it.value);
@@ -299,12 +276,12 @@ import { registry } from '../registry.js';
       body.appendChild(sec);
     }
 
-    addSection('MAP / BIOME', 'map', [
-      { label: 'PROVING', value: 'proving' },
-      { label: 'MOUNTAIN TOUGE', value: 'touge' },
-      { label: 'ARENA DERBY', value: 'derby' },
-      { label: 'MEGA RAMP', value: 'megaRamp' },
-      { label: 'OPEN REGION', value: 'cityCross' }
+    addSection({ key: 'secMap', fallback: 'MAP / BIOME' }, 'map', [
+      { key: 'mapProving', label: 'PROVING', value: 'proving' },
+      { key: 'mapTouge', label: 'MOUNTAIN TOUGE', value: 'touge' },
+      { key: 'mapDerby', label: 'ARENA DERBY', value: 'derby' },
+      { key: 'mapMegaRamp', label: 'MEGA RAMP', value: 'megaRamp' },
+      { key: 'mapOpenRegion', label: 'OPEN REGION', value: 'cityCross' }
     ], function (v) { if (callbacks.onSelectMap) callbacks.onSelectMap(v); });
 
     // open region: map view and world seed
@@ -312,38 +289,54 @@ import { registry } from '../registry.js';
     seedSec.className = 'sb-sec';
     const seedLbl = document.createElement('div');
     seedLbl.className = 'sb-sec-title';
-    seedLbl.textContent = 'OPEN REGION SEED';
+    seedLbl.textContent = SB.secSeed || 'OPEN REGION SEED';
+    langUpdaters.push(function () { seedLbl.textContent = SB.secSeed || 'OPEN REGION SEED'; });
     const seedGrid = document.createElement('div');
     seedGrid.className = 'sb-grid';
     const seedInput = document.createElement('input');
     seedInput.type = 'text';
     seedInput.className = 'sb-seed';
     seedInput.maxLength = 24;
-    seedInput.setAttribute('aria-label', 'World seed');
+    seedInput.setAttribute('aria-label', SB.seedAria || 'World seed');
+    langUpdaters.push(function () { seedInput.setAttribute('aria-label', SB.seedAria || 'World seed'); });
     seedInput.addEventListener('keydown', function (e) {
       e.stopPropagation(); // typing a seed must not drive the car or toggle menus
       if (e.key === 'Enter' && callbacks.onApplySeed) callbacks.onApplySeed(seedInput.value);
     });
     seedGrid.appendChild(seedInput);
-    /** @type {Array<{label: string, cb: () => void}>} */
+    let mapViewBtn = null;
+    let mapViewAvailable = true;
+    function setMapViewAvailable(avail) {
+      mapViewAvailable = Boolean(avail);
+      if (!mapViewBtn) return;
+      mapViewBtn.disabled = !mapViewAvailable;
+      mapViewBtn.setAttribute('aria-disabled', mapViewAvailable ? 'false' : 'true');
+      mapViewBtn.classList.toggle('sb-disabled', !mapViewAvailable);
+      mapViewBtn.style.opacity = mapViewAvailable ? '' : '0.42';
+      mapViewBtn.style.cursor = mapViewAvailable ? '' : 'not-allowed';
+      mapViewBtn.title = mapViewAvailable ? '' : (SB.mapViewUnavailable || 'Available in Open Region');
+    }
+
     const seedButtons = [
-      { label: 'APPLY SEED', cb: function () { if (callbacks.onApplySeed) callbacks.onApplySeed(seedInput.value); } },
-      { label: 'NEW SEED', cb: function () { if (callbacks.onNewSeed) callbacks.onNewSeed(); } },
-      { label: 'MAP VIEW', cb: function () { if (callbacks.onOpenMap) callbacks.onOpenMap(); } }
+      { key: 'applySeed', label: 'APPLY SEED', cb: function () { if (callbacks.onApplySeed) callbacks.onApplySeed(seedInput.value); } },
+      { key: 'newSeed', label: 'NEW SEED', cb: function () { if (callbacks.onNewSeed) callbacks.onNewSeed(); } },
+      { key: 'mapView', label: 'MAP VIEW', cb: function () { if (!mapViewAvailable) return; if (callbacks.onOpenMap) callbacks.onOpenMap(); } }
     ];
-    for (const { label, cb } of seedButtons) {
+    for (const item of seedButtons) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'sb-btn';
-      b.textContent = label;
-      b.addEventListener('click', cb);
+      b.textContent = SB[item.key] || item.label;
+      langUpdaters.push(function () { b.textContent = SB[item.key] || item.label; });
+      b.addEventListener('click', item.cb);
+      if (item.key === 'mapView') mapViewBtn = b;
       seedGrid.appendChild(b);
     }
     seedSec.appendChild(seedLbl);
     seedSec.appendChild(seedGrid);
     body.appendChild(seedSec);
 
-    addSection('VEHICLE', 'car', [
+    addSection({ key: 'secVehicle', fallback: 'VEHICLE' }, 'car', [
       { label: 'SEDAN 92', value: 'sedan90' },
       { label: 'GT-T 94', value: 'coupeGT' },
       { label: 'RALLY 96', value: 'rally96' },
@@ -354,39 +347,39 @@ import { registry } from '../registry.js';
       { label: 'BUGGY 04', value: 'buggy04' }
     ], function (v) { if (callbacks.onSelectCar) callbacks.onSelectCar(v); });
 
-    addSection('WEATHER / TIME OF DAY', 'weather', [
-      { label: 'DAY', value: 'day' },
-      { label: 'SUNSET', value: 'sunset' },
-      { label: 'NIGHT', value: 'night' },
-      { label: 'AUTO CYCLE', value: 'auto' },
-      { label: 'DENSE FOG', value: 'fog' },
-      { label: 'HEAVY RAIN', value: 'rain' }
+    addSection({ key: 'secWeather', fallback: 'WEATHER / TIME OF DAY' }, 'weather', [
+      { key: 'weatherDay', label: 'DAY', value: 'day' },
+      { key: 'weatherSunset', label: 'SUNSET', value: 'sunset' },
+      { key: 'weatherNight', label: 'NIGHT', value: 'night' },
+      { key: 'weatherAuto', label: 'AUTO CYCLE', value: 'auto' },
+      { key: 'weatherFog', label: 'DENSE FOG', value: 'fog' },
+      { key: 'weatherRain', label: 'HEAVY RAIN', value: 'rain' }
     ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); });
 
-    addSection('AI FLEET (CARS)', 'aiCount', [
-      { label: '0 AI', value: 0 },
-      { label: '1 AI', value: 1 },
-      { label: '2 AI', value: 2 },
-      { label: '3 AI', value: 3 },
-      { label: '4 AI', value: 4 },
-      { label: '6 AI', value: 6 },
-      { label: '8 AI', value: 8 }
+    addSection({ key: 'secAiFleet', fallback: 'AI FLEET (CARS)' }, 'aiCount', [
+      { labelFn: function (s) { return '0 ' + (s.aiUnit || 'AI'); }, value: 0 },
+      { labelFn: function (s) { return '1 ' + (s.aiUnit || 'AI'); }, value: 1 },
+      { labelFn: function (s) { return '2 ' + (s.aiUnit || 'AI'); }, value: 2 },
+      { labelFn: function (s) { return '3 ' + (s.aiUnit || 'AI'); }, value: 3 },
+      { labelFn: function (s) { return '4 ' + (s.aiUnit || 'AI'); }, value: 4 },
+      { labelFn: function (s) { return '6 ' + (s.aiUnit || 'AI'); }, value: 6 },
+      { labelFn: function (s) { return '8 ' + (s.aiUnit || 'AI'); }, value: 8 }
     ], function (v) { if (callbacks.onSelectAICount) callbacks.onSelectAICount(v); });
 
-    addSection('AI MODE', 'aiMode', [
-      { label: 'IDLE', value: 'IDLE' },
-      { label: 'TRAFFIC', value: 'TRAFFIC' },
-      { label: 'CHASE', value: 'CHASE' },
-      { label: 'POLICE', value: 'POLICE' },
-      { label: 'DERBY', value: 'DERBY' }
+    addSection({ key: 'secAiMode', fallback: 'AI MODE' }, 'aiMode', [
+      { aiModeKey: 'IDLE', label: 'IDLE', value: 'IDLE' },
+      { aiModeKey: 'TRAFFIC', label: 'TRAFFIC', value: 'TRAFFIC' },
+      { aiModeKey: 'CHASE', label: 'CHASE', value: 'CHASE' },
+      { aiModeKey: 'POLICE', label: 'POLICE', value: 'POLICE' },
+      { aiModeKey: 'DERBY', label: 'DERBY', value: 'DERBY' }
     ], function (v) { if (callbacks.onSelectAIMode) callbacks.onSelectAIMode(v); });
 
-    addSection('SPAWN OBJECTS AHEAD', null, [
-      { label: '+ TNT BARRELS', value: 'barrel_explosive' },
-      { label: '+ BRICK WALL', value: 'brick_wall' },
-      { label: '+ CRATES', value: 'crate' },
-      { label: '+ BARRIERS', value: 'barrier' },
-      { label: 'RESET OBJECTS', value: 'reset_props' }
+    addSection({ key: 'secSpawnProps', fallback: 'SPAWN OBJECTS AHEAD' }, null, [
+      { key: 'propBarrels', label: '+ TNT BARRELS', value: 'barrel_explosive' },
+      { key: 'propBrickWall', label: '+ BRICK WALL', value: 'brick_wall' },
+      { key: 'propCrates', label: '+ CRATES', value: 'crate' },
+      { key: 'propBarriers', label: '+ BARRIERS', value: 'barrier' },
+      { key: 'propReset', label: 'RESET OBJECTS', value: 'reset_props' }
     ], function (v) {
       if (v === 'reset_props') {
         if (callbacks.onResetProps) callbacks.onResetProps();
@@ -397,45 +390,45 @@ import { registry } from '../registry.js';
       }
     });
 
-    addSection('GARAGE: PAINT', 'paintColor', [
-      { label: 'RED', value: 0xc83228 },
-      { label: 'BLUE', value: 0x2658b8 },
-      { label: 'YELLOW', value: 0xd8a820 },
-      { label: 'GREEN', value: 0x2a7a3e },
-      { label: 'BLACK', value: 0x1e222a },
-      { label: 'SILVER', value: 0xc4ccd4 }
+    addSection({ key: 'secPaint', fallback: 'GARAGE: PAINT' }, 'paintColor', [
+      { key: 'paintRed', label: 'RED', value: 0xc83228 },
+      { key: 'paintBlue', label: 'BLUE', value: 0x2658b8 },
+      { key: 'paintYellow', label: 'YELLOW', value: 0xd8a820 },
+      { key: 'paintGreen', label: 'GREEN', value: 0x2a7a3e },
+      { key: 'paintBlack', label: 'BLACK', value: 0x1e222a },
+      { key: 'paintSilver', label: 'SILVER', value: 0xc4ccd4 }
     ], function (v) { if (callbacks.onSetPaint) callbacks.onSetPaint(v); });
 
-    addSection('GARAGE: SUSPENSION', 'rideHeightScale', [
-      { label: 'LOWERED', value: 0.68 },
-      { label: 'ORIGINAL', value: 1.0 },
-      { label: 'LIFTED 4X4', value: 1.42 }
+    addSection({ key: 'secSuspension', fallback: 'GARAGE: SUSPENSION' }, 'rideHeightScale', [
+      { key: 'suspLowered', label: 'LOWERED', value: 0.68 },
+      { key: 'suspOriginal', label: 'ORIGINAL', value: 1.0 },
+      { key: 'suspLifted', label: 'LIFTED 4X4', value: 1.42 }
     ], function (v) { if (callbacks.onSetRideHeight) callbacks.onSetRideHeight(v); });
 
-    addSection('GARAGE: TIRES', 'tireCompound', [
-      { label: 'STREET', value: 'street' },
-      { label: 'SLICK', value: 'slick' },
-      { label: 'RALLY', value: 'rally' }
+    addSection({ key: 'secTires', fallback: 'GARAGE: TIRES' }, 'tireCompound', [
+      { key: 'tireStreet', label: 'STREET', value: 'street' },
+      { key: 'tireSlick', label: 'SLICK', value: 'slick' },
+      { key: 'tireRally', label: 'RALLY', value: 'rally' }
     ], function (v) { if (callbacks.onSetTireCompound) callbacks.onSetTireCompound(v); });
 
-    addSection('GARAGE: ENGINE / SWAP', 'engineSwap', [
-      { label: 'NATURAL', value: 'stock' },
-      { label: 'TURBO BOV', value: 'turbo' },
-      { label: 'V8 SWAP', value: 'v8swap' }
+    addSection({ key: 'secEngine', fallback: 'GARAGE: ENGINE / SWAP' }, 'engineSwap', [
+      { key: 'engStock', label: 'NATURAL', value: 'stock' },
+      { key: 'engTurbo', label: 'TURBO BOV', value: 'turbo' },
+      { key: 'engV8', label: 'V8 SWAP', value: 'v8swap' }
     ], function (v) { if (callbacks.onSetEngineSwap) callbacks.onSetEngineSwap(v); });
 
-    addSection('GARAGE: 3D PARTS', null, [
-      { label: 'BULLBAR', value: 'bullbar' },
-      { label: 'ROLL CAGE', value: 'rollcage' },
-      { label: 'SPOILER', value: 'spoiler' }
+    addSection({ key: 'secParts', fallback: 'GARAGE: 3D PARTS' }, null, [
+      { key: 'partBullbar', label: 'BULLBAR', value: 'bullbar' },
+      { key: 'partRollcage', label: 'ROLL CAGE', value: 'rollcage' },
+      { key: 'partSpoiler', label: 'SPOILER', value: 'spoiler' }
     ], function (v) { if (callbacks.onToggleGaragePart) callbacks.onToggleGaragePart(v); });
 
-    addSection('SANDBOX: TORNADO / WINCH / MODES', null, [
-      { label: 'TORNADO [Z]', value: 'tornado' },
-      { label: 'WINCH [U]', value: 'winch' },
-      { label: 'SPIKES [J]', value: 'spikes' },
-      { label: 'SURVIVAL WAVES', value: 'survival' },
-      { label: 'PHOTO MODE [O]', value: 'photo' }
+    addSection({ key: 'secExtras', fallback: 'SANDBOX: TORNADO / WINCH / MODES' }, null, [
+      { key: 'extraTornado', label: 'TORNADO [Z]', value: 'tornado' },
+      { key: 'extraWinch', label: 'WINCH [U]', value: 'winch' },
+      { key: 'extraSpikes', label: 'SPIKES [J]', value: 'spikes' },
+      { key: 'extraSurvival', label: 'SURVIVAL WAVES', value: 'survival' },
+      { key: 'extraPhoto', label: 'PHOTO MODE [O]', value: 'photo' }
     ], function (v) {
       if (v === 'tornado' && callbacks.onToggleTornado) callbacks.onToggleTornado();
       else if (v === 'winch' && callbacks.onToggleWinch) callbacks.onToggleWinch();
@@ -444,34 +437,34 @@ import { registry } from '../registry.js';
       else if (v === 'photo' && callbacks.onTogglePhoto) callbacks.onTogglePhoto();
     });
 
-    addSection('TUNING: GRAVITY', 'gravity', [
-      { label: 'EARTH 1X', value: 1.0 },
-      { label: 'MOON 0.25X', value: 0.25 },
-      { label: 'MARS 0.45X', value: 0.45 },
-      { label: 'HEAVY 1.8X', value: 1.8 }
+    addSection({ key: 'secGravity', fallback: 'TUNING: GRAVITY' }, 'gravity', [
+      { key: 'gravEarth', label: 'EARTH 1X', value: 1.0 },
+      { key: 'gravMoon', label: 'MOON 0.25X', value: 0.25 },
+      { key: 'gravMars', label: 'MARS 0.45X', value: 0.45 },
+      { key: 'gravHeavy', label: 'HEAVY 1.8X', value: 1.8 }
     ], function (v) { if (callbacks.onSetGravity) callbacks.onSetGravity(v); });
 
-    addSection('TUNING: POWER / TURBO', 'power', [
-      { label: 'STOCK 1X', value: 1.0 },
-      { label: 'TURBO 1.5X', value: 1.5 },
-      { label: 'INSANE 2.5X', value: 2.5 }
+    addSection({ key: 'secPower', fallback: 'TUNING: POWER / TURBO' }, 'power', [
+      { key: 'powStock', label: 'STOCK 1X', value: 1.0 },
+      { key: 'powTurbo', label: 'TURBO 1.5X', value: 1.5 },
+      { key: 'powInsane', label: 'INSANE 2.5X', value: 2.5 }
     ], function (v) { if (callbacks.onSetPower) callbacks.onSetPower(v); });
 
-    addSection('TUNING: DAMAGE SCALE', 'damage', [
-      { label: 'REAL 1X', value: 1.0 },
-      { label: 'FRAGILE 2.2X', value: 2.2 },
-      { label: 'ZERO 0X', value: 0.0 }
+    addSection({ key: 'secDamage', fallback: 'TUNING: DAMAGE SCALE' }, 'damage', [
+      { key: 'dmgReal', label: 'REAL 1X', value: 1.0 },
+      { key: 'dmgFragile', label: 'FRAGILE 2.2X', value: 2.2 },
+      { key: 'dmgZero', label: 'ZERO 0X', value: 0.0 }
     ], function (v) { if (callbacks.onSetDamage) callbacks.onSetDamage(v); });
 
-    addSection('DRIVING / RECOVERY', 'steerAssist', [
-      { label: 'ASSIST ON', value: true },
-      { label: 'ASSIST OFF', value: false }
+    addSection({ key: 'secDriving', fallback: 'DRIVING / RECOVERY' }, 'steerAssist', [
+      { key: 'assistOn', label: 'ASSIST ON', value: true },
+      { key: 'assistOff', label: 'ASSIST OFF', value: false }
     ], function (v) { if (callbacks.onSetSteerAssist) callbacks.onSetSteerAssist(v); });
 
-    addSection('ABS BRAKES / FLIP', 'absEnabled', [
-      { label: 'ABS ON', value: true },
-      { label: 'ABS OFF', value: false },
-      { label: 'FLIP [F]', value: 'flip_now' }
+    addSection({ key: 'secAbs', fallback: 'ABS BRAKES / FLIP' }, 'absEnabled', [
+      { key: 'absOn', label: 'ABS ON', value: true },
+      { key: 'absOff', label: 'ABS OFF', value: false },
+      { key: 'flipNow', label: 'FLIP [F]', value: 'flip_now' }
     ], function (v) {
       if (v === 'flip_now') {
         if (callbacks.onFlipUpright) callbacks.onFlipUpright();
@@ -480,10 +473,10 @@ import { registry } from '../registry.js';
       }
     });
 
-    addSection('GEARBOX / REPLAY [P]', 'transmissionMode', [
-      { label: 'AUTO [G]', value: 'auto' },
-      { label: 'MANUAL [G]', value: 'manual' },
-      { label: 'REPLAY [P]', value: 'replay_now' }
+    addSection({ key: 'secGearbox', fallback: 'GEARBOX / REPLAY [P]' }, 'transmissionMode', [
+      { key: 'gearAuto', label: 'AUTO [G]', value: 'auto' },
+      { key: 'gearManual', label: 'MANUAL [G]', value: 'manual' },
+      { key: 'replayNow', label: 'REPLAY [P]', value: 'replay_now' }
     ], function (v) {
       if (v === 'replay_now') {
         if (callbacks.onToggleReplay) callbacks.onToggleReplay();
@@ -492,12 +485,18 @@ import { registry } from '../registry.js';
       }
     });
 
-    addSection('CRASH CAM [K] / THERMAL [I]', 'visionModes', [
-      { label: 'CRASH CAM [K]', value: 'crash_cam' },
-      { label: 'THERMAL [I]', value: 'thermal' }
+    addSection({ key: 'secVision', fallback: 'CRASH CAM [K] / THERMAL [I]' }, 'visionModes', [
+      { key: 'crashCam', label: 'CRASH CAM [K]', value: 'crash_cam' },
+      { key: 'thermal', label: 'THERMAL [I]', value: 'thermal' }
     ], function (v) {
       if (v === 'crash_cam' && callbacks.onToggleCrashCam) callbacks.onToggleCrashCam();
       else if (v === 'thermal' && callbacks.onToggleThermal) callbacks.onToggleThermal();
+    });
+
+    const unsubLang = onLangChange(function () {
+      SB = getStrings('sandbox');
+      AM = getStrings('aiModes');
+      for (let i = 0; i < langUpdaters.length; i++) langUpdaters[i]();
     });
 
     hudRoot.appendChild(drawer);
@@ -528,6 +527,11 @@ import { registry } from '../registry.js';
         engineSwap: state.engineSwap || 'stock'
       };
       if (state.worldSeed != null && document.activeElement !== seedInput) seedInput.value = String(state.worldSeed);
+      if (state.mapViewAvailable !== undefined) {
+        setMapViewAvailable(state.mapViewAvailable);
+      } else if (state.mapId !== undefined) {
+        setMapViewAvailable(state.mapId === 'cityCross');
+      }
       const keys = Object.keys(mapKeys);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
@@ -556,7 +560,12 @@ import { registry } from '../registry.js';
       setOpen: setOpen,
       toggle: function () { setOpen(!open); return open; },
       isOpen: function () { return open; },
-      syncState: syncState
+      syncState: syncState,
+      setMapViewAvailable: setMapViewAvailable,
+      dispose: function () {
+        unsubLang();
+        if (drawer && drawer.parentNode) drawer.parentNode.removeChild(drawer);
+      }
     };
   }
 

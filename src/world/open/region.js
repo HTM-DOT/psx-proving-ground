@@ -31,6 +31,15 @@ function fnv(str, h = 2166136261) {
   return h >>> 0;
 }
 
+function fnvNum(v, h = 2166136261) {
+  const q = Math.round((v || 0) * 100) | 0;
+  h = Math.imul(h ^ (q & 0xff), 16777619);
+  h = Math.imul(h ^ ((q >>> 8) & 0xff), 16777619);
+  h = Math.imul(h ^ ((q >>> 16) & 0xff), 16777619);
+  h = Math.imul(h ^ ((q >>> 24) & 0xff), 16777619);
+  return h >>> 0;
+}
+
 function parseChunkKeyStr(k) {
   const comma = k.indexOf(',');
   return chunkKey(Number(k.slice(0, comma)), Number(k.slice(comma + 1)));
@@ -78,15 +87,68 @@ export function generateRegion(seed, detail) {
   const terrain = generateTerrain(seed, { res: detail === 'low' ? 384 : 512 });
   const roads = generateRoads(terrain, seed);
   const lots = packLots(generateLots(terrain, roads, seed, detail));
-  let h = fnv(JSON.stringify(roads));
-  for (let i = 0; i < terrain.heights.length; i += 97) h = fnv(terrain.heights[i].toFixed(2), h);
+  // D20: Fast incremental numeric FNV-1a hash over counts & quantized coordinates (zero JSON.stringify)
+  let h = 2166136261;
+  const rNodes = roads.nodes || [];
+  const rEdges = roads.edges || [];
+  const rSettle = roads.settlements || [];
+  const rFarms = roads.farms || [];
+  h = fnvNum(rNodes.length, h);
+  for (let i = 0; i < rNodes.length; i++) {
+    const n = rNodes[i];
+    h = fnvNum(n.id, h); h = fnvNum(n.x, h); h = fnvNum(n.z, h);
+  }
+  h = fnvNum(rEdges.length, h);
+  for (let i = 0; i < rEdges.length; i++) {
+    const e = rEdges[i];
+    h = fnvNum(e.id, h); h = fnvNum(e.a, h); h = fnvNum(e.b, h); h = fnvNum(e.width, h);
+    if (e.kind) h = fnv(e.kind, h);
+    const pts = e.pts || [];
+    h = fnvNum(pts.length, h);
+    for (let j = 0; j < pts.length; j++) {
+      const p = pts[j];
+      h = fnvNum(p.x, h); h = fnvNum(p.y, h); h = fnvNum(p.z, h);
+    }
+  }
+  h = fnvNum(rSettle.length, h);
+  for (let i = 0; i < rSettle.length; i++) {
+    const s = rSettle[i];
+    h = fnvNum(s.x, h); h = fnvNum(s.z, h); h = fnvNum(s.radius, h);
+  }
+  h = fnvNum(rFarms.length, h);
+  for (let i = 0; i < rFarms.length; i++) {
+    const f = rFarms[i];
+    h = fnvNum(f.x, h); h = fnvNum(f.z, h);
+  }
+  for (let i = 0; i < terrain.heights.length; i += 97) h = fnvNum(terrain.heights[i], h);
   const lotKeys = lots.keys();
+  h = fnvNum(lotKeys.length, h);
   for (let i = 0; i < lotKeys.length; i++) {
     const k = lotKeys[i];
     const comma = k.indexOf(',');
     const cx = Number(k.slice(0, comma));
     const cz = Number(k.slice(comma + 1));
-    h = fnv(k + JSON.stringify(lots.get(cx, cz)), h);
+    h = fnvNum(cx, h); h = fnvNum(cz, h);
+    const c = lots.get(cx, cz);
+    if (!c) continue;
+    const bs = c.buildings || [];
+    h = fnvNum(bs.length, h);
+    for (let j = 0; j < bs.length; j++) {
+      const b = bs[j];
+      h = fnvNum(b.x, h); h = fnvNum(b.z, h); h = fnvNum(b.hx, h); h = fnvNum(b.hz, h); h = fnvNum(b.h, h); h = fnvNum(b.yaw, h);
+    }
+    const ps = c.props || [];
+    h = fnvNum(ps.length, h);
+    for (let j = 0; j < ps.length; j++) {
+      const p = ps[j];
+      h = fnvNum(p.x, h); h = fnvNum(p.z, h); h = fnvNum(p.yaw, h);
+    }
+    const ts = c.trees || [];
+    h = fnvNum(ts.length, h);
+    for (let j = 0; j < ts.length; j++) {
+      const t = ts[j];
+      h = fnvNum(t.x, h); h = fnvNum(t.z, h); h = fnvNum(t.s, h);
+    }
   }
   return assemble(seed, detail, terrain, roads, lots, h.toString(16));
 }

@@ -237,9 +237,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
    * Manages detached rigid body panels (bumper, hood, doors, trunk, grille) with
    * gravity, ground bounce, friction, and clean per-vehicle or global disposal.
    */
+  const MAX_DEBRIS_SLOTS = 48;
+
   class DetachedDebrisManager {
-    constructor(scene) {
+    constructor(scene, maxSlots) {
       this.scene = scene || null;
+      this.maxEntries = Number.isFinite(maxSlots) && maxSlots > 0 ? Math.floor(maxSlots) : MAX_DEBRIS_SLOTS;
       this.entries = [];
       this.gravityScale = 1.0;
     }
@@ -268,7 +271,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         rot: { x: 0, y: 0, z: 0 },
         angVel: { x: safeFinite(av.x, 0), y: safeFinite(av.y, 0), z: safeFinite(av.z, 0) },
         halfExtents: he,
-        age: 0
+        age: 0,
+        asleep: false,
+        sleepTimer: 0
       };
 
       if (mesh) {
@@ -285,6 +290,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
       }
 
+      while (this.entries.length >= this.maxEntries) {
+        const evicted = this.entries.shift();
+        if (evicted) this._disposeEntry(evicted);
+      }
       this.entries.push(entry);
       return entry;
     }
@@ -298,6 +307,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       for (let i = 0; i < this.entries.length; i++) {
         const e = this.entries[i];
         e.age += stepDt;
+        if (e.asleep) continue;
         e.vel.y -= effGrav * stepDt;
 
         e.pos.x += e.vel.x * stepDt;
@@ -314,7 +324,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           if (gi && Number.isFinite(gi.height)) groundY = gi.height;
         }
         const minH = groundY + Math.max(0.08, e.halfExtents[1] * 0.7);
+        let onGround = false;
         if (e.pos.y < minH) {
+          onGround = true;
           e.pos.y = minH;
           if (e.vel.y < -1.1) {
             e.vel.y = -e.vel.y * 0.09;
@@ -334,6 +346,23 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           e.vel.z *= airDamp;
         }
 
+        if (onGround) {
+          const energySq = e.vel.x * e.vel.x + e.vel.y * e.vel.y + e.vel.z * e.vel.z
+            + e.angVel.x * e.angVel.x + e.angVel.y * e.angVel.y + e.angVel.z * e.angVel.z;
+          if (energySq < 1e-3) {
+            e.sleepTimer = (e.sleepTimer || 0) + stepDt;
+            if (e.sleepTimer >= 0.5) {
+              e.vel.x = 0; e.vel.y = 0; e.vel.z = 0;
+              e.angVel.x = 0; e.angVel.y = 0; e.angVel.z = 0;
+              e.asleep = true;
+            }
+          } else {
+            e.sleepTimer = 0;
+          }
+        } else {
+          e.sleepTimer = 0;
+        }
+
         if (e.mesh) {
           if (e.mesh.position && e.mesh.position.set) {
             e.mesh.position.set(e.pos.x, e.pos.y, e.pos.z);
@@ -350,7 +379,16 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         if (this.scene && typeof this.scene.remove === 'function') {
           this.scene.remove(e.mesh);
         }
-        if (e.mesh.geometry && typeof e.mesh.geometry.dispose === 'function') {
+        const disposedGeos = new Set();
+        if (typeof e.mesh.traverse === 'function') {
+          e.mesh.traverse(function (o) {
+            const g = o && o.geometry;
+            if (g && typeof g.dispose === 'function' && !disposedGeos.has(g) && !(g.userData && (g.userData.shared || g.userData._sharedCached))) {
+              disposedGeos.add(g);
+              g.dispose();
+            }
+          });
+        } else if (e.mesh.geometry && typeof e.mesh.geometry.dispose === 'function' && !(e.mesh.geometry.userData && (e.mesh.geometry.userData.shared || e.mesh.geometry.userData._sharedCached))) {
           e.mesh.geometry.dispose();
         }
       }
@@ -426,6 +464,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.angVel = { x: 0, y: 0, z: 0 };
 
       this.accumulator = 0;
+      this._nearbyColliders = [];
+      this._nearbyCollidersReady = false;
       this.zones = { FL: 0, FC: 0, FR: 0, ML: 0, MR: 0, RL: 0, RR: 0, ROOF: 0 };
       this._zoneDamageView = { FL: 0, FC: 0, FR: 0, ML: 0, MR: 0, RL: 0, RR: 0, RC: 0, ROOF: 0 };
       this.wheelDamage = [0, 0, 0, 0];
@@ -565,6 +605,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this._contactPeak = { FL: 0, FC: 0, FR: 0, ML: 0, MR: 0, RL: 0, RR: 0, ROOF: 0 };
       this._scrapeDmgCooldown = 0;
       this._reverseHoldTimer = 0;
+      this._brakeReleasedSinceStop = false;
+      this._lastInput = null;
       this._prevVRight = 0;
       this._prevThrottleForBackfire = 0;
       this._zoneDamageView.FL = 0;
@@ -718,6 +760,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
       this._scrapeDmgCooldown = 0;
       this._reverseHoldTimer = 0;
+      this._brakeReleasedSinceStop = false;
+      this._lastInput = null;
 
       if (this.debrisManager && typeof this.debrisManager.clearForVehicle === 'function') {
         this.debrisManager.clearForVehicle(this);
@@ -758,6 +802,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
       if (opts.transmissionMode === 'auto' || opts.transmissionMode === 'manual') {
         this.tuning.transmissionMode = opts.transmissionMode;
+        this.manualGearbox = (opts.transmissionMode === 'manual');
       }
       if (Number.isFinite(opts.rideHeightScale)) {
         this.tuning.rideHeightScale = clamp(opts.rideHeightScale, 0.62, 1.50);
@@ -807,9 +852,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         if (this.rpm > this.spec.redlineRpm * 0.50 && !this.engineSeized) {
           this._triggerBackfire();
         }
-      } else if (this.gear === 1 && Math.hypot(this.vel.x, this.vel.z) < 4.5) {
-        this.gear = -1;
-        this.shiftTimer = 0.16;
+      } else if (this.gear === 1) {
+        const vFwdNow = -(this.vel.x * Math.sin(this.yaw) + this.vel.z * Math.cos(this.yaw));
+        if (Math.abs(vFwdNow) < 1.5) {
+          this.gear = -1;
+          this.shiftTimer = 0.16;
+        }
       }
       return this.gear;
     }
@@ -1451,15 +1499,49 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.applyImpact(localPoint, worldImpulse, impactSpeedMs, worldPoint, isCarToCar);
     }
 
-    _resolveStaticColliders(track, prevX, prevZ) {
-      if (!track) return;
-      const colliders = (typeof track.collidersNear === 'function')
+    _filterNearbyColliders(track, pad) {
+      const out = this._nearbyColliders;
+      out.length = 0;
+      this._nearbyCollidersReady = true;
+      if (!track) return out;
+      const src = (typeof track.collidersNear === 'function')
         ? track.collidersNear(this.pos.x, this.pos.z)
         : track.colliders;
-      if (!colliders) return;
+      if (!src || src.length === 0) return out;
+      const cx = this.pos.x;
+      const cz = this.pos.z;
+      const r = pad;
+      for (let i = 0; i < src.length; i++) {
+        const col = src[i];
+        if (!col || !col.solid) continue;
+        const lim = r + col.hx + col.hz;
+        const dx = cx - col.cx;
+        const dz = cz - col.cz;
+        if (dx > lim || dx < -lim || dz > lim || dz < -lim) continue;
+        out.push(col);
+      }
+      return out;
+    }
+
+    _resolveStaticColliders(track, prevX, prevZ, prevY) {
+      if (!track) return;
+      const colliders = this._nearbyCollidersReady
+        ? this._nearbyColliders
+        : ((typeof track.collidersNear === 'function')
+          ? track.collidersNear(this.pos.x, this.pos.z)
+          : track.colliders);
       const s = this.spec;
-      const minY = this.pos.y - s.halfHeight;
-      const maxY = this.pos.y + s.halfHeight;
+      // A16: Dynamic Split-Half OBB shrinks to front half when splitInHalf === true
+      const activeHL = this.splitInHalf ? (s.halfLength * 0.52) : s.halfLength;
+      const obbShift = this.splitInHalf ? (s.halfLength * 0.48) : 0;
+      const fxCar = -Math.sin(this.yaw);
+      const fzCar = -Math.cos(this.yaw);
+      const obbX = this.pos.x + fxCar * obbShift;
+      const obbZ = this.pos.z + fzCar * obbShift;
+
+      let minY = this.pos.y - s.halfHeight;
+      let maxY = this.pos.y + s.halfHeight;
+      const prevBottom = Number.isFinite(prevY) ? (prevY - s.halfHeight) : minY;
 
       const hasPrev = Number.isFinite(prevX) && Number.isFinite(prevZ);
       const moveDx = hasPrev ? (this.pos.x - prevX) : 0;
@@ -1468,28 +1550,32 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const doSweep = hasPrev && moveDist > 0.2;
       const midX = doSweep ? (prevX + moveDx * 0.5) : this.pos.x;
       const midZ = doSweep ? (prevZ + moveDz * 0.5) : this.pos.z;
-      const maxStaticPen = Math.max(s.halfWidth, s.halfLength) * 1.5;
+      const midObbX = midX + fxCar * obbShift;
+      const midObbZ = midZ + fzCar * obbShift;
+      const maxStaticPen = Math.max(s.halfWidth, activeHL) * 1.5;
 
-      const reach = Math.hypot(s.halfWidth, s.halfLength) + (doSweep ? moveDist * 0.5 : 0);
-      for (let i = 0; i < colliders.length; i++) {
+      const reach = Math.hypot(s.halfWidth, activeHL) + (doSweep ? moveDist * 0.5 : 0);
+      if (colliders) for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         if (!c.solid) continue;
         // cheap reject before the box test: open-world lists hold hundreds of far buildings
         const lim = reach + c.hx + c.hz;
-        const ddx = this.pos.x - c.cx, ddz = this.pos.z - c.cz;
+        const ddx = obbX - c.cx, ddz = obbZ - c.cz;
         if (ddx > lim || ddx < -lim || ddz > lim || ddz < -lim) continue;
         // Vertical overlap check
-        if (maxY < c.cy - c.hy || minY > c.cy + c.hy) continue;
+        const boxTop = c.cy + c.hy;
+        const boxBot = c.cy - c.hy;
+        if (maxY < boxBot || minY > boxTop) continue;
 
         let hit = testOBB2D(
-          this.pos.x, this.pos.z, s.halfWidth, s.halfLength, this.yaw,
+          obbX, obbZ, s.halfWidth, activeHL, this.yaw,
           c.cx, c.cz, c.hx, c.hz, c.yaw || 0
         );
 
         // Swept midpoint CCD test prevents high-speed tunneling through thin walls & props
         if (!hit && doSweep) {
           hit = testOBB2D(
-            midX, midZ, s.halfWidth, s.halfLength, this.yaw,
+            midObbX, midObbZ, s.halfWidth, activeHL, this.yaw,
             c.cx, c.cz, c.hx, c.hz, c.yaw || 0
           );
           if (hit) {
@@ -1499,6 +1585,25 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
         if (!hit) continue;
 
+        // A17 + D17: 3D top-face static support — require prior elevation above top or horizontal overlap larger than vertical step
+        const carBottom = this.pos.y - s.halfHeight;
+        const vertStep = Math.max(0, boxTop - carBottom);
+        if (carBottom >= boxTop - 0.45 && this.vel.y <= 1.5 && (prevBottom >= boxTop - 0.25 || _satRes.pen > vertStep)) {
+          const impactVy = -this.vel.y;
+          this.pos.y = boxTop + s.halfHeight;
+          minY = this.pos.y - s.halfHeight;
+          maxY = this.pos.y + s.halfHeight;
+          if (this.vel.y < 0) this.vel.y = 0;
+          if (impactVy > 3.5) {
+            _worldPt.x = this.pos.x;
+            _worldPt.y = boxTop;
+            _worldPt.z = this.pos.z;
+            this._worldToLocal(_worldPt.x, _worldPt.y, _worldPt.z, _localPt);
+            this._applyContactImpact(_localPt, impactVy * s.mass * 0.5, impactVy * 0.65, _worldPt, false);
+          }
+          continue;
+        }
+
         let pen = _satRes.pen;
         let nx = _satRes.nx;
         let nz = _satRes.nz;
@@ -1506,7 +1611,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         // Guard against thin-wall center-crossing flip: roll back to swept midpoint on entry side
         if (doSweep && (moveDx * nx + moveDz * nz) > 0 && (c.hx < 0.75 || c.hz < 0.75) && pen > Math.min(c.hx, c.hz) * 0.5) {
           if (testOBB2D(
-            midX, midZ, s.halfWidth, s.halfLength, this.yaw,
+            midObbX, midObbZ, s.halfWidth, activeHL, this.yaw,
             c.cx, c.cz, c.hx, c.hz, c.yaw || 0
           )) {
             this.pos.x = midX;
@@ -1583,6 +1688,63 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           if (scrapeSpd >= 2.2) {
             this._scrapeDmgCooldown = 0.20;
             this._applyContactImpact(_localPt, scrapeSpd * s.mass * 0.65, scrapeSpd, _worldPt, false);
+          }
+        }
+      }
+
+      // A17: 4 roof-corner contact probes for realistic rollover support, scraping, and roof crush
+      if ((Math.abs(this.roll) > 0.65 || Math.abs(this.pitch) > 0.65) && typeof track.getGroundInfo === 'function') {
+        updateBasis(this.yaw, this.pitch, this.roll);
+        const roofX = s.halfWidth * 0.78;
+        const roofY = s.halfHeight;
+        const roofZ = activeHL * 0.58;
+        let maxPen = 0;
+        let hitCount = 0;
+        let hitLocalX = 0, hitLocalZ = 0;
+        let hitWorldX = this.pos.x, hitWorldY = this.pos.y, hitWorldZ = this.pos.z;
+        for (let ci = 0; ci < 4; ci++) {
+          const lx = (ci & 1) ? roofX : -roofX;
+          const lz = (ci < 2) ? -roofZ : roofZ;
+          const wx = this.pos.x + _basis.r00 * lx + _basis.r01 * roofY + _basis.r02 * lz;
+          const wy = this.pos.y + _basis.r10 * lx + _basis.r11 * roofY + _basis.r12 * lz;
+          const wz = this.pos.z + _basis.r20 * lx + _basis.r21 * roofY + _basis.r22 * lz;
+          const gi = track.getGroundInfo(wx, wz);
+          const gndY = (gi && Number.isFinite(gi.height)) ? gi.height : 0;
+          const penR = (gndY + 0.04) - wy;
+          if (penR > 0) {
+            hitCount++;
+            if (penR > maxPen) {
+              maxPen = penR;
+              hitLocalX = lx;
+              hitLocalZ = lz;
+              hitWorldX = wx;
+              hitWorldY = gndY + 0.04;
+              hitWorldZ = wz;
+            }
+          }
+        }
+        if (hitCount > 0) {
+          this.pos.y += Math.min(maxPen, 0.85);
+          const downV = -this.vel.y;
+          if (this.vel.y < 0) this.vel.y = Math.max(0, -this.vel.y * 0.06);
+          const roofDamp = 0.88;
+          this.vel.x *= roofDamp;
+          this.vel.z *= roofDamp;
+          this.angVel.x *= 0.85;
+          this.angVel.y *= 0.90;
+          this.angVel.z *= 0.85;
+          const roofImp = Math.min(s.mass * 12, (downV * 0.6 + maxPen * 6.0) * s.mass * 0.18);
+          this.angVel.x = clamp(this.angVel.x - hitLocalZ * roofImp / this.inertiaX * 0.15, -5.0, 5.0);
+          this.angVel.z = clamp(this.angVel.z + hitLocalX * roofImp / this.inertiaZ * 0.15, -5.0, 5.0);
+          if (downV > 2.2 && this._scrapeDmgCooldown <= 0) {
+            this._scrapeDmgCooldown = 0.22;
+            _localPt.x = hitLocalX;
+            _localPt.y = roofY;
+            _localPt.z = hitLocalZ;
+            _worldPt.x = hitWorldX;
+            _worldPt.y = hitWorldY;
+            _worldPt.z = hitWorldZ;
+            this._applyContactImpact(_localPt, downV * s.mass * 0.55, downV, _worldPt, false);
           }
         }
       }
@@ -1663,7 +1825,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
     }
 
-    _substep(dt, controls, track, otherVehicles) {
+    _substep(dt, controls, track, otherVehicles, skipInternalCarCollisions) {
+      this._lastInput = controls || null;
       const s = this.spec;
       const throttle = clamp(safeFinite(controls.throttle, 0), 0, 1);
       const brake = clamp(safeFinite(controls.brake, 0), 0, 1);
@@ -1733,6 +1896,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       let groundedCount = 0;
       let primarySurface = this.surface;
       const maxRay = s.restLength + s.wheelRadius;
+      const staticColliders = track
+        ? (this._nearbyCollidersReady ? this._nearbyColliders : this._filterNearbyColliders(track, absSpeed * dt + 8.0))
+        : null;
 
       for (let i = 0; i < 4; i++) {
         const hp = this.wheelHardpoints[i];
@@ -1749,6 +1915,28 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
             gHeight = safeFinite(gi.height, 0);
             gGrip = safeFinite(gi.grip, 0.98);
             gSurface = gi.surface || 'concrete';
+          }
+        }
+        // B14: Include static collider top surfaces (boxTop) in wheel raycast so wheels stay grounded on ramps/containers/decks
+        if (staticColliders) {
+          for (let ci = 0; ci < staticColliders.length; ci++) {
+            const col = staticColliders[ci];
+            if (!col || !col.solid) continue;
+            const boxTop = col.cy + col.hy;
+            if (boxTop <= gHeight || boxTop > wy + 0.45) continue;
+            const dcx = wx - col.cx;
+            const dcz = wz - col.cz;
+            const lim = col.hx + col.hz;
+            if (dcx > lim || dcx < -lim || dcz > lim || dcz < -lim) continue;
+            const cyaw = (col.cosYaw !== undefined) ? col.cosYaw : Math.cos(col.yaw || 0);
+            const syaw = (col.sinYaw !== undefined) ? col.sinYaw : Math.sin(col.yaw || 0);
+            const lx = dcx * cyaw + dcz * syaw;
+            const lz = -dcx * syaw + dcz * cyaw;
+            if (Math.abs(lx) <= col.hx && Math.abs(lz) <= col.hz) {
+              gHeight = boxTop;
+              gGrip = Math.max(gGrip, 0.94);
+              gSurface = col.surface || 'concrete';
+            }
           }
         }
 
@@ -1861,11 +2049,20 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       // 2. Automatic or Manual 5-Speed + Reverse Transmission & Engine RPM
       if (this.shiftTimer > 0) this.shiftTimer -= dt;
-      const isManual = this.tuning.transmissionMode === 'manual';
+      const isManual = Boolean(this.manualGearbox || (this.tuning && this.tuning.transmissionMode === 'manual'));
+      const invertReversePedals = !isManual && this.gear === -1;
       if (!isManual) {
+        if (vFwd > 0.5) {
+          this._brakeReleasedSinceStop = false;
+          this._reverseHoldTimer = 0;
+        } else if (vFwd < 0.35 && brake < 0.08) {
+          this._brakeReleasedSinceStop = true;
+          this._reverseHoldTimer = 0;
+        }
         if (vFwd < 0.35 && brake > 0.15 && throttle < 0.05) {
+          const isFlatGround = Math.abs(this.pitch || 0) < 0.08;
           this._reverseHoldTimer += dt;
-          if (this._reverseHoldTimer >= 0.22 || vFwd < -0.25) {
+          if (this._brakeReleasedSinceStop || (isFlatGround && this._reverseHoldTimer >= 0.55) || vFwd < -0.35) {
             this.gear = -1;
           }
         } else {
@@ -1903,14 +2100,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
 
       const ratioIdx = this.gear === -1 ? 0 : (this.gear + 1);
-      const gearRatio = s.gearRatios[ratioIdx] || s.gearRatios[2];
+      const gearRatio = s.gearRatios[ratioIdx] ?? 0;
       const wheelRpm = (Math.abs(vFwd) / (2 * Math.PI * s.wheelRadius)) * 60;
       const drivenRpm = wheelRpm * Math.abs(gearRatio) * s.finalDrive;
 
       if (this.engineSeized) {
         this.rpm = Math.max(0, this.rpm - 4500 * dt);
       } else {
-        const revDrive = this.gear === -1 ? brake : throttle;
+        const revDrive = invertReversePedals ? brake : throttle;
         if (this.driveshaftBroken) {
           // Snapped driveshaft disconnects load — engine revs freely to redline on throttle
           const freeRpm = clamp(s.idleRpm + revDrive * (s.redlineRpm - s.idleRpm), s.idleRpm * 0.85, s.redlineRpm);
@@ -1935,7 +2132,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           : 1.0;
         const sputter = (this.engineHealth < 0.35) ? (0.65 + 0.35 * Math.sin(this.rpm * 0.05)) : 1.0;
         const healthFactor = (0.08 + 0.92 * this.engineHealth) * sputter;
-        const driveInput = this.gear === -1 ? brake : Math.max(throttle, this.nitroActive ? 1.0 : 0);
+        const driveInput = invertReversePedals ? brake : Math.max(throttle, this.nitroActive ? 1.0 : 0);
         // Rev-limiter fuel cut in manual mode near redline
         this._revLimiterCut = isManual && this.rpm >= s.redlineRpm * 0.985 && Math.sin(this._simTime * 58.0) > 0;
         const limiterMult = this._revLimiterCut ? 0.08 : 1.0;
@@ -1956,7 +2153,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           this.turboBoost = Math.max(0, this.turboBoost - dt * 4.0);
         }
         const nitroMult = this.nitroActive ? 1.68 : 1.0;
-        engineTorque = s.maxTorque * this.tuning.powerScale * swapMult * torqueCurve * driveInput * thermalDerate * healthFactor * nitroMult * limiterMult;
+        const clutchEngage = this.shiftTimer > 0 ? 0.08 : 1.0;
+        engineTorque = s.maxTorque * this.tuning.powerScale * swapMult * torqueCurve * driveInput * thermalDerate * healthFactor * nitroMult * limiterMult * clutchEngage;
       }
 
       const driveForceTotal = this.driveshaftBroken
@@ -1968,7 +2166,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         ? clamp(1.0 - 0.55 * ((this.brakeTemp - 340.0) / 300.0), 0.45, 1.0)
         : 1.0;
       this.brakeFade = brakeFade;
-      const effBrakeForce = s.brakeForce * brakeFade * (this.gear === -1 ? throttle : brake);
+      const effBrakeForce = s.brakeForce * brakeFade * (invertReversePedals ? throttle : brake);
 
       // 3. Per-Wheel Tire Forces (Longitudinal + Lateral Friction Circle)
       let sumFx = 0;
@@ -1992,10 +2190,29 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         wvs.camber = wDmg * 0.42 * hp.side;
         wvs.toe = wDmg * 0.28 * hp.side;
         const wheelJammed = wDmg > 0.72;
-        wvs.angularVelocity = (wheelJammed || (handbrake > 0.5 && !hp.isFront)) ? 0 : (vFwd / s.wheelRadius);
+        const isDrivenWheel = (s.drive === 'AWD') || !hp.isFront;
+        const drivenShare = s.drive === 'AWD' ? (hp.isFront ? 0.225 : 0.275) : (hp.isFront ? 0 : 0.5);
+        const frontBias = s.brakeBiasFront || 0.64;
+        const wheelBrakeShare = hp.isFront ? (frontBias * 0.5) : ((1.0 - frontBias) * 0.5);
 
         if (this.wheelDetached[i] || !this.wheelGrounded[i] || fn <= 0) {
           this.wheelSkid[i] = 0;
+          if (wheelJammed || (handbrake > 0.5 && !hp.isFront)) {
+            wvs.angularVelocity = 0;
+          } else if (this.wheelDetached[i]) {
+            wvs.angularVelocity *= Math.max(0, 1 - dt * 3.0);
+          } else {
+            const airDrive = isDrivenWheel ? (driveForceTotal * drivenShare * s.wheelRadius) : 0;
+            const airBrake = effBrakeForce * wheelBrakeShare * s.wheelRadius;
+            let om = (wvs.angularVelocity || 0) + (airDrive / 1.45) * dt;
+            if (airBrake > 1) {
+              const dec = (airBrake / 1.45) * dt;
+              om = Math.abs(om) <= dec ? 0 : (om - Math.sign(om) * dec);
+            } else {
+              om *= Math.max(0, 1 - dt * 0.85);
+            }
+            wvs.angularVelocity = clamp(om, -180, 180);
+          }
           continue;
         }
 
@@ -2027,8 +2244,6 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         } else if (!hp.isFront) {
           fLong += driveForceTotal * 0.5;
         }
-        const frontBias = s.brakeBiasFront || 0.64;
-        const wheelBrakeShare = hp.isFront ? (frontBias * 0.5) : ((1.0 - frontBias) * 0.5);
         let brakeMag = effBrakeForce * wheelBrakeShare;
         const axleGripBonus = hp.isFront ? 1.48 : 1.38;
         const maxGripF = fn * mu * axleGripBonus;
@@ -2084,6 +2299,29 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
         this.wheelSkid[i] = clamp(wSlip, 0, 1);
         if (wSlip > maxSlip) maxSlip = wSlip;
+
+        // B15: Integrate wheel angularVelocity with burnout torque & brake lockup
+        if (wheelJammed || (handbrake > 0.5 && !hp.isFront)) {
+          wvs.angularVelocity = 0;
+        } else {
+          const rollOmega = vLong / s.wheelRadius;
+          const wheelDriveF = isDrivenWheel ? (driveForceTotal * drivenShare) : 0;
+          const wheelInertia = Math.max(0.8, s.mass * 0.0012 * s.wheelRadius * s.wheelRadius * 4.0);
+          const lockedByBrake = brakeMag > maxGripF * 0.88 && effBrakeForce > s.brakeForce * 0.45 && (!this.tuning.absEnabled || absSpeed <= 2.5);
+          if (lockedByBrake) {
+            const dec = Math.max(45, (brakeMag * s.wheelRadius) / wheelInertia) * dt;
+            const curOm = wvs.angularVelocity || 0;
+            wvs.angularVelocity = Math.abs(curOm) <= dec ? 0 : (curOm - Math.sign(curOm) * dec);
+          } else if (isDrivenWheel && Math.abs(wheelDriveF) > maxGripF * 0.92 && Math.abs(driveForceTotal) > 120) {
+            const excessF = wheelDriveF - Math.sign(wheelDriveF) * maxGripF * 0.82;
+            const spinAlpha = (excessF * s.wheelRadius) / wheelInertia;
+            const targetSpin = clamp((wvs.angularVelocity || rollOmega) + spinAlpha * dt, -180, 180);
+            wvs.angularVelocity = targetSpin;
+          } else {
+            const curOm = Number.isFinite(wvs.angularVelocity) ? wvs.angularVelocity : rollOmega;
+            wvs.angularVelocity = clamp(curOm + (rollOmega - curOm) * Math.min(1, dt * 18.0), -180, 180);
+          }
+        }
 
         const fxW = wFwdX * fLong + wRightX * fLat;
         const fzW = wFwdZ * fLong + wRightZ * fLat;
@@ -2168,8 +2406,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       // Real rollover-capable angular integration aligned to terrain slope normal on ramps/hills:
       let targetPitch = 0;
       let targetRoll = 0;
+      let gSlopeCached = null;
       if (groundedCount >= 2 && track && typeof track.getGroundInfo === 'function') {
         const gSlope = track.getGroundInfo(this.pos.x, this.pos.z);
+        gSlopeCached = gSlope;
         if (gSlope && gSlope.normal) {
           const gnx = safeFinite(gSlope.normal.x, 0);
           const gny = Math.max(0.25, safeFinite(gSlope.normal.y, 1));
@@ -2205,6 +2445,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.angVel.z = clamp(this.angVel.z + (tauRoll / this.inertiaZ - rollRestore - this.angVel.z * (isUpright ? 7.8 : 2.0)) * dt, -6.5, 6.5);
 
       const prevX = this.pos.x;
+      const prevY = this.pos.y;
       const prevZ = this.pos.z;
       this.pos.x += this.vel.x * dt;
       this.pos.y += this.vel.y * dt;
@@ -2217,7 +2458,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       // Chassis belly / roof / side ground contact + hard landing structural damage
       let gCenterHeight = 0;
       if (track && typeof track.getGroundInfo === 'function') {
-        const gCenter = track.getGroundInfo(this.pos.x, this.pos.z);
+        const dispX = this.pos.x - prevX;
+        const dispZ = this.pos.z - prevZ;
+        const gCenter = (gSlopeCached && (dispX * dispX + dispZ * dispZ) < 0.0625)
+          ? gSlopeCached
+          : track.getGroundInfo(this.pos.x, this.pos.z);
         gCenterHeight = gCenter ? safeFinite(gCenter.height, 0) : 0;
         this.groundHeight = gCenterHeight;
         const rolledOverNow = Math.abs(this.roll) > 1.05 || Math.abs(this.pitch) > 0.95;
@@ -2312,8 +2557,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       // 5. Static Colliders & Car-to-Car OBB Collisions
       updateBasis(this.yaw, this.pitch, this.roll);
-      this._resolveStaticColliders(track, prevX, prevZ);
-      this._resolveCarCollisions(otherVehicles);
+      this._resolveStaticColliders(track, prevX, prevZ, prevY);
+      if (!skipInternalCarCollisions) this._resolveCarCollisions(otherVehicles);
 
       // 6. Physical Hinge Spring-Damper Dynamics (hood wind lift, door lateral swing, trunk bounce)
       const latAccel = clamp((vRight - this._prevVRight) / Math.max(dt, 1e-4), -25, 25);
@@ -2373,9 +2618,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this._updateThermal(dt, throttle, brake, absSpeed);
     }
 
-    step(rawDt, controls, track, otherVehicles) {
+    step(rawDt, controls, track, otherVehicles, opts) {
       const clampedDt = clamp(safeFinite(rawDt, 0), 0, MAX_FRAME_DT);
       const ctrl = controls || _defaultControls;
+      const skipInternalCarCollisions = Boolean(opts && opts.skipInternalCarCollisions);
 
       this.lastEvents.length = 0;
       this.suspensionImpulse = 0;
@@ -2383,6 +2629,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.accumulator += clampedDt;
       let steps = 0;
       const safeHalf = Math.max(0.25, this.spec.halfWidth * 0.5);
+      if (this.accumulator >= FIXED_DT && track) {
+        const frameSpeed = Math.hypot(this.vel.x, this.vel.z);
+        this._filterNearbyColliders(track, frameSpeed * clampedDt + 8.0);
+      }
       while (this.accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
         // Adaptive substepping at high speeds (>35 m/s or displacement > halfWidth * 0.5) prevents CCD tunneling
         const speedNow = Math.hypot(this.vel.x, this.vel.z);
@@ -2391,16 +2641,17 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           ? clamp(Math.ceil(travel / safeHalf), 2, _MAX_ADAPTIVE_SUBSTEPS)
           : 1;
         if (nSub === 1) {
-          this._substep(FIXED_DT, ctrl, track, otherVehicles);
+          this._substep(FIXED_DT, ctrl, track, otherVehicles, skipInternalCarCollisions);
         } else {
           const subDt = FIXED_DT / nSub;
           for (let sIdx = 0; sIdx < nSub; sIdx++) {
-            this._substep(subDt, ctrl, track, otherVehicles);
+            this._substep(subDt, ctrl, track, otherVehicles, skipInternalCarCollisions);
           }
         }
         this.accumulator -= FIXED_DT;
         steps++;
       }
+      this._nearbyCollidersReady = false;
 
       if (this.visuals) {
         this._syncVisualTransform();
@@ -2428,6 +2679,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           this._thermalPayload.coolantTemp = this.coolantTemp;
           this._thermalPayload.oilTemp = this.oilTemp;
           this._thermalPayload.brakeTemp = this.brakeTemp;
+          this._thermalPayload.speedMs = speedMs;
+          this._thermalPayload.tireSlip = this.tireSlip;
           this.visuals.updateThermalTint(this._thermalPayload);
         }
       }
@@ -2569,32 +2822,99 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     const sA = simA.spec;
     const sB = simB.spec;
 
+    // A16: Dynamic Split-Half OBB shrinks to front half when splitInHalf === true
+    const hlA = simA.splitInHalf ? (sA.halfLength * 0.52) : sA.halfLength;
+    const shiftA = simA.splitInHalf ? (sA.halfLength * 0.48) : 0;
+    const axPos = simA.pos.x - Math.sin(simA.yaw) * shiftA;
+    const azPos = simA.pos.z - Math.cos(simA.yaw) * shiftA;
+
+    const hlB = simB.splitInHalf ? (sB.halfLength * 0.52) : sB.halfLength;
+    const shiftB = simB.splitInHalf ? (sB.halfLength * 0.48) : 0;
+    const bxPos = simB.pos.x - Math.sin(simB.yaw) * shiftB;
+    const bzPos = simB.pos.z - Math.cos(simB.yaw) * shiftB;
+
     // Cheap XZ broadphase reject before SAT
-    const reachSum = sA.halfWidth + sA.halfLength + sB.halfWidth + sB.halfLength;
-    const bdx = simA.pos.x - simB.pos.x;
-    const bdz = simA.pos.z - simB.pos.z;
+    const reachSum = sA.halfWidth + hlA + sB.halfWidth + hlB;
+    const bdx = axPos - bxPos;
+    const bdz = azPos - bzPos;
     if (bdx > reachSum || bdx < -reachSum || bdz > reachSum || bdz < -reachSum) return false;
 
     // Vertical overlap check
-    if (simA.pos.y + sA.halfHeight < simB.pos.y - sB.halfHeight ||
-        simA.pos.y - sA.halfHeight > simB.pos.y + sB.halfHeight) return false;
+    const dy = simA.pos.y - simB.pos.y;
+    const sumH = sA.halfHeight + sB.halfHeight;
+    const penY = sumH - Math.abs(dy);
+    if (penY <= 0) return false;
 
     if (!testOBB2D(
-      simA.pos.x, simA.pos.z, sA.halfWidth, sA.halfLength, simA.yaw,
-      simB.pos.x, simB.pos.z, sB.halfWidth, sB.halfLength, simB.yaw
+      axPos, azPos, sA.halfWidth, hlA, simA.yaw,
+      bxPos, bzPos, sB.halfWidth, hlB, simB.yaw
     )) return false;
 
     const invMA = 1.0 / sA.mass;
     const invMB = 1.0 / sB.mass;
     const invSum = invMA + invMB;
+    const ratioA = invMA / invSum;
+    const ratioB = invMB / invSum;
+
+    // A16: Vertical Y-axis contact support (enables monster99 climbing / roof-crushing sedan90)
+    const minHeight = Math.min(sA.halfHeight, sB.halfHeight);
+    if (Math.abs(dy) > minHeight * 0.55 && (penY < _satRes.pen * 1.2 || Math.abs(dy) > sumH * 0.62)) {
+      const ny = dy >= 0 ? 1 : -1;
+      const clampedPenY = Math.min(penY, sumH * 0.6);
+      simA.pos.y += ny * clampedPenY * ratioA;
+      simB.pos.y -= ny * clampedPenY * ratioB;
+
+      const vRelY = (simA.vel.y - simB.vel.y) * ny;
+      const topSim = ny > 0 ? simA : simB;
+      const botSim = ny > 0 ? simB : simA;
+      const topS = topSim.spec;
+      const botS = botSim.spec;
+      if (vRelY < 0) {
+        const absVY = Math.abs(vRelY);
+        const jY = clamp(-(1 + 0.05) * vRelY / invSum, 0, Math.max(sA.mass, sB.mass) * 45);
+        simA.vel.y = clamp(simA.vel.y + ny * jY * invMA, -28, 28);
+        simB.vel.y = clamp(simB.vel.y - ny * jY * invMB, -28, 28);
+
+        // Horizontal roof-to-chassis friction drag
+        const rvxH = simA.vel.x - simB.vel.x;
+        const rvzH = simA.vel.z - simB.vel.z;
+        const fScale = Math.min(0.35, jY * 0.00018);
+        simA.vel.x -= rvxH * fScale * ratioA;
+        simA.vel.z -= rvzH * fScale * ratioA;
+        simB.vel.x += rvxH * fScale * ratioB;
+        simB.vel.z += rvzH * fScale * ratioB;
+
+        // 3D pitch/roll torque from horizontal offset on roof contact
+        const cOffX = (topSim.pos.x - botSim.pos.x) * 0.5;
+        const cOffZ = (topSim.pos.z - botSim.pos.z) * 0.5;
+        const topCy = Math.cos(topSim.yaw), topSy = Math.sin(topSim.yaw);
+        const locX = cOffX * topCy - cOffZ * topSy;
+        const locZ = cOffX * topSy + cOffZ * topCy;
+        topSim.angVel.x = clamp(topSim.angVel.x - locZ * jY * 0.16 / topSim.inertiaX, -5.5, 5.5);
+        topSim.angVel.z = clamp(topSim.angVel.z + locX * jY * 0.16 / topSim.inertiaZ, -5.5, 5.5);
+
+        // Roof crush deformation on lower vehicle when upper vehicle lands or outweighs it
+        const massRatio = topS.mass / Math.max(1, botS.mass);
+        if (absVY > 1.2 || massRatio > 1.35) {
+          const crushSpd = Math.max(absVY, massRatio > 1.35 ? 3.5 * massRatio : 0);
+          _worldPt.x = (simA.pos.x + simB.pos.x) * 0.5;
+          _worldPt.y = botSim.pos.y + botS.halfHeight;
+          _worldPt.z = (simA.pos.z + simB.pos.z) * 0.5;
+          _localPt.x = 0;
+          _localPt.y = botS.halfHeight;
+          _localPt.z = 0;
+          botSim._applyContactImpact(_localPt, Math.max(jY, crushSpd * topS.mass * 0.45), crushSpd, _worldPt, true);
+        }
+      }
+      return true;
+    }
+
     const nx = _satRes.nx;
     const nz = _satRes.nz;
 
     // Clamped mass-weighted equal-and-opposite positional separation
-    const maxSep = Math.max(sA.halfWidth + sB.halfWidth, sA.halfLength + sB.halfLength) * 0.75;
+    const maxSep = Math.max(sA.halfWidth + sB.halfWidth, hlA + hlB) * 0.75;
     const pen = Math.min(_satRes.pen, maxSep);
-    const ratioA = invMA / invSum;
-    const ratioB = invMB / invSum;
     simA.pos.x += nx * pen * ratioA;
     simA.pos.z += nz * pen * ratioA;
     simB.pos.x -= nx * pen * ratioB;
@@ -2602,15 +2922,18 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
     // Symmetric contact point midpoint between A's face (-n) and B's opposing face (+n)
     computeFaceContactB(
-      simA.pos.x, simA.pos.z, sA.halfWidth, sA.halfLength, simA.yaw,
-      simB.pos.x, simB.pos.z, sB.halfWidth, sB.halfLength, simB.yaw,
+      axPos + nx * pen * ratioA, azPos + nz * pen * ratioA, sA.halfWidth, hlA, simA.yaw,
+      bxPos - nx * pen * ratioB, bzPos - nz * pen * ratioB, sB.halfWidth, hlB, simB.yaw,
       nx, nz, _contactPtB
     );
     const cx = (_satRes.cx + _contactPtB.x) * 0.5;
     const cz = (_satRes.cz + _contactPtB.z) * 0.5;
+    const minOverlapY = Math.max(simA.pos.y - sA.halfHeight, simB.pos.y - sB.halfHeight);
+    const maxOverlapY = Math.min(simA.pos.y + sA.halfHeight, simB.pos.y + sB.halfHeight);
+    const cy = clamp((simA.pos.y + simB.pos.y) * 0.5, minOverlapY, maxOverlapY);
 
-    const rxA = cx - simA.pos.x, rzA = cz - simA.pos.z;
-    const rxB = cx - simB.pos.x, rzB = cz - simB.pos.z;
+    const rxA = cx - simA.pos.x, ryA = cy - simA.pos.y, rzA = cz - simA.pos.z;
+    const rxB = cx - simB.pos.x, ryB = cy - simB.pos.y, rzB = cz - simB.pos.z;
 
     // Contact-point relative velocity including yaw angular velocity
     const vAx = simA.vel.x + simA.angVel.y * rzA;
@@ -2655,9 +2978,30 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       simA.angVel.y = clamp(simA.angVel.y + torqueA / simA.inertiaY, -6.5, 6.5);
       simB.angVel.y = clamp(simB.angVel.y - torqueB / simB.inertiaY, -6.5, 6.5);
 
+      // A16: 3D (r x J) pitch and roll torque from contact height offset & bumper-vs-CG lever arm
+      const jWx = nx * j + tx * jT;
+      const jWz = nz * j + tz * jT;
+      const effRyA = Math.abs(ryA) > 0.04 ? ryA : -sA.halfHeight * 0.22;
+      const effRyB = Math.abs(ryB) > 0.04 ? ryB : -sB.halfHeight * 0.22;
+      const tauWxA = effRyA * jWz;
+      const tauWzA = -effRyA * jWx;
+      const cYA = Math.cos(simA.yaw), sYA = Math.sin(simA.yaw);
+      const pitchTauA = (tauWxA * cYA - tauWzA * sYA) * 0.32;
+      const rollTauA = (tauWxA * sYA + tauWzA * cYA) * 0.32;
+      simA.angVel.x = clamp(simA.angVel.x + pitchTauA / simA.inertiaX, -5.5, 5.5);
+      simA.angVel.z = clamp(simA.angVel.z + rollTauA / simA.inertiaZ, -5.5, 5.5);
+
+      const tauWxB = effRyB * (-jWz);
+      const tauWzB = -effRyB * (-jWx);
+      const cYB = Math.cos(simB.yaw), sYB = Math.sin(simB.yaw);
+      const pitchTauB = (tauWxB * cYB - tauWzB * sYB) * 0.32;
+      const rollTauB = (tauWxB * sYB + tauWzB * cYB) * 0.32;
+      simB.angVel.x = clamp(simB.angVel.x + pitchTauB / simB.inertiaX, -5.5, 5.5);
+      simB.angVel.z = clamp(simB.angVel.z + rollTauB / simB.inertiaZ, -5.5, 5.5);
+
       // Mutual plastic deformation at shared world contact point
       _worldPt.x = cx;
-      _worldPt.y = (simA.pos.y + simB.pos.y) * 0.5;
+      _worldPt.y = cy;
       _worldPt.z = cz;
 
       updateBasis(simA.yaw, simA.pitch, simA.roll);

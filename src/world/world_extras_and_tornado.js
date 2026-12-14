@@ -85,24 +85,37 @@ import { clamp } from '../shared/math.js';
       debrisPuffs: []
     };
 
+    function makePSXOpaque(opts) {
+      if (registry.PSXPipeline && typeof registry.PSXPipeline.makePSXMaterial === 'function') {
+        return registry.PSXPipeline.makePSXMaterial(opts);
+      }
+      return new THREE.MeshLambertMaterial(opts || {});
+    }
+    function applyPSXDither(mat, tag) {
+      if (mat && registry.PSXPipeline && typeof registry.PSXPipeline.applyPSXDitherToMaterial === 'function') {
+        registry.PSXPipeline.applyPSXDitherToMaterial(mat, tag);
+      }
+      return mat;
+    }
+
     if (group && typeof THREE !== 'undefined') {
       const tGroup = new THREE.Group();
       tGroup.visible = false;
-      const puffMat = new THREE.MeshBasicMaterial({
+      const puffMat = applyPSXDither(new THREE.MeshBasicMaterial({
         map: dustTex,
         transparent: true,
         opacity: 0.56,
         depthWrite: false,
         side: THREE.DoubleSide
-      });
-      const darkMat = new THREE.MeshBasicMaterial({
+      }), 'tornado_puff');
+      const darkMat = applyPSXDither(new THREE.MeshBasicMaterial({
         map: dustTex,
         color: 0x625e58,
         transparent: true,
         opacity: 0.48,
         depthWrite: false,
         side: THREE.DoubleSide
-      });
+      }), 'tornado_dark');
 
       // 18 stacked volumetric swirling cloud rings forming a tall twisting PSX funnel
       for (let i = 0; i < 18; i++) {
@@ -128,9 +141,9 @@ import { clamp } from '../shared/math.js';
 
     // --- 2. Police Spike Strips ---
     const spikeStrips = [];
-    const spikeMat = (typeof THREE !== 'undefined') ? new THREE.MeshLambertMaterial({ color: 0x26292e }) : null;
-    const toothMat = (typeof THREE !== 'undefined') ? new THREE.MeshLambertMaterial({ color: 0xd8dce0 }) : null;
-    const stripeMat = (typeof THREE !== 'undefined') ? new THREE.MeshLambertMaterial({ color: 0xdba822 }) : null;
+    const spikeMat = (typeof THREE !== 'undefined') ? makePSXOpaque({ color: 0x26292e }) : null;
+    const toothMat = (typeof THREE !== 'undefined') ? makePSXOpaque({ color: 0xd8dce0 }) : null;
+    const stripeMat = (typeof THREE !== 'undefined') ? makePSXOpaque({ color: 0xdba822 }) : null;
 
     function addSpikeStrip(cx, cz, yaw, length) {
       const len = length || 6.4;
@@ -165,15 +178,15 @@ import { clamp } from '../shared/math.js';
     const props = [];
     const geysers = [];
     const propMats = (typeof THREE !== 'undefined') ? {
-      pole: new THREE.MeshLambertMaterial({ color: 0x626a72 }),
-      cone: new THREE.MeshLambertMaterial({ color: 0xe65c1e }),
-      crate: new THREE.MeshLambertMaterial({ color: 0x9c7244 }),
-      fence: new THREE.MeshLambertMaterial({ color: 0x8b6a44 }),
-      hydrant: new THREE.MeshLambertMaterial({ color: 0xc82822 }),
-      sign: new THREE.MeshLambertMaterial({ color: 0xd9aa24 }),
-      redLamp: new THREE.MeshLambertMaterial({ color: 0xff2820, emissive: 0xcc1812, emissiveIntensity: 1.4 }),
-      greenLamp: new THREE.MeshLambertMaterial({ color: 0x26d858, emissive: 0x18a840, emissiveIntensity: 1.4 }),
-      geyser: new THREE.MeshBasicMaterial({ map: waterTex, transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide })
+      pole: makePSXOpaque({ color: 0x626a72 }),
+      cone: makePSXOpaque({ color: 0xe65c1e }),
+      crate: makePSXOpaque({ color: 0x9c7244 }),
+      fence: makePSXOpaque({ color: 0x8b6a44 }),
+      hydrant: makePSXOpaque({ color: 0xc82822 }),
+      sign: makePSXOpaque({ color: 0xd9aa24 }),
+      redLamp: makePSXOpaque({ color: 0xff2820, emissive: 0xcc1812, emissiveIntensity: 1.4 }),
+      greenLamp: makePSXOpaque({ color: 0x26d858, emissive: 0x18a840, emissiveIntensity: 1.4 }),
+      geyser: applyPSXDither(new THREE.MeshBasicMaterial({ map: waterTex, transparent: true, opacity: 0.72, depthWrite: false, side: THREE.DoubleSide }), 'hydrant_geyser')
     } : null;
 
     function addProp(type, x, z, yaw) {

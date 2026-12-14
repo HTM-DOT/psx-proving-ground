@@ -29,6 +29,28 @@ const key = (i, j) => (i + 1000) * 4096 + (j + 1000);
  * @param {{edges:any[], settlements:any[]}} roads
  * @param {{size:number, get(cx:number, cz:number):any}} lots
  */
+/** A34: Sample terrain-gradient surface normal at (x, z) via central differences. */
+export function sampleSurfaceNormal(ground, x, z, out) {
+  const H = typeof ground === 'function' ? ground : (ground && ground.sampleHeight);
+  const res = out || [0, 1, 0];
+  if (!H) {
+    if (Array.isArray(res)) { res[0] = 0; res[1] = 1; res[2] = 0; }
+    else { res.x = 0; res.y = 1; res.z = 0; }
+    return res;
+  }
+  const e = 0.6;
+  const hx0 = H(x - e, z), hx1 = H(x + e, z);
+  const hz0 = H(x, z - e), hz1 = H(x, z + e);
+  const nx = hx0 - hx1, ny = 2 * e, nz = hz0 - hz1;
+  const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+  if (Array.isArray(res)) {
+    res[0] = nx * inv; res[1] = ny * inv; res[2] = nz * inv;
+  } else {
+    res.x = nx * inv; res.y = ny * inv; res.z = nz * inv;
+  }
+  return res;
+}
+
 export function makeGround(terrain, roads, lots) {
   const segs = [];
   const cells = new Map();
@@ -136,24 +158,13 @@ export function makeGround(terrain, roads, lots) {
     return Math.max(0.05, absY - sampleHeight(x, z));
   }
 
-  function inField(x, z) {
-    const c = lots.get(Math.floor(x / lots.size), Math.floor(z / lots.size));
-    if (!c) return false;
-    for (const f of c.fields) {
-      const co = Math.cos(-f.yaw), si = Math.sin(-f.yaw), dx = x - f.x, dz = z - f.z;
-      if (Math.abs(co * dx - si * dz) <= f.hx && Math.abs(si * dx + co * dz) <= f.hz) return true;
-    }
-    return false;
-  }
-
   function surfaceAfterRoad(x, z, base) {
     if (rSeg && rD <= rSeg.hw) return PAVED[rSeg.kind] ? 'asphalt' : 'dirt';
     if (base < 0) return 'water';
     if (rSeg && rD <= rSeg.hw + 2.5 && (rSeg.kind === 'street' || rSeg.kind === 'avenue')) return 'concrete';
     if (base < 3) return 'sand';
     for (const s of paved) if (Math.hypot(x - s.x, z - s.z) < s.radius) return 'concrete';
-    if (inField(x, z)) return 'dirt';
-    return 'dirt'; // grass and meadow drive like dirt
+    return 'dirt'; // grass, fields, and meadow drive like dirt
   }
 
   function sampleSurface(x, z) {
@@ -173,11 +184,11 @@ export function makeGround(terrain, roads, lots) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
     const h = rW > 0 ? base + (rY - base) * rW : base;
+    if (rSeg && rD <= rSeg.hw) return h + roadLiftFor(rSeg.kind);
     const porchY = porchAbsHeightAt(x, z);
     if (Number.isFinite(porchY)) return porchY;
     if (!rSeg) return h;
     const roadLift = roadLiftFor(rSeg.kind);
-    if (rD <= rSeg.hw) return h + roadLift;
     const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
     const shoulder = rD - rSeg.hw;
     if (curb > 0) return h + chamferedCurbLift(roadLift, curb, shoulder);
@@ -285,5 +296,5 @@ export function makeGround(terrain, roads, lots) {
     return best;
   }
 
-  return { sampleHeight, sampleSurface, getGroundInfo, nearestRoadPoint, curbAt, porchLiftAt, porchAbsHeightAt, roadWeightAt };
+  return { sampleHeight, sampleSurface, sampleSurfaceNormal: (x, z, out) => sampleSurfaceNormal(sampleHeight, x, z, out), getGroundInfo, nearestRoadPoint, curbAt, porchLiftAt, porchAbsHeightAt, roadWeightAt };
 }

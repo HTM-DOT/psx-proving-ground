@@ -420,6 +420,23 @@ import { clamp, smoothstep } from '../shared/math.js';
     return new THREE.MeshLambertMaterial(opts || {});
   }
 
+  function markDisposable(tex) {
+    if (tex) {
+      tex.userData = Object.assign({}, tex.userData, { disposable: true });
+    }
+    return tex;
+  }
+
+  function cloneDisposable(texFactory, baseTex, rx, ry) {
+    if (!texFactory || !baseTex) return null;
+    return markDisposable(texFactory.cloneTiled(baseTex, rx, ry));
+  }
+
+  function makeDisposableSign(texFactory, label, bg, fg, accent) {
+    if (!texFactory || typeof texFactory.makeSignTexture !== 'function') return null;
+    return markDisposable(texFactory.makeSignTexture(label, bg, fg, accent));
+  }
+
   function applyShadows(obj, cast, receive) {
     if (!obj) return obj;
     if (obj.isMesh) {
@@ -490,7 +507,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     geo.computeVertexNormals();
 
     const mat = makeMat({
-      map: texFactory.cloneTiled(texFactory.gridConcrete, 1, 1),
+      map: cloneDisposable(texFactory, texFactory.gridConcrete, 1, 1),
       color: 0xd6d2c6,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -616,8 +633,8 @@ import { clamp, smoothstep } from '../shared/math.js';
       group.add(mesh);
     }
 
-    addRibbon(asphaltPos, asphaltUv, texFactory.cloneTiled(texFactory.asphalt, 1, 1), 0xffffff);
-    addRibbon(dirtPos, dirtUv, texFactory.cloneTiled(texFactory.dirt, 1, 1), 0xffffff);
+    addRibbon(asphaltPos, asphaltUv, cloneDisposable(texFactory, texFactory.asphalt, 1, 1), 0xffffff);
+    addRibbon(dirtPos, dirtUv, cloneDisposable(texFactory, texFactory.dirt, 1, 1), 0xffffff);
 
     // Sculpted raised inner apex curbing on the 4 corners
     const curbPos = [];
@@ -647,7 +664,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     curbGeo.setAttribute('position', new THREE.Float32BufferAttribute(curbPos, 3));
     curbGeo.setAttribute('uv', new THREE.Float32BufferAttribute(curbUv, 2));
     curbGeo.computeVertexNormals();
-    const curbMesh = new THREE.Mesh(curbGeo, makeMat({ map: texFactory.cloneTiled(texFactory.curbRedWhite, 1, 1), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
+    const curbMesh = new THREE.Mesh(curbGeo, makeMat({ map: cloneDisposable(texFactory, texFactory.curbRedWhite, 1, 1), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
     curbMesh.receiveShadow = true;
     group.add(curbMesh);
 
@@ -662,10 +679,10 @@ import { clamp, smoothstep } from '../shared/math.js';
     const group = new THREE.Group();
     group.name = 'jump_ramp_complex';
 
-    const concreteMat = makeMat({ map: texFactory.cloneTiled(texFactory.concreteBarrier, 1, 1) });
-    const deckMat = makeMat({ map: texFactory.cloneTiled(texFactory.gridConcrete, 2, 4) });
-    const hazardMat = makeMat({ map: texFactory.cloneTiled(texFactory.hazard, 4, 1) });
-    const steelMat = makeMat({ map: texFactory.cloneTiled(texFactory.gantrySteel, 2, 1) });
+    const concreteMat = makeMat({ map: cloneDisposable(texFactory, texFactory.concreteBarrier, 1, 1) });
+    const deckMat = makeMat({ map: cloneDisposable(texFactory, texFactory.gridConcrete, 2, 4) });
+    const hazardMat = makeMat({ map: cloneDisposable(texFactory, texFactory.hazard, 4, 1) });
+    const steelMat = makeMat({ map: cloneDisposable(texFactory, texFactory.gantrySteel, 2, 1) });
 
     // 1. Extruded Launch Wedge Profile (in YZ plane, extruded across X width)
     const rampShape = new THREE.Shape();
@@ -752,7 +769,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     addSlopedRail(RAMP_X_MAX + 0.35, -6.0, -34.0, 2.4, 2.4);
 
     // Painted launch sign next to ramp entry
-    const signTex = texFactory.makeSignTexture('JUMP', '#1d2228', '#f0ead6', '#e0b020');
+    const signTex = makeDisposableSign(texFactory, 'JUMP', '#1d2228', '#f0ead6', '#e0b020');
     const signPost = new THREE.Group();
     const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.4, 6), steelMat);
     postL.position.set(-1.3, 1.7, 0);
@@ -776,9 +793,9 @@ import { clamp, smoothstep } from '../shared/math.js';
     group.name = 'north_crash_wall';
     group.position.set(0, 0, -96.5);
 
-    const hazardMat = makeMat({ map: texFactory.cloneTiled(texFactory.hazard, 7, 2) });
-    const concreteMat = makeMat({ map: texFactory.cloneTiled(texFactory.concreteBarrier, 3, 2) });
-    const tireMat = makeMat({ map: texFactory.cloneTiled(texFactory.tireTread, 2, 1) });
+    const hazardMat = makeMat({ map: cloneDisposable(texFactory, texFactory.hazard, 7, 2) });
+    const concreteMat = makeMat({ map: cloneDisposable(texFactory, texFactory.concreteBarrier, 3, 2) });
+    const tireMat = makeMat({ map: cloneDisposable(texFactory, texFactory.tireTread, 2, 1) });
     const beaconMat = makeMat({ color: 0xe66a1e, emissive: 0x6b2200 });
 
     // Sculpted trapezoidal impact block (ExtrudeGeometry cross-section)
@@ -850,10 +867,10 @@ import { clamp, smoothstep } from '../shared/math.js';
     const group = new THREE.Group();
     group.position.set(0, 0, zPos);
 
-    const concreteMat = makeMat({ map: texFactory.cloneTiled(texFactory.concreteBarrier, 1, 1) });
-    const steelMat = makeMat({ map: texFactory.cloneTiled(texFactory.gantrySteel, 1, 3) });
-    const beamMat = makeMat({ map: texFactory.cloneTiled(texFactory.gantrySteel, 6, 1) });
-    const hazardMat = makeMat({ map: texFactory.cloneTiled(texFactory.hazard, 1, 1) });
+    const concreteMat = makeMat({ map: cloneDisposable(texFactory, texFactory.concreteBarrier, 1, 1) });
+    const steelMat = makeMat({ map: cloneDisposable(texFactory, texFactory.gantrySteel, 1, 3) });
+    const beamMat = makeMat({ map: cloneDisposable(texFactory, texFactory.gantrySteel, 6, 1) });
+    const hazardMat = makeMat({ map: cloneDisposable(texFactory, texFactory.hazard, 1, 1) });
 
     // Tapered concrete footings (LatheGeometry 4-sided pyramid frustum)
     const footPts = [
@@ -908,7 +925,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     }
 
     // Painted overhead sign board
-    const signTex = texFactory.makeSignTexture(signLabel, '#1b2026', '#f2ecd8', '#dfb21e');
+    const signTex = makeDisposableSign(texFactory, signLabel, '#1b2026', '#f2ecd8', '#dfb21e');
     const signMat = makeMat({ map: signTex });
     const signBox = new THREE.Mesh(new THREE.BoxGeometry(8.4, 1.65, 0.32), signMat);
     signBox.position.set(0, 7.15, 0.72);
@@ -924,9 +941,9 @@ import { clamp, smoothstep } from '../shared/math.js';
     const group = new THREE.Group();
     group.position.set(x, 0, z);
 
-    const concreteMat = makeMat({ map: texFactory.cloneTiled(texFactory.concreteBarrier, 1, 1) });
-    const steelMat = makeMat({ map: texFactory.cloneTiled(texFactory.rustChassis, 1, 3) });
-    const hazardMat = makeMat({ map: texFactory.cloneTiled(texFactory.hazard, 2, 1) });
+    const concreteMat = makeMat({ map: cloneDisposable(texFactory, texFactory.concreteBarrier, 1, 1) });
+    const steelMat = makeMat({ map: cloneDisposable(texFactory, texFactory.rustChassis, 1, 3) });
+    const hazardMat = makeMat({ map: cloneDisposable(texFactory, texFactory.hazard, 2, 1) });
 
     // Tapered octagonal concrete plinth via LatheGeometry
     const plinthPts = [
@@ -971,7 +988,7 @@ import { clamp, smoothstep } from '../shared/math.js';
       new THREE.Vector2(0.0, 1.80)
     ];
     const geo = new THREE.LatheGeometry(pts, 8);
-    const mat = makeMat({ map: texFactory.cloneTiled(texFactory.hazard, 2, 2) });
+    const mat = makeMat({ map: cloneDisposable(texFactory, texFactory.hazard, 2, 2) });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(x, 0, z);
     return mesh;
@@ -983,8 +1000,8 @@ import { clamp, smoothstep } from '../shared/math.js';
   function buildDistanceMarker(texFactory, x, z, label) {
     const group = new THREE.Group();
     group.position.set(x, 0, z);
-    const steelMat = makeMat({ map: texFactory.cloneTiled(texFactory.gantrySteel, 1, 2) });
-    const signTex = texFactory.makeSignTexture(label, '#f0ead6', '#181b1f', '#b43a2c');
+    const steelMat = makeMat({ map: cloneDisposable(texFactory, texFactory.gantrySteel, 1, 2) });
+    const signTex = makeDisposableSign(texFactory, label, '#f0ead6', '#181b1f', '#b43a2c');
 
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 2.7, 6), steelMat);
     post.position.set(0, 1.35, 0);
@@ -1005,8 +1022,8 @@ import { clamp, smoothstep } from '../shared/math.js';
     group.name = 'telemetry_tower';
     group.position.set(58.0, 0, -58.0);
 
-    const concreteMat = makeMat({ map: texFactory.cloneTiled(texFactory.concreteBarrier, 2, 3) });
-    const steelMat = makeMat({ map: texFactory.cloneTiled(texFactory.gantrySteel, 2, 2) });
+    const concreteMat = makeMat({ map: cloneDisposable(texFactory, texFactory.concreteBarrier, 2, 3) });
+    const steelMat = makeMat({ map: cloneDisposable(texFactory, texFactory.gantrySteel, 2, 2) });
     const glassMat = makeMat({ map: texFactory.glass, color: 0xaad0e6, shininess: 40 });
     const accentMat = makeMat({ color: 0xb83c2a });
 
@@ -1065,7 +1082,7 @@ import { clamp, smoothstep } from '../shared/math.js';
   function buildPerimeterBarriers(texFactory) {
     const group = new THREE.Group();
     group.name = 'perimeter_barriers';
-    const wallMat = makeMat({ map: texFactory.cloneTiled(texFactory.concreteBarrier, 36, 1) });
+    const wallMat = makeMat({ map: cloneDisposable(texFactory, texFactory.concreteBarrier, 36, 1) });
 
     // Authentic sloped Jersey-barrier cross-section
     const profile = new THREE.Shape();
@@ -1129,7 +1146,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     const floorGeo = new THREE.PlaneGeometry(ARENA_HALF * 2, ARENA_HALF * 2, 56, 56);
     floorGeo.rotateX(-Math.PI * 0.5);
     const floorMat = makeMat({
-      map: tf.cloneTiled(tf.gridConcrete, 36, 36),
+      map: cloneDisposable(tf, tf.gridConcrete, 36, 36),
       polygonOffset: true,
       polygonOffsetFactor: 2,
       polygonOffsetUnits: 2
@@ -1143,7 +1160,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     const straightGeo = new THREE.PlaneGeometry(22, 190, 6, 38);
     straightGeo.rotateX(-Math.PI * 0.5);
     const straightMat = makeMat({
-      map: tf.cloneTiled(tf.asphalt, 2, 22),
+      map: cloneDisposable(tf, tf.asphalt, 2, 22),
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -4
@@ -1166,15 +1183,15 @@ import { clamp, smoothstep } from '../shared/math.js';
     curbProfile.lineTo(-0.22, 0.24);
     curbProfile.closePath();
     const curbGeo = new THREE.ExtrudeGeometry(curbProfile, { depth: 116, bevelEnabled: false, steps: 16 });
-    const curbMat = makeMat({ map: tf.cloneTiled(tf.curbRedWhite, 1, 24) });
+    const curbMat = makeMat({ map: cloneDisposable(tf, tf.curbRedWhite, 1, 24) });
     const suspCurbL = applyShadows(new THREE.Mesh(curbGeo, curbMat), true, true);
     suspCurbL.position.set(SUSP_X_MIN - 0.35, 0, -58.0);
     const suspCurbR = applyShadows(new THREE.Mesh(curbGeo, curbMat), true, true);
     suspCurbR.position.set(SUSP_X_MAX + 0.35, 0, -58.0);
     group.add(suspCurbL, suspCurbR);
 
-    // Suspension strip sign board
-    group.add(applyShadows(buildDistanceMarker(tf, SUSP_X_MID, 60.5, 'SUSPENSION'), true, true));
+    // Suspension strip sign board (placed at outer lane edge, mirroring JUMP sign)
+    group.add(applyShadows(buildDistanceMarker(tf, SUSP_X_MAX + 2.2, 60.5, 'SUSPENSION'), true, true));
 
     // 5. Jump Ramp + Landing Deck Complex
     group.add(applyShadows(buildJumpRampGroup(tf), true, true));

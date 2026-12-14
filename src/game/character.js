@@ -16,13 +16,26 @@ export const UPPER_ARM_LEN = 0.29;
 
 export const VARIANT_COUNT = 4;
 
-/** PROP-19: 4 facial expressions packed into the TL 128x128 quadrant (2x2 grid of 64x64 cells). */
-export const FACE_EXPR = { NEUTRAL: 0, SMILE: 1, SCARED: 2, CLOSED: 3 };
+/** A07 / PROP-19: 6 facial expressions packed into the TL 128x128 quadrant (3x2 grid). */
+export const FACE_EXPR = {
+  NEUTRAL: 0,
+  EFFORT: 1,
+  PAIN: 2,
+  SURPRISE: 3,
+  TALK: 4,
+  BLINK: 5,
+  // Backward-compatible aliases
+  SMILE: 4,
+  SCARED: 3,
+  CLOSED: 5,
+};
 export const FACE_UV_OFFSETS = [
-  [0, 0],        // 0: neutral (TL cell)
-  [0.25, 0],     // 1: smiling (TR cell)
-  [0, -0.25],    // 2: scared / open mouth (BL cell)
-  [0.25, -0.25], // 3: eyes closed / unconscious (BR cell)
+  [0, 0],            // 0: neutral (col 0, row 0)
+  [42 / 256, 0],     // 1: effort (col 1, row 0)
+  [84 / 256, 0],     // 2: pain / grimace (col 2, row 0)
+  [0, -0.25],        // 3: surprise / scared (col 0, row 1)
+  [42 / 256, -0.25], // 4: talk / smile (col 1, row 1)
+  [84 / 256, -0.25], // 5: blink / eyes closed / unconscious (col 2, row 1)
 ];
 
 // ---- procedural 256x256 PSX character texture atlas (4 distinct variants) -------------------
@@ -56,90 +69,114 @@ export function paintCharacterTexture(size = 256, variant = 0) {
     for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) put(i, j, r, g, b, a);
   };
   const half = size >> 1;
-  const cell = half >> 1; // 64px at size=256
+  const cellH = half >> 1; // 64px at size=256
+  const cellW = Math.floor(half / 3); // 42px at size=256 (3x2 = 6 expressions in TL quadrant)
 
-  // 1. TL: 2x2 Facial expression atlas (neutral, smile, scared, closed) with gentle edge shading
-  const paintFaceCell = (ox, oy, expr) => {
-    const F = (v) => Math.round((v * cell) / 64);
-    for (let ly = 0; ly < cell; ly++) for (let lx = 0; lx < cell; lx++) {
-      const nx = (lx / cell - 0.5) * 2, ny = (ly / cell - 0.5) * 2;
+  // 1. TL: 3x2 Facial expression atlas (0:neutral, 1:effort, 2:pain, 3:surprise, 4:talk, 5:blink)
+  const paintFaceCell = (ox, oy, cw, ch, expr) => {
+    const FX = (v) => Math.round((v * cw) / 64);
+    const FY = (v) => Math.round((v * ch) / 64);
+    for (let ly = 0; ly < ch; ly++) for (let lx = 0; lx < cw; lx++) {
+      const nx = (lx / cw - 0.5) * 2, ny = (ly / ch - 0.5) * 2;
       const shade = 242 - Math.min(8, (nx * nx * 5 + Math.max(0, ny) * 4)) + (hashi(ox + lx, oy + ly, 1 + vId * 17) - 0.5) * 6;
       put(ox + lx, oy + ly, shade, shade * 0.97, shade * 0.94);
     }
-    if (vId === 1 || vId === 3 || expr === 1) {
-      const alpha = expr === 1 ? 0.36 : 0.28;
-      box(ox + F(10), oy + F(34), F(11), F(6), 232, 168, 160, alpha);
-      box(ox + F(43), oy + F(34), F(11), F(6), 232, 168, 160, alpha);
+    if (vId === 1 || vId === 3 || expr === 4 || expr === 1) {
+      const alpha = expr === 1 ? 0.40 : (expr === 4 ? 0.34 : 0.26);
+      box(ox + FX(10), oy + FY(34), Math.max(1, FX(11)), Math.max(1, FY(6)), 232, 164, 156, alpha);
+      box(ox + FX(43), oy + FY(34), Math.max(1, FX(11)), Math.max(1, FY(6)), 232, 164, 156, alpha);
     }
     const browBase = vId === 2 ? 19 : vId === 1 ? 17 : 18;
-    const browY = F(expr === 2 ? browBase - 3 : expr === 1 ? browBase - 1 : browBase);
-    const browH = F(vId === 2 ? 4 : 3);
-    box(ox + F(14), oy + browY, F(12), browH, 86, 68, 56, 0.88);
-    box(ox + F(38), oy + browY, F(12), browH, 86, 68, 56, 0.88);
+    const browShift = expr === 3 ? -3 : (expr === 1 || expr === 2) ? 2 : expr === 4 ? -1 : 0;
+    const browY = FY(browBase + browShift);
+    const browH = Math.max(1, FY(vId === 2 || expr === 1 ? 4 : 3));
+    box(ox + FX(14), oy + browY, Math.max(1, FX(12)), browH, 86, 68, 56, 0.90);
+    box(ox + FX(38), oy + browY, Math.max(1, FX(12)), browH, 86, 68, 56, 0.90);
 
     const irisCol = vId === 1 ? [48, 84, 110] : vId === 3 ? [56, 78, 52] : [42, 46, 54];
-    if (expr === 3) {
-      for (const ex of [F(16), F(38)]) {
-        box(ox + ex, oy + F(26), F(10), F(2), 74, 58, 50, 0.90);
-        box(ox + ex + F(1), oy + F(28), F(8), F(1), 146, 118, 108, 0.55);
+    if (expr === 5) {
+      // Blink / eyes closed / unconscious
+      for (const ex of [FX(16), FX(38)]) {
+        box(ox + ex, oy + FY(26), Math.max(1, FX(10)), Math.max(1, FY(2)), 74, 58, 50, 0.92);
+        box(ox + ex + FX(1), oy + FY(28), Math.max(1, FX(8)), Math.max(1, FY(1)), 146, 118, 108, 0.55);
+      }
+    } else if (expr === 2) {
+      // Pain: squinted wincing eyes
+      for (const ex of [FX(16), FX(38)]) {
+        box(ox + ex, oy + FY(25), Math.max(1, FX(10)), Math.max(1, FY(3)), 74, 58, 50, 0.92);
+        box(ox + ex + FX(2), oy + FY(26), Math.max(1, FX(6)), Math.max(1, FY(1)), 238, 234, 228, 0.72);
       }
     } else {
-      const eyeH = F(expr === 2 ? 8 : (vId === 3 ? 7 : 6));
-      const eyeY = F(expr === 2 ? 22 : 23);
-      for (const ex of [F(16), F(38)]) {
-        box(ox + ex, oy + eyeY, F(10), eyeH, 246, 244, 240, 0.96);
-        box(ox + ex + F(3), oy + eyeY + F(1), F(4), Math.max(1, eyeH - F(2)), irisCol[0], irisCol[1], irisCol[2], 0.98);
-        box(ox + ex + F(4), oy + eyeY + F(1), F(2), F(2), 238, 242, 250, 0.88);
-        box(ox + ex, oy + eyeY - F(1), F(10), F(2), 74, 58, 50, 0.82);
+      const eyeH = Math.max(2, FY(expr === 3 ? 8 : (expr === 1 ? 4 : (vId === 3 ? 7 : 6))));
+      const eyeY = FY(expr === 3 ? 22 : (expr === 1 ? 24 : 23));
+      for (const ex of [FX(16), FX(38)]) {
+        box(ox + ex, oy + eyeY, Math.max(2, FX(10)), eyeH, 246, 244, 240, 0.96);
+        box(ox + ex + FX(3), oy + eyeY + FY(1), Math.max(1, FX(4)), Math.max(1, eyeH - FY(2)), irisCol[0], irisCol[1], irisCol[2], 0.98);
+        box(ox + ex + FX(4), oy + eyeY + FY(1), Math.max(1, FX(2)), Math.max(1, FY(2)), 238, 242, 250, 0.88);
+        box(ox + ex, oy + eyeY - FY(1), Math.max(2, FX(10)), Math.max(1, FY(2)), 74, 58, 50, 0.82);
       }
     }
 
     if (vId === 2) {
-      for (const gx of [F(13), F(35)]) {
-        box(ox + gx, oy + F(21), F(16), F(2), 46, 48, 54, 0.92);
-        box(ox + gx, oy + F(29), F(16), F(2), 46, 48, 54, 0.92);
-        box(ox + gx, oy + F(21), F(2), F(10), 46, 48, 54, 0.92);
-        box(ox + gx + F(14), oy + F(21), F(2), F(10), 46, 48, 54, 0.92);
+      for (const gx of [FX(13), FX(35)]) {
+        box(ox + gx, oy + FY(21), Math.max(1, FX(16)), Math.max(1, FY(2)), 46, 48, 54, 0.92);
+        box(ox + gx, oy + FY(29), Math.max(1, FX(16)), Math.max(1, FY(2)), 46, 48, 54, 0.92);
+        box(ox + gx, oy + FY(21), Math.max(1, FX(2)), Math.max(1, FY(10)), 46, 48, 54, 0.92);
+        box(ox + gx + FX(14), oy + FY(21), Math.max(1, FX(2)), Math.max(1, FY(10)), 46, 48, 54, 0.92);
       }
-      box(ox + F(29), oy + F(24), F(6), F(2), 46, 48, 54, 0.92);
+      box(ox + FX(29), oy + FY(24), Math.max(1, FX(6)), Math.max(1, FY(2)), 46, 48, 54, 0.92);
     }
 
-    box(ox + F(30), oy + F(27), F(4), F(11), 218, 198, 186, 0.55);
-    box(ox + F(28), oy + F(37), F(8), F(2), 164, 134, 118, 0.72);
+    box(ox + FX(30), oy + FY(27), Math.max(1, FX(4)), Math.max(1, FY(11)), 218, 198, 186, 0.55);
+    box(ox + FX(28), oy + FY(37), Math.max(1, FX(8)), Math.max(1, FY(2)), 164, 134, 118, 0.72);
 
     if (vId === 2) {
-      box(ox + F(21), oy + F(41), F(22), F(3), 94, 78, 68, 0.78);
-      box(ox + F(18), oy + F(48), F(28), F(9), 148, 128, 118, 0.25);
+      box(ox + FX(21), oy + FY(41), Math.max(1, FX(22)), Math.max(1, FY(3)), 94, 78, 68, 0.78);
+      box(ox + FX(18), oy + FY(48), Math.max(1, FX(28)), Math.max(1, FY(9)), 148, 128, 118, 0.25);
     }
 
     if (expr === 1) {
-      box(ox + F(20), oy + F(45), F(24), F(3), 182, 112, 108, 0.88);
-      box(ox + F(18), oy + F(43), F(3), F(3), 168, 104, 100, 0.75);
-      box(ox + F(43), oy + F(43), F(3), F(3), 168, 104, 100, 0.75);
-      box(ox + F(24), oy + F(47), F(16), F(3), 240, 236, 228, 0.85);
+      // Effort: tight clenched grit mouth
+      box(ox + FX(20), oy + FY(45), Math.max(1, FX(24)), Math.max(1, FY(4)), 156, 98, 96, 0.90);
+      box(ox + FX(23), oy + FY(46), Math.max(1, FX(18)), Math.max(1, FY(2)), 236, 232, 224, 0.88);
     } else if (expr === 2) {
-      box(ox + F(24), oy + F(43), F(16), F(9), 84, 42, 46, 0.95);
-      box(ox + F(26), oy + F(44), F(12), F(2), 232, 226, 220, 0.75);
-      box(ox + F(26), oy + F(50), F(12), F(2), 164, 92, 94, 0.80);
+      // Pain: tense open grimace
+      box(ox + FX(20), oy + FY(44), Math.max(1, FX(24)), Math.max(1, FY(7)), 92, 46, 48, 0.95);
+      box(ox + FX(22), oy + FY(45), Math.max(1, FX(20)), Math.max(1, FY(2)), 234, 228, 220, 0.82);
     } else if (expr === 3) {
-      box(ox + F(24), oy + F(46), F(16), F(2), 156, 108, 104, 0.75);
+      // Surprise / scared: tall open O mouth
+      box(ox + FX(24), oy + FY(43), Math.max(1, FX(16)), Math.max(1, FY(9)), 84, 42, 46, 0.95);
+      box(ox + FX(26), oy + FY(44), Math.max(1, FX(12)), Math.max(1, FY(2)), 232, 226, 220, 0.75);
+      box(ox + FX(26), oy + FY(50), Math.max(1, FX(12)), Math.max(1, FY(2)), 164, 92, 94, 0.80);
+    } else if (expr === 4) {
+      // Talk / smile: friendly open speaking/smiling mouth
+      box(ox + FX(20), oy + FY(45), Math.max(1, FX(24)), Math.max(1, FY(4)), 182, 110, 108, 0.90);
+      box(ox + FX(18), oy + FY(43), Math.max(1, FX(3)), Math.max(1, FY(3)), 168, 104, 100, 0.75);
+      box(ox + FX(43), oy + FY(43), Math.max(1, FX(3)), Math.max(1, FY(3)), 168, 104, 100, 0.75);
+      box(ox + FX(24), oy + FY(47), Math.max(1, FX(16)), Math.max(1, FY(3)), 240, 236, 228, 0.86);
+    } else if (expr === 5) {
+      // Blink / closed: relaxed neutral mouth
+      box(ox + FX(24), oy + FY(46), Math.max(1, FX(16)), Math.max(1, FY(2)), 156, 108, 104, 0.78);
     } else if (vId === 1) {
-      box(ox + F(22), oy + F(45), F(20), F(3), 182, 116, 110, 0.85);
-      box(ox + F(20), oy + F(44), F(3), F(2), 168, 108, 102, 0.7);
-      box(ox + F(41), oy + F(44), F(3), F(2), 168, 108, 102, 0.7);
-      box(ox + F(25), oy + F(48), F(14), F(2), 232, 224, 218, 0.65);
+      box(ox + FX(22), oy + FY(45), Math.max(1, FX(20)), Math.max(1, FY(3)), 182, 116, 110, 0.85);
+      box(ox + FX(20), oy + FY(44), Math.max(1, FX(3)), Math.max(1, FY(2)), 168, 108, 102, 0.7);
+      box(ox + FX(41), oy + FY(44), Math.max(1, FX(3)), Math.max(1, FY(2)), 168, 108, 102, 0.7);
+      box(ox + FX(25), oy + FY(48), Math.max(1, FX(14)), Math.max(1, FY(2)), 232, 224, 218, 0.65);
     } else if (vId === 3) {
-      box(ox + F(24), oy + F(44), F(16), F(4), 192, 114, 118, 0.88);
-      box(ox + F(26), oy + F(48), F(12), F(2), 218, 152, 148, 0.65);
+      box(ox + FX(24), oy + FY(44), Math.max(1, FX(16)), Math.max(1, FY(4)), 192, 114, 118, 0.88);
+      box(ox + FX(26), oy + FY(48), Math.max(1, FX(12)), Math.max(1, FY(2)), 218, 152, 148, 0.65);
     } else {
-      box(ox + F(23), oy + F(45), F(18), F(3), 178, 118, 112, 0.82);
-      box(ox + F(25), oy + F(48), F(14), F(2), 212, 162, 152, 0.55);
+      box(ox + FX(23), oy + FY(45), Math.max(1, FX(18)), Math.max(1, FY(3)), 178, 118, 112, 0.82);
+      box(ox + FX(25), oy + FY(48), Math.max(1, FX(14)), Math.max(1, FY(2)), 212, 162, 152, 0.55);
     }
   };
-  paintFaceCell(0, 0, 0);
-  paintFaceCell(cell, 0, 1);
-  paintFaceCell(0, cell, 2);
-  paintFaceCell(cell, cell, 3);
+  const cwLast = cellW;
+  paintFaceCell(0, 0, cellW, cellH, 0);
+  paintFaceCell(cellW, 0, cellW, cellH, 1);
+  paintFaceCell(cellW * 2, 0, cwLast, cellH, 2);
+  paintFaceCell(0, cellH, cellW, cellH, 3);
+  paintFaceCell(cellW, cellH, cellW, cellH, 4);
+  paintFaceCell(cellW * 2, cellH, cwLast, cellH, 5);
 
   // 2. TR: Shirt / jacket / sweater / hoodie fabric (4 distinct silhouettes!)
   for (let y = 0; y < half; y++) for (let x = half; x < size; x++) {
@@ -329,7 +366,7 @@ function taperPoly(B, x, y0, y1, bx, bz, tx, tz, col, uv, oz = 0, frontUV = null
 }
 
 // PROP-19: UV_FACE maps to the neutral cell (TL 64x64); UV_SKIN maps to the clean vignette-free BR swatch
-export const UV_FACE = [0.01, 0.76, 0.24, 0.99];
+export const UV_FACE = [0.008, 0.76, 0.158, 0.99];
 export const UV_SKIN = [0.515, 0.175, 0.575, 0.235];
 const UV_SHIRT = [0.52, 0.52, 0.98, 0.98];
 const UV_SLEEVE = [0.54, 0.62, 0.72, 0.88];
@@ -338,16 +375,21 @@ const UV_SHOE = [0.02, 0.02, 0.48, 0.14];
 const UV_HAIR = [0.52, 0.26, 0.98, 0.48];
 
 const PART_DEFS = {
-  // PROP-028: 8-sided chamfered torso/head & 6-sided rounded limbs with joint overlap caps
+  // A09 / PROP-028: 8-sided chamfered torso/head & 6-sided rounded limbs with overlapping joint caps
   torso: (B) => {
-    taperPoly(B, 0, -0.04, 0.18, 0.176, 0.114, 0.192, 0.120, WHITE, UV_SHIRT, 0, null, 8);
-    taperPoly(B, 0, 0.18, 0.55, 0.192, 0.120, 0.232, 0.132, WHITE, UV_SHIRT, 0, null, 8);
+    // Pelvis/hip skirt overlap cap so hip flexion never exposes a gap
+    taperPoly(B, 0, -0.075, -0.02, 0.168, 0.110, 0.180, 0.116, WHITE, UV_SHIRT, 0, null, 8);
+    taperPoly(B, 0, -0.02, 0.18, 0.180, 0.116, 0.194, 0.122, WHITE, UV_SHIRT, 0, null, 8);
+    taperPoly(B, 0, 0.18, 0.555, 0.194, 0.122, 0.236, 0.134, WHITE, UV_SHIRT, 0, null, 8);
+    // Collar / neck base overlap
+    taperPoly(B, 0, 0.535, 0.575, 0.088, 0.082, 0.068, 0.066, WHITE, UV_SHIRT, 0, null, 6);
+    // Chamfered overlapping shoulder deltoid caps
     for (const s of [-1, 1]) {
-      taperPoly(B, s * 0.222, 0.43, 0.545, 0.060, 0.072, 0.048, 0.060, WHITE, UV_SLEEVE, 0, null, 6);
+      taperPoly(B, s * 0.228, 0.425, 0.552, 0.068, 0.078, 0.052, 0.064, WHITE, UV_SLEEVE, 0, null, 6);
     }
   },
   head: (B) => {
-    taperPoly(B, 0, -0.025, 0.068, 0.056, 0.056, 0.052, 0.052, WHITE, UV_SKIN, 0, null, 6);
+    taperPoly(B, 0, -0.032, 0.070, 0.058, 0.058, 0.054, 0.054, WHITE, UV_SKIN, 0, null, 6);
     taperPoly(B, 0, 0.065, 0.295, 0.095, 0.106, 0.108, 0.118, WHITE, UV_SKIN, 0, UV_FACE, 8);
     for (const s of [-1, 1]) taper(B, s * 0.106, 0.15, 0.22, 0.015, 0.024, 0.015, 0.024, WHITE, UV_SKIN, 0.01);
   },
@@ -361,31 +403,37 @@ const PART_DEFS = {
     taper(B, 0, 0.252, 0.275, 0.106, 0.068, 0.096, 0.056, WHITE, UV_SLEEVE, -0.145);
   },
   armUpper: (B) => {
-    taperPoly(B, 0, -UPPER_ARM_LEN, 0.040, 0.058, 0.058, 0.070, 0.070, WHITE, UV_SLEEVE, 0, null, 6);
-    taperPoly(B, 0, 0.040, 0.068, 0.066, 0.066, 0.042, 0.042, WHITE, UV_SLEEVE, 0, null, 6);
-    taperPoly(B, 0, -UPPER_ARM_LEN - 0.032, -UPPER_ARM_LEN + 0.008, 0.046, 0.048, 0.058, 0.058, WHITE, UV_SLEEVE, 0, null, 6);
+    // Chamfered overlapping shoulder dome cap
+    taperPoly(B, 0, 0.036, 0.076, 0.072, 0.072, 0.044, 0.044, WHITE, UV_SLEEVE, 0, null, 6);
+    taperPoly(B, 0, -UPPER_ARM_LEN, 0.042, 0.060, 0.060, 0.073, 0.073, WHITE, UV_SLEEVE, 0, null, 6);
+    // Chamfered overlapping elbow ball cap
+    taperPoly(B, 0, -UPPER_ARM_LEN - 0.042, -UPPER_ARM_LEN + 0.014, 0.046, 0.048, 0.062, 0.062, WHITE, UV_SLEEVE, 0, null, 6);
   },
   armLower: (B) => {
-    taperPoly(B, 0, 0.004, 0.040, 0.054, 0.056, 0.038, 0.040, WHITE, UV_SKIN, 0, null, 6);
-    taperPoly(B, 0, -0.24, 0.016, 0.040, 0.044, 0.054, 0.056, WHITE, UV_SKIN, 0, null, 6);
-    taperPoly(B, 0, -0.33, -0.24, 0.036, 0.048, 0.042, 0.046, WHITE, UV_SKIN, 0, null, 6);
+    // Chamfered overlapping elbow socket cap
+    taperPoly(B, 0, 0.002, 0.048, 0.058, 0.060, 0.040, 0.042, WHITE, UV_SKIN, 0, null, 6);
+    taperPoly(B, 0, -0.24, 0.018, 0.041, 0.045, 0.057, 0.059, WHITE, UV_SKIN, 0, null, 6);
+    taperPoly(B, 0, -0.33, -0.238, 0.036, 0.048, 0.042, 0.046, WHITE, UV_SKIN, 0, null, 6);
   },
-  // PROP-027: Long-sleeve forearm overlay (covers -0.24..+0.04 with UV_SLEEVE & shirt tint, leaving bare hand -0.33..-0.24)
+  // PROP-027: Long-sleeve forearm overlay (covers -0.24..+0.048 with UV_SLEEVE & shirt tint, leaving bare hand)
   armLowerLongSleeve: (B) => {
-    taperPoly(B, 0, 0.004, 0.044, 0.060, 0.062, 0.044, 0.046, WHITE, UV_SLEEVE, 0, null, 6);
-    taperPoly(B, 0, -0.242, 0.016, 0.048, 0.052, 0.060, 0.062, WHITE, UV_SLEEVE, 0, null, 6);
+    taperPoly(B, 0, 0.002, 0.050, 0.063, 0.065, 0.045, 0.047, WHITE, UV_SLEEVE, 0, null, 6);
+    taperPoly(B, 0, -0.242, 0.018, 0.048, 0.052, 0.062, 0.064, WHITE, UV_SLEEVE, 0, null, 6);
   },
   thigh: (B) => {
-    taperPoly(B, 0, 0.042, 0.066, 0.094, 0.094, 0.068, 0.068, WHITE, UV_PANTS, 0, null, 6);
-    taperPoly(B, 0, -THIGH_LEN, 0.042, 0.074, 0.078, 0.098, 0.098, WHITE, UV_PANTS, 0, null, 6);
-    taperPoly(B, 0, -THIGH_LEN - 0.034, -THIGH_LEN + 0.008, 0.058, 0.062, 0.074, 0.078, WHITE, UV_PANTS, 0, null, 6);
+    // Chamfered overlapping hip dome cap
+    taperPoly(B, 0, 0.040, 0.078, 0.100, 0.100, 0.068, 0.068, WHITE, UV_PANTS, 0, null, 6);
+    taperPoly(B, 0, -THIGH_LEN, 0.044, 0.076, 0.080, 0.102, 0.102, WHITE, UV_PANTS, 0, null, 6);
+    // Chamfered overlapping knee cap
+    taperPoly(B, 0, -THIGH_LEN - 0.046, -THIGH_LEN + 0.016, 0.058, 0.062, 0.078, 0.082, WHITE, UV_PANTS, 0, null, 6);
   },
   shin: (B) => {
-    taperPoly(B, 0, 0.004, 0.044, 0.074, 0.078, 0.056, 0.060, WHITE, UV_PANTS, 0, null, 6);
-    taperPoly(B, 0, -SHIN_LEN - 0.016, 0.016, 0.056, 0.060, 0.074, 0.078, WHITE, UV_PANTS, 0, null, 6);
+    // Chamfered overlapping knee socket cap
+    taperPoly(B, 0, 0.002, 0.054, 0.078, 0.082, 0.056, 0.060, WHITE, UV_PANTS, 0, null, 6);
+    taperPoly(B, 0, -SHIN_LEN - 0.022, 0.018, 0.056, 0.060, 0.076, 0.080, WHITE, UV_PANTS, 0, null, 6);
   },
   shoe: (B) => {
-    taperPoly(B, 0, -0.085, 0.022, 0.062, 0.125, 0.058, 0.080, WHITE, UV_SHOE, -0.042, null, 6);
+    taperPoly(B, 0, -0.085, 0.026, 0.062, 0.125, 0.058, 0.082, WHITE, UV_SHOE, -0.042, null, 6);
   },
   shadow: (B) => {
     const rx = 0.42, rz = 0.36, y = 0.04;
@@ -397,10 +445,16 @@ const PART_DEFS = {
     }
     for (let k = 0; k < 10; k++) B.tri(c, ring[k], ring[k + 1], 0, 1, 0);
   },
-  // PROP-025: Simplified LOD1 (5 rigid parts) and LOD2 (1 monolithic silhouette) geometries
+  // A02 / PROP-025: LOD1 & LOD2 geometries with clean per-part palette separation (no shirt-tinted green faces)
   lod1Body: (B) => {
     taper(B, 0, 0.90, 1.49, 0.18, 0.115, 0.22, 0.125, WHITE, UV_SHIRT);
     taper(B, 0, 1.49, 1.79, 0.098, 0.106, 0.106, 0.112, [0.95, 0.88, 0.82], UV_SKIN, 0, UV_FACE);
+  },
+  lod1Torso: (B) => {
+    taper(B, 0, 0.90, 1.49, 0.18, 0.115, 0.22, 0.125, WHITE, UV_SHIRT);
+  },
+  lod1Head: (B) => {
+    taper(B, 0, 1.49, 1.79, 0.098, 0.106, 0.106, 0.112, WHITE, UV_SKIN, 0, UV_FACE);
   },
   lod1Arm: (B) => {
     taper(B, 0, -0.58, 0.04, 0.046, 0.048, 0.064, 0.064, WHITE, UV_SLEEVE);
@@ -409,9 +463,17 @@ const PART_DEFS = {
     taper(B, 0, -0.92, 0.04, 0.062, 0.076, 0.092, 0.092, WHITE, UV_PANTS);
   },
   lod2Mono: (B) => {
-    taper(B, 0, 0.0, 0.90, 0.15, 0.10, 0.17, 0.11, [0.55, 0.56, 0.60], UV_PANTS);
-    taper(B, 0, 0.90, 1.49, 0.18, 0.115, 0.22, 0.125, WHITE, UV_SHIRT);
-    taper(B, 0, 1.49, 1.78, 0.10, 0.105, 0.10, 0.105, [0.92, 0.84, 0.78], UV_SKIN);
+    // Natural baked pants + neutral shirt + natural warm skin so white instanceColor never tints skin green
+    taper(B, 0, 0.0, 0.90, 0.15, 0.10, 0.17, 0.11, [0.24, 0.27, 0.34], UV_PANTS);
+    taper(B, 0, 0.90, 1.49, 0.18, 0.115, 0.22, 0.125, [0.76, 0.78, 0.80], UV_SHIRT);
+    taper(B, 0, 1.49, 1.78, 0.10, 0.105, 0.10, 0.105, [0.88, 0.72, 0.58], UV_SKIN);
+  },
+  lod2Torso: (B) => {
+    taper(B, 0, 0.90, 1.49, 0.185, 0.118, 0.225, 0.128, WHITE, UV_SHIRT);
+  },
+  lod2Base: (B) => {
+    taper(B, 0, 0.0, 0.90, 0.15, 0.10, 0.17, 0.11, [0.26, 0.29, 0.36], UV_PANTS);
+    taper(B, 0, 1.49, 1.78, 0.10, 0.105, 0.10, 0.105, [0.88, 0.72, 0.58], UV_SKIN);
   },
   // Simple PSX hand props anchored at local hand origin (0, -0.28, 0)
   propCoffee: (B) => {
@@ -441,6 +503,17 @@ const PART_DEFS = {
       B.tri(topV, ring[k], ring[k + 1], 0, 1, 0);
       B.tri(topV, ring[k + 1], ring[k], 0, -1, 0);
     }
+  },
+  // A07: Handheld PSX flashlight (body along -Z when pitched forward)
+  propFlashlight: (B) => {
+    taper(B, 0, -0.08, 0.12, 0.022, 0.022, 0.024, 0.024, [0.18, 0.20, 0.24], UV_SLEEVE);
+    taper(B, 0, 0.12, 0.18, 0.024, 0.024, 0.036, 0.036, [0.28, 0.30, 0.34], UV_SLEEVE);
+    taper(B, 0, 0.18, 0.195, 0.032, 0.032, 0.032, 0.032, [1.0, 0.96, 0.82], UV_SLEEVE);
+  },
+  // B10: Lightweight PSX backpack anchored to torso back (+Z local)
+  propBackpack: (B) => {
+    taper(B, 0, 0.12, 0.48, 0.145, 0.075, 0.130, 0.065, WHITE, UV_SLEEVE, 0.155);
+    taper(B, 0, 0.16, 0.30, 0.115, 0.035, 0.110, 0.030, [0.82, 0.82, 0.84], UV_SLEEVE, 0.225);
   },
 };
 
@@ -472,6 +545,18 @@ export function partGeometry(key) {
     const B = new Bucket();
     PART_DEFS[key](B);
     const g = B.geometry();
+    // A02: Tag lod1Body and lod2Mono vertices with aPartId (0=pants, 1=shirt, 2=skin)
+    if (key === 'lod1Body' || key === 'lod2Mono') {
+      const pos = g.getAttribute('position');
+      if (pos) {
+        const partIds = new Float32Array(pos.count);
+        for (let i = 0; i < pos.count; i++) {
+          const y = pos.getY(i);
+          partIds[i] = y >= 1.485 ? 2 : (y >= 0.895 ? 1 : 0);
+        }
+        g.setAttribute('aPartId', new THREE.BufferAttribute(partIds, 1));
+      }
+    }
     g.userData.shared = true;
     geoCache.set(key, g);
   }
@@ -547,6 +632,29 @@ export function lookFor(n, role = null) {
     postureLean = 0.01;
   }
 
+  if (role === 'elder') {
+    hair = RETIREE_HAIR[Math.floor(h(2) * RETIREE_HAIR.length)];
+    shirt = RETIREE_SHIRT[Math.floor(h(3) * RETIREE_SHIRT.length)];
+    variant = h(11) < 0.52 ? 2 : (h(11) < 0.85 ? 1 : 0);
+    scale = 0.83 + h(5) * 0.16;
+    postureLean = 0.13 + h(14) * 0.07;
+  } else if (role === 'jogger') {
+    shirt = RUNNER_SHIRT[Math.floor(h(3) * RUNNER_SHIRT.length)];
+    shoe = SNEAKER_SHOE[Math.floor(h(6) * SNEAKER_SHOE.length)];
+    variant = h(11) < 0.65 ? 2 : 0;
+    hatStyle = h(8) < 0.30 ? 1 : 0;
+    widthScale = 0.82 + h(10) * 0.14;
+    postureLean = 0.04;
+  } else if (role === 'night_owl') {
+    variant = h(11) < 0.6 ? 1 : 3;
+    hatStyle = h(8) < 0.25 ? 2 : 0;
+  }
+
+  const shoulderScale = Math.max(0.86, Math.min(1.16, widthScale * (0.94 + h(15) * 0.14)));
+  const headScale = 0.94 + h(16) * 0.12;
+  const accR = h(17);
+  const accessory = accR < 0.18 ? 'glasses' : accR < 0.34 ? 'backpack' : accR < 0.44 ? 'scarf' : 'none';
+
   return {
     skin: SKIN[Math.floor(h(1) * SKIN.length)],
     hair,
@@ -559,6 +667,9 @@ export function lookFor(n, role = null) {
     shadow: 0x222428,
     scale,
     widthScale,
+    shoulderScale,
+    headScale,
+    accessory,
     hairStyle,
     hatStyle,
     variant,
@@ -575,6 +686,7 @@ const _p = new THREE.Vector3();
 const _s = new THREE.Vector3(1, 1, 1);
 const _vCheck = new THREE.Vector3();
 const _mLocal = new THREE.Matrix4();
+const _mRagRot = new THREE.Matrix4();
 const _mPelvis = new THREE.Matrix4();
 const _mTorsoJoint = new THREE.Matrix4();
 const _mHead = new THREE.Matrix4();
@@ -622,6 +734,7 @@ export function poseParts(phase, amp, out, mod) {
   const umbrella = (mod && mod.umbrella) || 0;
   const coffee = (mod && mod.coffee) || 0;
   const bag = (mod && mod.bag) || 0;
+  const flashlight = (mod && mod.flashlight) || 0;
   const ragdoll = (mod && mod.ragdoll) || 0;
   const ragSeed = (mod && mod.ragdollSeed) || 0;
   const ragTime = (mod && mod.ragdollTime) || 0;
@@ -631,6 +744,8 @@ export function poseParts(phase, amp, out, mod) {
   const idleTime = (mod && mod.idleTime != null) ? mod.idleTime : (amp < 0.05 ? phase : 0);
   const look = mod && mod.look;
   const wScale = look && look.widthScale ? look.widthScale : 1;
+  const shScale = look && look.shoulderScale ? look.shoulderScale : wScale;
+  const hScale = look && look.headScale ? look.headScale : 1;
   const postureLean = look && look.postureLean ? look.postureLean : 0;
   const hairStyle = look && look.hairStyle != null ? look.hairStyle : 0;
   const hatStyle = look && look.hatStyle != null ? look.hatStyle : 0;
@@ -650,7 +765,7 @@ export function poseParts(phase, amp, out, mod) {
   const hatSz = hatStyle === 0 ? 0 : hatStyle === 2 ? 1.10 : 1.06;
   const hatYOff = hatStyle === 2 ? 0.01 : 0;
 
-  const shX = 0.245 * wScale;
+  const shX = 0.245 * shScale;
   const NECK_DY = 0.55;
   const SH_DY = 0.50;
 
@@ -722,24 +837,50 @@ export function poseParts(phase, amp, out, mod) {
     fkChild(_mFootR, _mShinR, 0, -SHIN_LEN, 0, -0.18 * r, 0, 0);
     out[13].copy(_mFootR);
 
-    let minZ = 0;
-    const sampleZ = (mat, lx, ly, lz) => {
-      _vCheck.set(lx, ly, lz).applyMatrix4(mat);
-      if (_vCheck.z < minZ) minZ = _vCheck.z;
+    // A01: World-up +Y clearance computed from lowest world Y across rotated part half-extents
+    // so BOTH supine (-PI/2) and prone (+PI/2) ragdolls rest cleanly on the surface with zero burial.
+    const ragPitch = (mod && mod.ragdollPitch != null) ? mod.ragdollPitch : -Math.PI / 2;
+    const ragRoll = (mod && mod.ragdollRoll != null) ? mod.ragdollRoll : 0;
+    _e.set(ragPitch, 0, ragRoll, 'YXZ');
+    _mRagRot.makeRotationFromEuler(_e);
+    let minWorldY = Infinity;
+    const samplePartExtents = (mat, hx, y0, y1, hz) => {
+      for (let sx = -1; sx <= 1; sx += 2) {
+        for (let sy = 0; sy <= 1; sy++) {
+          const ly = sy === 0 ? y0 : y1;
+          for (let sz = -1; sz <= 1; sz += 2) {
+            _vCheck.set(sx * hx, ly, sz * hz).applyMatrix4(mat).applyMatrix4(_mRagRot);
+            if (_vCheck.y < minWorldY) minWorldY = _vCheck.y;
+          }
+        }
+      }
     };
-    sampleZ(out[0], 0, 0.25, -0.11);
-    sampleZ(out[1], 0, 0.28, -0.10);
-    sampleZ(out[5], 0, -0.33, 0);
-    sampleZ(out[7], 0, -0.33, 0);
-    sampleZ(out[9], 0, 0, -0.06);
-    sampleZ(out[12], 0, 0, -0.06);
-    sampleZ(out[10], 0, -0.08, -0.10);
-    sampleZ(out[13], 0, -0.08, -0.10);
-    const lift = Math.max(0, -minZ);
-    if (lift > 1e-4) {
-      for (let i = 0; i < SHADOW_PART_INDEX; i++) out[i].elements[14] += lift;
+    samplePartExtents(out[0], 0.21, -0.04, 0.55, 0.13);  // torso
+    samplePartExtents(out[1], 0.10, 0.06, 0.30, 0.12);   // head
+    samplePartExtents(out[4], 0.06, -UPPER_ARM_LEN, 0.05, 0.06); // upper arm L
+    samplePartExtents(out[5], 0.05, -0.33, 0.02, 0.05);  // lower arm L
+    samplePartExtents(out[6], 0.06, -UPPER_ARM_LEN, 0.05, 0.06); // upper arm R
+    samplePartExtents(out[7], 0.05, -0.33, 0.02, 0.05);  // lower arm R
+    samplePartExtents(out[8], 0.09, -THIGH_LEN, 0.05, 0.09); // thigh L
+    samplePartExtents(out[9], 0.07, -SHIN_LEN, 0.02, 0.07);  // shin L
+    samplePartExtents(out[10], 0.06, -0.085, 0.02, 0.12);    // foot L
+    samplePartExtents(out[11], 0.09, -THIGH_LEN, 0.05, 0.09); // thigh R
+    samplePartExtents(out[12], 0.07, -SHIN_LEN, 0.02, 0.07);  // shin R
+    samplePartExtents(out[13], 0.06, -0.085, 0.02, 0.12);     // foot R
+    const dy = Number.isFinite(minWorldY) ? Math.max(0, 0.03 - minWorldY) : 0;
+    if (dy > 1e-4) {
+      // Transform world-up (0, +dy, 0) into body-local space via row 1 of _mRagRot (exact for all pitch/roll)
+      const me = _mRagRot.elements;
+      const lx = me[1] * dy;
+      const ly = me[5] * dy;
+      const lz = me[9] * dy;
+      for (let i = 0; i < SHADOW_PART_INDEX; i++) {
+        out[i].elements[12] += lx;
+        out[i].elements[13] += ly;
+        out[i].elements[14] += lz;
+      }
     }
-    out.ragdollLift = lift;
+    out.ragdollLift = dy;
     out.crawlLift = 0;
     out[14].identity();
     return out;
@@ -866,6 +1007,10 @@ export function poseParts(phase, amp, out, mod) {
       rzR = rzR * (1 - phone) + 0.12 * phone;
       elbRzR = 0.24 * phone;
       extraHeadPitch -= 0.28 * phone;
+    } else if (flashlight > 0.1) {
+      shR = shR * (1 - flashlight) + 0.52 * flashlight;
+      elbR = elbR * (1 - flashlight) + 0.85 * flashlight;
+      rzR = rzR * (1 - flashlight) - 0.06 * flashlight;
     } else if (coffee > 0.1) {
       shR = shR * (1 - coffee) + 0.22 * coffee;
       elbR = elbR * (1 - coffee) + 1.05 * coffee;
@@ -895,7 +1040,7 @@ export function poseParts(phase, amp, out, mod) {
   const headLocalPitch = headPitch + lean;
   const headLocalYaw = effectiveHeadYaw - torsoYaw;
   const headLocalRoll = -torsoRoll * 0.6;
-  fkChild(_mHead, _mTorsoJoint, 0, NECK_DY, 0, headLocalPitch, headLocalYaw, headLocalRoll);
+  fkChild(_mHead, _mTorsoJoint, 0, NECK_DY, 0, headLocalPitch, headLocalYaw, headLocalRoll, hScale, hScale, hScale);
   out[1].copy(_mHead);
   fkChild(out[2], _mHead, 0, hairYOff, 0, 0, 0, 0, hairSx, hairSy, hairSz);
   fkChild(out[3], _mHead, 0, hatYOff, 0, 0, 0, 0, hatSx, hatSy, hatSz);
@@ -996,17 +1141,81 @@ export function createCharacterMesh(makeMat, look) {
     sleeveR.name = 'armSleeveR';
     bodyGroup.add(sleeveR);
   }
+  // A07: Clone head geometry for player/unique meshes so 6-state facial expression UVs can shift cleanly
+  const headMesh = meshes[1];
+  const headGeoClone = headMesh.geometry.clone();
+  headMesh.geometry = headGeoClone;
+  const headUvAttr = headGeoClone.getAttribute('uv');
+  const headBaseUv = headUvAttr ? new Float32Array(headUvAttr.array) : null;
+  let currentFaceExpr = FACE_EXPR.NEUTRAL;
+  function applyFaceExpr(expr) {
+    const idx = (expr >= 0 && expr < FACE_UV_OFFSETS.length) ? (expr | 0) : 0;
+    if (idx === currentFaceExpr || !headUvAttr || !headBaseUv) return;
+    currentFaceExpr = idx;
+    const off = FACE_UV_OFFSETS[idx];
+    const arr = headUvAttr.array;
+    for (let i = 0; i < arr.length; i += 2) {
+      const u = headBaseUv[i], v = headBaseUv[i + 1];
+      if (u < 0.25 && v > 0.75) {
+        arr[i] = u + off[0];
+        arr[i + 1] = v + off[1];
+      } else {
+        arr[i] = u;
+        arr[i + 1] = v;
+      }
+    }
+    headUvAttr.needsUpdate = true;
+  }
+
+  // A07: Real visible player hand props — umbrella in rain + flashlight at night
+  const umbMat = makeMat(atlas
+    ? { vertexColors: true, map: atlas, color: (look && look.umbrella) || 0x243048 }
+    : { vertexColors: true, color: (look && look.umbrella) || 0x243048 });
+  const umbrellaMesh = new THREE.Mesh(partGeometry('propUmbrella'), umbMat);
+  umbrellaMesh.matrixAutoUpdate = false;
+  umbrellaMesh.visible = false;
+  umbrellaMesh.name = 'playerUmbrella';
+  bodyGroup.add(umbrellaMesh);
+
+  const flashMat = makeMat({ vertexColors: true, color: 0xffffff });
+  const flashlightMesh = new THREE.Mesh(partGeometry('propFlashlight'), flashMat);
+  flashlightMesh.matrixAutoUpdate = false;
+  flashlightMesh.visible = false;
+  flashlightMesh.name = 'playerFlashlight';
+  bodyGroup.add(flashlightMesh);
+
+  const beamGeo = new THREE.ConeGeometry(0.65, 3.6, 8, 1, true);
+  beamGeo.translate(0, 1.98, 0);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfff3c8, transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const flashBeam = new THREE.Mesh(beamGeo, beamMat);
+  flashBeam.name = 'playerFlashlightBeam';
+  flashlightMesh.add(flashBeam);
+
+  const _handPropM = new THREE.Matrix4();
+  const _handPropQ = new THREE.Quaternion();
+  const _handPropE = new THREE.Euler(0, 0, 0, 'YXZ');
+  const _handPropP = new THREE.Vector3();
+  const _handPropS = new THREE.Vector3(1, 1, 1);
+
   const local = PARTS.map(() => new THREE.Matrix4());
+  let currentFallPitch = 0;
   const poseMod = {
     sit: 0, headYaw: 0, ragdoll: 0, ragdollSeed: 0, ragdollTime: 0,
+    ragdollPitch: -Math.PI / 2, ragdollRoll: 0,
     limp: 0, stagger: 0, startle: 0, crouch: 0, crawl: 0, tired: 0, alertness: 0,
-    talk: 0, talkPhase: 0, phone: 0, umbrella: 0, coffee: 0, bag: 0,
+    talk: 0, talkPhase: 0, phone: 0, umbrella: 0, flashlight: 0, coffee: 0, bag: 0,
     rain: 0, airborne: false, idleTime: undefined, counterIdle: false, look,
   };
   return {
     root,
     bodyGroup,
+    umbrellaMesh,
+    flashlightMesh,
+    setFaceExpr: applyFaceExpr,
     setFallPitch(rad = 0, yOffset = 0) {
+      currentFallPitch = rad;
       bodyGroup.rotation.set(rad, 0, 0);
       bodyGroup.position.y = yOffset;
     },
@@ -1016,6 +1225,8 @@ export function createCharacterMesh(makeMat, look) {
       poseMod.ragdoll = (mod && mod.ragdoll) || 0;
       poseMod.ragdollSeed = (mod && mod.ragdollSeed) || 0;
       poseMod.ragdollTime = (mod && mod.ragdollTime) || 0;
+      poseMod.ragdollPitch = (mod && mod.ragdollPitch != null) ? mod.ragdollPitch : (currentFallPitch || -Math.PI / 2);
+      poseMod.ragdollRoll = (mod && mod.ragdollRoll != null) ? mod.ragdollRoll : 0;
       poseMod.limp = (mod && mod.limp) || 0;
       poseMod.stagger = (mod && mod.stagger) || 0;
       poseMod.startle = (mod && mod.startle) || 0;
@@ -1026,10 +1237,14 @@ export function createCharacterMesh(makeMat, look) {
       poseMod.talk = (mod && mod.talk) || 0;
       poseMod.talkPhase = (mod && mod.talkPhase) || 0;
       poseMod.phone = (mod && mod.phone) || 0;
-      poseMod.umbrella = (mod && mod.umbrella) || 0;
+      const rainVal = (mod && (mod.rain != null ? mod.rain : mod.rainPose)) || 0;
+      poseMod.rain = rainVal;
+      const showUmb = !poseMod.ragdoll && poseMod.sit < 0.5 && (((mod && mod.umbrella) || 0) > 0.1 || rainVal > 0.25);
+      const showFlash = !poseMod.ragdoll && !showUmb && poseMod.sit < 0.5 && ((((mod && mod.flashlight) || 0) > 0.1) || !!(mod && mod.night));
+      poseMod.umbrella = showUmb ? 1 : 0;
+      poseMod.flashlight = showFlash ? 1 : 0;
       poseMod.coffee = (mod && mod.coffee) || 0;
       poseMod.bag = (mod && mod.bag) || 0;
-      poseMod.rain = (mod && (mod.rain != null ? mod.rain : mod.rainPose)) || 0;
       poseMod.airborne = !!(mod && mod.airborne);
       poseMod.idleTime = mod && mod.idleTime != null ? mod.idleTime : undefined;
       poseMod.counterIdle = !!(mod && mod.counterIdle);
@@ -1037,7 +1252,47 @@ export function createCharacterMesh(makeMat, look) {
       for (let i = 0; i < meshes.length; i++) { meshes[i].matrix.copy(local[i]); meshes[i].matrixWorldNeedsUpdate = true; }
       if (sleeveL) { sleeveL.matrix.copy(local[5]); sleeveL.matrixWorldNeedsUpdate = true; }
       if (sleeveR) { sleeveR.matrix.copy(local[7]); sleeveR.matrixWorldNeedsUpdate = true; }
+
+      // Update player hand props
+      umbrellaMesh.visible = showUmb;
+      if (showUmb) {
+        _handPropE.set(-1.55, 0, 0, 'YXZ'); _handPropQ.setFromEuler(_handPropE);
+        _handPropM.compose(_handPropP.set(0, -0.28, -0.02), _handPropQ, _handPropS);
+        umbrellaMesh.matrix.multiplyMatrices(local[7], _handPropM);
+        umbrellaMesh.matrixWorldNeedsUpdate = true;
+      }
+      flashlightMesh.visible = showFlash;
+      if (showFlash) {
+        _handPropE.set(-1.55, 0, 0, 'YXZ'); _handPropQ.setFromEuler(_handPropE);
+        _handPropM.compose(_handPropP.set(0, -0.29, -0.02), _handPropQ, _handPropS);
+        flashlightMesh.matrix.multiplyMatrices(local[7], _handPropM);
+        flashlightMesh.matrixWorldNeedsUpdate = true;
+      }
+
+      // Update 6-state facial expression
+      if (mod && mod.faceExpr != null) {
+        applyFaceExpr(mod.faceExpr);
+      } else if (poseMod.ragdoll > 0.2 || poseMod.stagger > 0.2) {
+        applyFaceExpr(FACE_EXPR.PAIN);
+      } else if (poseMod.startle > 0.15) {
+        applyFaceExpr(FACE_EXPR.SURPRISE);
+      } else if (poseMod.talk > 0.15) {
+        applyFaceExpr(FACE_EXPR.TALK);
+      } else if (poseMod.tired > 0.25 || poseMod.airborne) {
+        applyFaceExpr(FACE_EXPR.EFFORT);
+      } else if (poseMod.idleTime != null && (poseMod.idleTime % 4.3) > 4.16) {
+        applyFaceExpr(FACE_EXPR.BLINK);
+      } else {
+        applyFaceExpr(FACE_EXPR.NEUTRAL);
+      }
     },
-    dispose() { for (const k in mats) mats[k].dispose(); },
+    dispose() {
+      for (const k in mats) mats[k].dispose();
+      umbMat.dispose();
+      flashMat.dispose();
+      beamMat.dispose();
+      beamGeo.dispose();
+      headGeoClone.dispose();
+    },
   };
 }

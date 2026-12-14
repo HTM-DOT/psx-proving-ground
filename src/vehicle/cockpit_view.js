@@ -231,21 +231,28 @@ import { clamp } from '../shared/math.js';
       clusterTexture.magFilter = THREE.NearestFilter;
       clusterTexture.minFilter = THREE.NearestFilter;
       clusterTexture.generateMipmaps = false;
-      clusterTexture.userData = { disposable: true };
     }
 
-    // PROP-049: Functional 192x64 Rearview Mirror WebGLRenderTarget + rear-facing camera
-    let mirrorRT = new THREE.WebGLRenderTarget(MIRROR_W, MIRROR_H, {
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      depthBuffer: true,
-      stencilBuffer: false,
-      generateMipmaps: false
-    });
-    if (mirrorRT.texture) {
-      mirrorRT.texture.generateMipmaps = false;
-      mirrorRT.texture.minFilter = THREE.NearestFilter;
-      mirrorRT.texture.magFilter = THREE.NearestFilter;
+    // PROP-049 / A18: Lazily allocated 192x64 Rearview Mirror WebGLRenderTarget + rear-facing camera
+    let mirrorRT = null;
+    function ensureMirrorRT() {
+      if (mirrorRT || disposed) return mirrorRT;
+      mirrorRT = new THREE.WebGLRenderTarget(MIRROR_W, MIRROR_H, {
+        minFilter: THREE.NearestFilter,
+        magFilter: THREE.NearestFilter,
+        depthBuffer: true,
+        stencilBuffer: false,
+        generateMipmaps: false
+      });
+      if (mirrorRT.texture) {
+        mirrorRT.texture.generateMipmaps = false;
+        mirrorRT.texture.minFilter = THREE.NearestFilter;
+        mirrorRT.texture.magFilter = THREE.NearestFilter;
+      }
+      if (lastBoundVisuals && typeof lastBoundVisuals.setRearviewTexture === 'function') {
+        lastBoundVisuals.setRearviewTexture(mirrorRT.texture);
+      }
+      return mirrorRT;
     }
     const mirrorCamera = new THREE.PerspectiveCamera(58, MIRROR_W / MIRROR_H, 0.35, 160);
 
@@ -263,6 +270,7 @@ import { clamp } from '../shared/math.js';
     let smoothedSteer = 0;
     let wiperPhase = 0;
     let rainClock = 0;
+    let shakeClock = 0;
     let lastVw = 0;
     let lastVh = 0;
 
@@ -290,11 +298,43 @@ import { clamp } from '../shared/math.js';
       return { renderer: renderer, scene: scene, camera: camera };
     }
 
-    function setRenderContext(ctxObj) {
-      if (!ctxObj) return;
-      if (ctxObj.renderer !== undefined) renderCtx.renderer = ctxObj.renderer;
-      if (ctxObj.scene !== undefined) renderCtx.scene = ctxObj.scene;
-      if (ctxObj.camera !== undefined) renderCtx.camera = ctxObj.camera;
+    function setRenderContext(ctxOrRenderer, sceneArg, cameraArg) {
+      if (!ctxOrRenderer && !sceneArg && !cameraArg) return;
+      if (arguments.length >= 2 || (ctxOrRenderer && typeof ctxOrRenderer.render === 'function')) {
+        if (ctxOrRenderer !== undefined) renderCtx.renderer = ctxOrRenderer;
+        if (sceneArg !== undefined) renderCtx.scene = sceneArg;
+        if (cameraArg !== undefined) renderCtx.camera = cameraArg;
+        return;
+      }
+      if (typeof ctxOrRenderer === 'object') {
+        if (ctxOrRenderer.renderer !== undefined) renderCtx.renderer = ctxOrRenderer.renderer;
+        if (ctxOrRenderer.scene !== undefined) renderCtx.scene = ctxOrRenderer.scene;
+        if (ctxOrRenderer.camera !== undefined) renderCtx.camera = ctxOrRenderer.camera;
+      }
+    }
+
+    const camOffsets = { hoodYawOffset: 0, hoodPitchOffset: 0, shakeX: 0, shakeY: 0, shakeZ: 0 };
+    function setCameraOffsets(offsets) {
+      if (!offsets) {
+        camOffsets.hoodYawOffset = 0;
+        camOffsets.hoodPitchOffset = 0;
+        camOffsets.shakeX = 0;
+        camOffsets.shakeY = 0;
+        camOffsets.shakeZ = 0;
+        return;
+      }
+      if (Number.isFinite(offsets.hoodYawOffset)) camOffsets.hoodYawOffset = offsets.hoodYawOffset;
+      if (Number.isFinite(offsets.hoodPitchOffset)) camOffsets.hoodPitchOffset = offsets.hoodPitchOffset;
+      if (offsets.camShake && typeof offsets.camShake === 'object') {
+        camOffsets.shakeX = Number.isFinite(offsets.camShake.x) ? offsets.camShake.x : 0;
+        camOffsets.shakeY = Number.isFinite(offsets.camShake.y) ? offsets.camShake.y : 0;
+        camOffsets.shakeZ = Number.isFinite(offsets.camShake.z) ? offsets.camShake.z : 0;
+      } else if (Number.isFinite(offsets.camShake)) {
+        const sh = offsets.camShake;
+        camOffsets.shakeX = (Math.sin(shakeClock * 57.3) * 0.04) * sh;
+        camOffsets.shakeY = (Math.cos(shakeClock * 63.1) * 0.03) * sh;
+        camOffsets.shakeZ = 0;
+      }
     }
 
     function resize(vw, vh) {
@@ -359,6 +399,7 @@ import { clamp } from '../shared/math.js';
         lastBoundVisuals.setDriverVisible(!visible);
       }
       if (visible) {
+        ensureMirrorRT();
         // Force immediate fresh gauge & rearview render on entering cockpit view
         clusterAccum = CLUSTER_INTERVAL;
         mirrorFrameCounter = MIRROR_FRAME_CADENCE;
@@ -448,7 +489,16 @@ import { clamp } from '../shared/math.js';
 
       const spd = Math.max(0, Math.round(tel.speedKmh || 0));
       const rpmQ = Math.max(0, Math.round((tel.rpm || 0) / 50));
-      const gearStr = String(tel.gearLabel || '1');
+      let gearStr = tel.gearLabel;
+      if (gearStr === undefined || gearStr === null || gearStr === '') {
+        const gNum = tel.gear;
+        if (gNum === -1) gearStr = 'R';
+        else if (gNum === 0) gearStr = 'N';
+        else if (typeof gNum === 'number' && gNum >= 1 && gNum <= 6) gearStr = String(gNum);
+        else gearStr = '1';
+      } else {
+        gearStr = String(gearStr);
+      }
       const radWarn = tel.radiatorLeaking ? 1 : 0;
       const tempWarn = (tel.coolantTemp > 105 || tel.engineSeized) ? 1 : 0;
       const brkWarn = (tel.brakeTemp > 320) ? 1 : 0;
@@ -539,7 +589,7 @@ import { clamp } from '../shared/math.js';
     /**
      * Computes exact 3D cockpit camera position, look target, and up vector inside the cabin.
      */
-    function computeCockpitCamera(specKey, playerSim, outPos, outLook, outUp) {
+    function computeCockpitCamera(specKey, playerSim, outPos, outLook, outUp, extraOffsets) {
       if (!playerSim) return false;
       resolveEyeLocal(specKey, playerSim, _eyeLocal);
 
@@ -549,11 +599,28 @@ import { clamp } from '../shared/math.js';
       _eyeLocal.x += headOffX;
       _eyeLocal.y += headOffY;
 
-      const apexYaw = clamp((playerSim.steerAngle || 0) * 0.14, -0.14, 0.14);
+      const eo = extraOffsets || {};
+      const hoodYaw = Number.isFinite(eo.hoodYawOffset) ? eo.hoodYawOffset : camOffsets.hoodYawOffset;
+      const hoodPitch = Number.isFinite(eo.hoodPitchOffset) ? eo.hoodPitchOffset : camOffsets.hoodPitchOffset;
+      let shakeX = camOffsets.shakeX, shakeY = camOffsets.shakeY, shakeZ = camOffsets.shakeZ;
+      if (eo.camShake && typeof eo.camShake === 'object') {
+        shakeX = Number.isFinite(eo.camShake.x) ? eo.camShake.x : shakeX;
+        shakeY = Number.isFinite(eo.camShake.y) ? eo.camShake.y : shakeY;
+        shakeZ = Number.isFinite(eo.camShake.z) ? eo.camShake.z : shakeZ;
+      } else if (Number.isFinite(eo.camShake) && eo.camShake > 0) {
+        shakeX = Math.sin((shakeClock + 0.13) * 57.3) * 0.04 * eo.camShake;
+        shakeY = Math.cos((shakeClock + 0.27) * 63.1) * 0.03 * eo.camShake;
+        shakeZ = 0;
+      }
+
+      const apexYaw = clamp((playerSim.steerAngle || 0) * 0.14, -0.14, 0.14) + hoodYaw;
+      const pitchCos = Math.cos(clamp(hoodPitch, -0.85, 0.85));
+      const pitchSin = Math.sin(clamp(hoodPitch, -0.85, 0.85));
+      const lookDist = 18.0 * pitchCos;
       _lookLocal.set(
-        _eyeLocal.x - Math.sin(apexYaw) * 18.0,
-        _eyeLocal.y - 0.65,
-        _eyeLocal.z - Math.cos(apexYaw) * 18.0
+        _eyeLocal.x - Math.sin(apexYaw) * lookDist,
+        _eyeLocal.y - 0.65 + 18.0 * pitchSin,
+        _eyeLocal.z - Math.cos(apexYaw) * lookDist
       );
       _upLocal.set(0, 1, 0);
 
@@ -580,6 +647,15 @@ import { clamp } from '../shared/math.js';
         _upWorld.set(0, 1, 0);
       }
 
+      if (shakeX || shakeY || shakeZ) {
+        _eyeWorld.x += shakeX;
+        _eyeWorld.y += shakeY;
+        _eyeWorld.z += shakeZ;
+        _lookWorld.x += shakeX;
+        _lookWorld.y += shakeY;
+        _lookWorld.z += shakeZ;
+      }
+
       if (outPos) outPos.copy(_eyeWorld);
       if (outLook) outLook.copy(_lookWorld);
       if (outUp) outUp.copy(_upWorld);
@@ -587,10 +663,53 @@ import { clamp } from '../shared/math.js';
     }
 
     /**
+     * A18: Single-authority cockpit camera pose computation for main.js camera integration.
+     * Supports (sim, dt, outPose) or (specKey, sim, dt, outPose).
+     * Preserves additive hoodYawOffset, hoodPitchOffset, and camShake from outPose or stored offsets.
+     */
+    function computeCockpitPose(simOrSpec, dtOrSim, outPoseOrDt, maybeOutPose) {
+      let specKey, playerSim, dt, outPose;
+      if (typeof simOrSpec === 'string') {
+        specKey = simOrSpec;
+        playerSim = dtOrSim;
+        dt = outPoseOrDt;
+        outPose = maybeOutPose;
+      } else {
+        playerSim = simOrSpec;
+        specKey = (playerSim && (playerSim.specKey || (playerSim.spec && playerSim.spec.key))) || 'sedan90';
+        dt = dtOrSim;
+        outPose = outPoseOrDt;
+      }
+      if (!playerSim) return null;
+      const pose = outPose || {
+        pos: new THREE.Vector3(),
+        look: new THREE.Vector3(),
+        up: new THREE.Vector3(0, 1, 0)
+      };
+      if (!pose.pos) pose.pos = new THREE.Vector3();
+      if (!pose.look) pose.look = new THREE.Vector3();
+      if (!pose.up) pose.up = new THREE.Vector3(0, 1, 0);
+
+      if (!computeCockpitCamera(specKey, playerSim, pose.pos, pose.look, pose.up, pose)) {
+        return null;
+      }
+      const absRoll = Math.abs(playerSim.roll || 0);
+      const upBlend = absRoll > 0.9 ? 1.0 : 0.65;
+      pose.up.set(
+        pose.up.x * upBlend,
+        pose.up.y * upBlend + (1.0 - upBlend),
+        pose.up.z * upBlend
+      ).normalize();
+      return pose;
+    }
+
+    /**
      * Renders the 192x64 rearview mirror WebGLRenderTarget at throttled cadence (every 3rd frame).
      */
     function updateRearviewMirror(playerSim, specKey) {
-      if (!mirrorRT || !visible || !playerSim) return false;
+      if (!visible || !playerSim) return false;
+      if (!mirrorRT) ensureMirrorRT();
+      if (!mirrorRT) return false;
       mirrorFrameCounter++;
       if (mirrorFrameCounter < MIRROR_FRAME_CADENCE) return false;
       mirrorFrameCounter = 0;
@@ -603,9 +722,16 @@ import { clamp } from '../shared/math.js';
       if (!rootObj) return false;
 
       const spec = playerSim.spec || (registry.VEHICLE_SPECS && registry.VEHICLE_SPECS[specKey]);
+      const theme = COCKPIT_THEMES[specKey] || COCKPIT_THEMES.sedan90;
+      const isTruckOrPickup = Boolean(theme.isTruck || specKey === 'pickup4x4' || specKey === 'truckT65' || specKey === 'bus88' || specKey === 'monster99');
       const bs = spec && spec.bodyStations;
-      const yMirror = bs ? (bs.yRoof - 0.06) : 0.56;
-      const zMirror = bs ? (bs.zRoofRear + 0.04) : 0.92;
+      const hl = (spec && Number.isFinite(spec.halfLength)) ? spec.halfLength : 2.3;
+      const yMirror = isTruckOrPickup
+        ? (bs ? (bs.yRoof + 0.18) : 0.85)
+        : (bs ? (bs.yRoof - 0.06) : 0.56);
+      const zMirror = isTruckOrPickup
+        ? Math.max(bs ? (bs.zRoofRear + 0.15) : 1.0, hl - 0.12)
+        : (bs ? (bs.zRoofRear + 0.04) : 0.92);
 
       if (typeof rootObj.updateMatrixWorld === 'function') rootObj.updateMatrixWorld(true);
       _mirrorPosLocal.set(0, yMirror, zMirror);
@@ -629,15 +755,22 @@ import { clamp } from '../shared/math.js';
 
       const mirrorGrp = visuals.internals && visuals.internals.rearviewMirrorGroup;
       const prevMirrorVis = mirrorGrp ? mirrorGrp.visible : true;
+      const prevRootVis = rootObj.visible;
+      const hasShadowMap = Boolean(rc.renderer.shadowMap);
+      const prevShadowAutoUpdate = hasShadowMap ? rc.renderer.shadowMap.autoUpdate : true;
       const prevRT = typeof rc.renderer.getRenderTarget === 'function' ? rc.renderer.getRenderTarget() : null;
       try {
         if (mirrorGrp) mirrorGrp.visible = false;
+        rootObj.visible = false;
+        if (hasShadowMap) rc.renderer.shadowMap.autoUpdate = false;
         rc.renderer.setRenderTarget(mirrorRT);
         if (typeof rc.renderer.clear === 'function') rc.renderer.clear();
         rc.renderer.render(rc.scene, mirrorCamera);
         mirrorRenderCount++;
       } finally {
+        rootObj.visible = prevRootVis;
         if (mirrorGrp) mirrorGrp.visible = prevMirrorVis;
+        if (hasShadowMap) rc.renderer.shadowMap.autoUpdate = prevShadowAutoUpdate;
         rc.renderer.setRenderTarget(prevRT);
       }
       return true;
@@ -711,8 +844,9 @@ import { clamp } from '../shared/math.js';
       ctx.restore();
     }
 
-    function update(dt, specKey, tel, playerSim, aiVehicles, nightMode, thermalActive) {
+    function update(dt, specKey, tel, playerSim, aiVehicles, nightMode, thermalActive, camOpts) {
       if (disposed || !visible) return;
+      shakeClock += Math.max(0, dt || 0);
       const t = tel || {};
       if (typeof window !== 'undefined' && (window.innerWidth !== lastVw || window.innerHeight !== lastVh)) {
         resize(window.innerWidth, window.innerHeight);
@@ -749,7 +883,7 @@ import { clamp } from '../shared/math.js';
       // 3. Align 3D cockpit camera to calibrated cabin driver eye when camera handle is available
       const rc = resolveRenderContext(playerSim);
       if (rc.camera && playerSim) {
-        if (computeCockpitCamera(specKey, playerSim, _eyeWorld, _lookWorld, _upWorld)) {
+        if (computeCockpitCamera(specKey, playerSim, _eyeWorld, _lookWorld, _upWorld, camOpts || t)) {
           rc.camera.position.copy(_eyeWorld);
           if (rc.camera.up && rc.camera.up.copy) {
             const absRoll = Math.abs(playerSim.roll || 0);
@@ -838,7 +972,10 @@ import { clamp } from '../shared/math.js';
       isVisible: function () { return visible; },
       resize: resize,
       setRenderContext: setRenderContext,
+      bindVisuals: bindVisuals,
       computeCockpitCamera: computeCockpitCamera,
+      computeCockpitPose: computeCockpitPose,
+      setCameraOffsets: setCameraOffsets,
       getClusterTexture: function () { return clusterTexture; },
       getRearviewRenderTarget: function () { return mirrorRT; },
       getStats: function () {

@@ -1,5 +1,7 @@
+import { getStrings, onLangChange } from './i18n.js';
+
 // Title screen: logo over the live scene (orbit camera spins the car) and four icon-only
-// buttons. Names show on hover / long-press. Created once from src/main.js. (PROP-108 unified i18n)
+// buttons. Names show on hover / long-press. Created once from src/main.js. (A42, A44, B39)
 
 const ICONS = {
   drive: '<path d="M7 5l13 7-13 7z"/>',
@@ -9,22 +11,12 @@ const ICONS = {
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n]}</svg>`;
 
-const TITLE_I18N = {
-  en: { drive: 'DRIVE', vehicle: 'VEHICLE', map: 'MAP', options: 'OPTIONS' },
-  pt: { drive: 'DIRIGIR', vehicle: 'VEICULO', map: 'MAPA', options: 'OPCOES' },
-};
-
-function getTitleStrings() {
-  const raw = (typeof window !== 'undefined' && window.__PSX_LANG__) || 'en';
-  return String(raw).toLowerCase().startsWith('pt') ? TITLE_I18N.pt : TITLE_I18N.en;
-}
-
 /**
  * @param {{ onDrive: () => void, onVehicle: (dir?: number) => string, onMap: (dir?: number) => string, onOptions: () => void,
  *           vehicleName: () => string, mapName: () => string }} h
  */
 export function createTitleScreen(h) {
-  const t = getTitleStrings();
+  let t = getStrings('title');
   const el = document.createElement('div');
   el.id = 'psx-title';
   el.innerHTML = `
@@ -41,41 +33,67 @@ export function createTitleScreen(h) {
 
   const car = el.querySelector('.tt-car');
   const map = el.querySelector('.tt-map');
+  const btns = el.querySelectorAll('.tt-btn');
   const refresh = () => { car.textContent = h.vehicleName(); map.textContent = h.mapName(); };
   refresh();
 
-  const state = { open: true };
-  function close() {
-    if (!state.open) return;
-    state.open = false;
-    el.classList.add('tt-out');
-    document.body.classList.remove('psx-title');
-    setTimeout(() => el.remove(), 400);
-    h.onDrive();
-  }
-  const run = {
-    drive: close,
-    vehicle: (dir) => { h.onVehicle(dir || 1); refresh(); },
-    map: (dir) => { h.onMap(dir || 1); refresh(); },
-    options: () => { close(); h.onOptions(); },
+  // B39: Live language switching updates button labels, aria-labels, and refreshes dynamic names
+  const applyLang = () => {
+    t = getStrings('title');
+    btns.forEach((b) => {
+      const k = b.getAttribute('data-k');
+      if (!k || t[k] === undefined) return;
+      b.setAttribute('aria-label', t[k]);
+      const tip = b.querySelector('.tt-tip');
+      if (tip) tip.textContent = t[k];
+    });
+    refresh();
   };
-  el.querySelectorAll('.tt-btn').forEach((b) => b.addEventListener('click', () => run[b.getAttribute('data-k')]()));
+  const unsubLang = onLangChange(applyLang);
+
+  const state = { open: true };
 
   // keyboard: arrows pick vehicle/map, Enter or Space drives; no key reaches the game while open
-  let startKey = '';
   function onKey(e) {
-    if (!state.open) {
-      if (e.repeat && e.code === startKey) { e.preventDefault(); e.stopImmediatePropagation(); return; }
-      window.removeEventListener('keydown', onKey, true); // first fresh key after the title: hand over
-      return;
+    if (!state.open) return;
+    if (e.code === 'Enter' || e.code === 'Space') {
+      const active = document.activeElement;
+      // C25: Respect focused title button/interactive element instead of unconditionally calling close()
+      if (active && el.contains(active) && (active.classList.contains('tt-btn') || active.matches('button, input, select, textarea, a[href]'))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        active.click();
+        return;
+      }
+      close();
     }
-    if (e.code === 'Enter' || e.code === 'Space') { startKey = e.code; close(); }
     else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') run.vehicle(e.code === 'ArrowLeft' ? -1 : 1);
     else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') run.map(e.code === 'ArrowUp' ? -1 : 1);
     else { e.stopImmediatePropagation(); return; } // game never sees it; browser keys (F5, Ctrl+R) still work
     e.preventDefault();
     e.stopImmediatePropagation();
   }
+
+  function close() {
+    if (!state.open) return;
+    state.open = false;
+    // A42: Immediately remove capture keydown listener inside close() to prevent leaks on mouse/programmatic close
+    window.removeEventListener('keydown', onKey, true);
+    unsubLang();
+    el.classList.add('tt-out');
+    document.body.classList.remove('psx-title');
+    setTimeout(() => el.remove(), 400);
+    h.onDrive();
+  }
+
+  const run = {
+    drive: close,
+    vehicle: (dir) => { h.onVehicle(dir || 1); refresh(); },
+    map: (dir) => { h.onMap(dir || 1); refresh(); },
+    options: () => { close(); h.onOptions(); },
+  };
+  btns.forEach((b) => b.addEventListener('click', () => run[b.getAttribute('data-k')]()));
+
   window.addEventListener('keydown', onKey, true);
   state.close = close;
   state.refresh = refresh;

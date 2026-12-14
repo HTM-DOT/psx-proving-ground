@@ -146,6 +146,9 @@ export function createOnFoot() {
     staggerT: 0,
     lookYaw: 0,
     umbrella: false,
+    flashlight: false,
+    faceExpr: 0,
+    blinkTimer: 0,
     doorOpenTimer: 0,
     exitSide: -1, // -1 left/driver, +1 right/passenger (PROP-091)
     exitAnimT: 0,
@@ -185,6 +188,8 @@ export function createOnFoot() {
   const _ptScratch = { x: 0, z: 0 };
   const _enterResult = { car: null, doorX: 0, doorZ: 0, dist: Infinity, isPlayerCar: false, side: -1 };
   const _mantleCand = { found: false, endX: 0, endY: 0, endZ: 0, ledgeH: 0 };
+  let _lastTrack = null;
+  let _lastCars = null;
 
   function sampleGround(track, x, z) {
     if (track && track.getGroundInfo) {
@@ -268,6 +273,7 @@ export function createOnFoot() {
     for (let i = 0; i < cols.length; i++) {
       const c = cols[i];
       if (!c || !c.solid) continue;
+      if (c.noMantle || c.label === 'roof_parapet') continue;
       if (c.label === 'wall' && (c.hy || 0) > 1.0) continue;
       const top = c.cy + c.hy;
       const ledgeH = top - footY;
@@ -289,6 +295,19 @@ export function createOnFoot() {
     const endZ = st.pos.z + dirZ * forwardStep;
     const giEnd = sampleGround(track, endX, endZ);
     if (isDeepWater(giEnd, track)) return false;
+    if (isThinFence && bestTop - giEnd.height > 2.5) {
+      let hasSupport = false;
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i];
+        if (!c || !c.solid || c === bestCollider) continue;
+        const cTop = c.cy + c.hy;
+        if (bestTop - cTop <= 2.5 && cTop <= bestTop + 0.15 && pointInOBB(endX, endZ, c, R * 0.5)) {
+          hasSupport = true;
+          break;
+        }
+      }
+      if (!hasSupport) return false;
+    }
     const endY = isThinFence ? Math.max(giEnd.height, bestTop - 0.1) : bestTop;
 
     // Verify headroom & no tall wall blocking the landing spot
@@ -479,15 +498,68 @@ export function createOnFoot() {
     st.airborne = false;
   }
 
-  /** PROP-090: Stand up from a bench or chair. */
-  function standUp() {
-    if (!st.seated) return;
-    st.seated = false;
-    // Step slightly forward off the bench seat
-    st.pos.x -= Math.sin(st.seatYaw) * 0.42;
-    st.pos.z -= Math.cos(st.seatYaw) * 0.42;
-    st.vel.x = 0;
-    st.vel.z = 0;
+  /** A07: Vertical capsule clearance check [gy, gy + PLAYER_H] against static colliders & vehicles. */
+  function hasStandingClearance(cx, cz, gy, track, cars) {
+    const cols = (track && (track.collidersNear ? track.collidersNear(cx, cz) : track.colliders)) || null;
+    if (cols && cols.length) {
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i];
+        if (!c || c.solid === false) continue;
+        const top = c.cy + c.hy;
+        const bot = c.cy - c.hy;
+        // Skip floor/seat below step height or anything fully above standing head height
+        if (top <= gy + STEP_UP + 0.04 || bot >= gy + PLAYER_H + 0.02) continue;
+        if (pointInOBB(cx, cz, c, R * 0.85)) return false;
+      }
+    }
+    if (cars && cars.length) {
+      for (let i = 0; i < cars.length; i++) {
+        const car = cars[i];
+        if (!car) continue;
+        const carBaseY = car.y != null ? car.y : gy;
+        const carRoofH = car.h != null ? car.h : 1.42;
+        if (carBaseY + carRoofH <= gy + 0.12 || carBaseY >= gy + PLAYER_H) continue;
+        _carBox.cx = car.x; _carBox.cz = car.z;
+        _carBox.hx = car.hw; _carBox.hz = car.hl;
+        _carBox.yaw = car.yaw || 0;
+        if (pointInOBB(cx, cz, _carBox, R + 0.08)) return false;
+      }
+    }
+    return true;
+  }
+
+  /** A07 / PROP-090: Stand up from a bench or chair only when vertical capsule headroom is clear. */
+  function standUp(trackArg, carsArg) {
+    if (!st.seated) return true;
+    const track = trackArg || _lastTrack;
+    const cars = carsArg || _lastCars;
+    const fx = -Math.sin(st.seatYaw), fz = -Math.cos(st.seatYaw);
+    const rx = Math.cos(st.seatYaw), rz = -Math.sin(st.seatYaw);
+    // Candidate offsets: forward off bench, slightly further forward, side steps, in-place
+    const candidates = [
+      [fx * 0.42, fz * 0.42],
+      [fx * 0.68, fz * 0.68],
+      [rx * 0.55 + fx * 0.20, rz * 0.55 + fz * 0.20],
+      [-rx * 0.55 + fx * 0.20, -rz * 0.55 + fz * 0.20],
+      [0, 0],
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      const cx = st.seatX + candidates[i][0];
+      const cz = st.seatZ + candidates[i][1];
+      const gi = sampleGround(track, cx, cz);
+      if (isDeepWater(gi, track)) continue;
+      if (hasStandingClearance(cx, cz, gi.height, track, cars)) {
+        st.seated = false;
+        st.pos.x = cx;
+        st.pos.z = cz;
+        st.pos.y = gi.height;
+        st.vel.x = 0;
+        st.vel.z = 0;
+        return true;
+      }
+    }
+    // All stand-up spots blocked by overhead ceiling or parked vehicle: stay seated safely
+    return false;
   }
 
   /**
@@ -498,9 +570,13 @@ export function createOnFoot() {
    * @param {any[]} [props] dynamic world props (crates, barrels, barriers, poles)
    */
   function step(dt, move, track, cars, props) {
+    _lastTrack = track || _lastTrack;
+    _lastCars = cars || _lastCars;
     if (!st.active) return null;
     let event = null;
     const safeDt = Math.max(dt, 1e-4);
+    st.blinkTimer += dt;
+    if (st.blinkTimer > 4.4) st.blinkTimer -= 4.4;
     if (st.doorOpenTimer > 0) st.doorOpenTimer = Math.max(0, st.doorOpenTimer - dt);
     if (st.staggerT > 0) st.staggerT = Math.max(0, st.staggerT - dt);
 
@@ -522,9 +598,48 @@ export function createOnFoot() {
 
     // PROP-090: Bench sitting idle & gentle HP/stamina recovery; moving or jumping stands up
     if (st.seated) {
+      // B10: Even while seated, test sweptCarHit against moving vehicles (v > 2.5)
+      if (cars && cars.length) {
+        for (let i = 0; i < cars.length; i++) {
+          const car = cars[i];
+          if (!car) continue;
+          const v = Math.hypot(car.vx || 0, car.vz || 0);
+          if (v <= 2.5) continue;
+          const carBaseY = car.y != null ? car.y : st.seatY;
+          const carRoofH = car.h != null ? car.h : 1.38;
+          if (st.seatY >= carBaseY + carRoofH - 0.08 || st.seatY + PLAYER_H <= carBaseY) continue;
+          if (sweptCarHit(st.pos, car, dt, _sweptOut)) {
+            st.seated = false;
+            _carBox.cx = _sweptOut.hitX;
+            _carBox.cz = _sweptOut.hitZ;
+            _carBox.hx = car.hw;
+            _carBox.hz = car.hl;
+            _carBox.yaw = car.yaw || 0;
+            pushOutOfBox(st.pos, _carBox, R);
+            const dmg = v > 24.0 ? st.maxHp : Math.max(8, Math.round((v - 2.5) * 4.5));
+            st.hp = Math.max(0, st.hp - dmg);
+            st.down = Math.min(3.0, 0.9 + v * 0.08);
+            st.downYaw = Math.atan2(car.vx, car.vz);
+            st.vel.x = car.vx * 0.8; st.vel.z = car.vz * 0.8;
+            st.vy = Math.max(st.vy, Math.min(8.5, 2.0 + v * 0.22));
+            st.grounded = false;
+            st.airborne = true;
+            st.staggerT = 0.8;
+            if (st.hp <= 0) {
+              _fatalEvent.speed = v;
+              _fatalEvent.hp = 0;
+              return _fatalEvent;
+            }
+            _hitEvent.speed = v;
+            _hitEvent.damage = dmg;
+            _hitEvent.hp = st.hp;
+            return _hitEvent;
+          }
+        }
+      }
       const mLen = Math.hypot(move.x, move.z);
       if (mLen > 0.25 || move.jump || st.down > 0) {
-        standUp();
+        if (!standUp(track, cars)) return null;
       } else {
         st.pos.x = st.seatX;
         st.pos.y = st.seatY;
@@ -845,6 +960,11 @@ export function createOnFoot() {
     if (st.grounded) {
       st.phase += Math.min(st.speed, RUN) * dt * (st.speed > 3 ? 2.6 : 3.4);
     }
+    // A07: 6-state facial expression state (0:neutral, 1:effort, 2:pain, 3:surprise, 4:talk, 5:blink)
+    if (st.down > 0 || st.staggerT > 0) st.faceExpr = 2;
+    else if (st.mantling || st.airborne || (st.speed > 3.4 && st.stamina < 0.45)) st.faceExpr = 1;
+    else if (st.blinkTimer > 4.26) st.faceExpr = 5;
+    else st.faceExpr = 0;
     return event;
   }
 
@@ -859,7 +979,15 @@ export function createOnFoot() {
     st.hp = Math.min(st.maxHp, st.hp + amount);
     st.stamina = 1.0;
     st.down = 0;
+    st.downYaw = 0;
     st.staggerT = 0;
+    st.exitRoll = false;
+    st.vel.x = 0;
+    st.vel.z = 0;
+    st.vy = 0;
+    st.speed = 0;
+    st.grounded = true;
+    st.airborne = false;
   }
 
   return {
@@ -872,6 +1000,27 @@ export function createOnFoot() {
     step,
     gait,
     heal,
-    leave() { st.active = false; st.seated = false; st.mantling = false; st.exitAnimT = 0; }
+    setUmbrella(on) { st.umbrella = !!on; },
+    setFlashlight(on) { st.flashlight = !!on; },
+    hasStandingClearance,
+    leave() {
+      st.active = false;
+      st.seated = false;
+      st.mantling = false;
+      st.exitAnimT = 0;
+      st.exitRoll = false;
+      st.down = 0;
+      st.downYaw = 0;
+      st.staggerT = 0;
+      st.vel.x = 0;
+      st.vel.z = 0;
+      st.vy = 0;
+      st.speed = 0;
+      st.grounded = true;
+      st.airborne = false;
+      st.onVehicleRoof = false;
+      _lastTrack = null;
+      _lastCars = null;
+    }
   };
 }

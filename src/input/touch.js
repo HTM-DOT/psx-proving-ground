@@ -65,6 +65,7 @@ export function createTouchControls(actions, win = window) {
     let steerId = null; let x0 = 0; let y0 = 0;
     const range = () => Math.max(60, win.innerWidth * 0.12);
     zone.addEventListener('pointerdown', (e) => {
+      if (steerId !== null) return;
       steerId = e.pointerId; x0 = e.clientX; y0 = e.clientY; capture(zone, e);
       knob.style.left = e.clientX + 'px'; knob.style.top = e.clientY + 'px'; knob.classList.add('on');
     });
@@ -86,8 +87,10 @@ export function createTouchControls(actions, win = window) {
     zone.addEventListener('lostpointercapture', endSteer);
 
     // held pedals + jump button
+    const pedalBtns = [];
     for (const [cls, key] of [['t-gas', 'throttle'], ['t-brake', 'brake'], ['t-hand', 'handbrake'], ['t-jump', 'jump']]) {
       const b = root.querySelector('.' + cls);
+      pedalBtns.push(b);
       const on = (e) => { input[key] = 1; b.classList.add('down'); capture(b, e); };
       const off = () => { input[key] = 0; b.classList.remove('down'); };
       b.addEventListener('pointerdown', on);
@@ -95,6 +98,25 @@ export function createTouchControls(actions, win = window) {
       b.addEventListener('pointercancel', off);
       b.addEventListener('lostpointercapture', off);
     }
+
+    // D08: Zero steer & held pedals on window blur / tab visibility change so controls never stick
+    const resetAllTouch = () => {
+      steerId = null;
+      input.steer = 0;
+      input.moveY = 0;
+      input.throttle = 0;
+      input.brake = 0;
+      input.handbrake = 0;
+      input.jump = 0;
+      knob.classList.remove('on');
+      knob.style.transform = '';
+      for (let i = 0; i < pedalBtns.length; i++) {
+        if (pedalBtns[i]) pedalBtns[i].classList.remove('down');
+      }
+    };
+    win.addEventListener('blur', resetAllTouch, { passive: true });
+    document.addEventListener('visibilitychange', resetAllTouch);
+
     // one-shot buttons
     root.querySelectorAll('[data-act]').forEach((b) => {
       b.addEventListener('pointerdown', () => { const fn = actions[b.dataset.act]; if (fn) fn(); });

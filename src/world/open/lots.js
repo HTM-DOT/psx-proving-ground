@@ -49,18 +49,19 @@ export function clearOfRoads(idx, b, margin) {
   return true;
 }
 
-/** 2D separating-axis test for two oriented boxes. */
+/** 2D separating-axis test for two oriented boxes (inlined 4-axis SAT, zero allocations). */
 function obbOverlap(a, b, pad) {
-  const axes = [a.yaw, a.yaw + Math.PI / 2, b.yaw, b.yaw + Math.PI / 2];
   const dx = b.x - a.x, dz = b.z - a.z;
-  for (const ang of axes) {
-    const ux = Math.cos(ang), uz = Math.sin(ang);
-    const proj = (o) => {
-      const c = Math.cos(o.yaw), s = Math.sin(o.yaw);
-      return Math.abs((c * ux + s * uz) * (o.hx + pad)) + Math.abs((-s * ux + c * uz) * (o.hz + pad));
-    };
-    if (Math.abs(dx * ux + dz * uz) > proj(a) + proj(b)) return false;
-  }
+  const ca = Math.cos(a.yaw), sa = Math.sin(a.yaw);
+  const cb = Math.cos(b.yaw), sb = Math.sin(b.yaw);
+  const ahx = a.hx + pad, ahz = a.hz + pad;
+  const bhx = b.hx + pad, bhz = b.hz + pad;
+  const r00 = Math.abs(ca * cb + sa * sb);
+  const r01 = Math.abs(-ca * sb + sa * cb);
+  if (Math.abs(dx * ca + dz * sa) > ahx + r00 * bhx + r01 * bhz) return false;
+  if (Math.abs(-dx * sa + dz * ca) > ahz + r01 * bhx + r00 * bhz) return false;
+  if (Math.abs(dx * cb + dz * sb) > bhx + r00 * ahx + r01 * ahz) return false;
+  if (Math.abs(-dx * sb + dz * cb) > bhz + r01 * ahx + r00 * ahz) return false;
   return true;
 }
 

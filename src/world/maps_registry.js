@@ -539,11 +539,15 @@ import { generateRegion } from './open/region.js';
       { id: 'touge_bound_w', type: 'barrier', cx: -136, cy: 12, cz: 0, hx: 2, hy: 22, hz: 140, yaw: 0, solid: true }
     );
 
-    // Tunnel side walls at (-4, -42) aligned along X
+    // Tunnel side walls at (-4, -42) aligned to road tangent with 8.8m inner portal clearance
     const tunnelY = tougeSampleHeight(-4, -42);
+    const tunnelQ = queryTougeRoad(-4, -42, _tougeQuery);
+    const tunnelSp = samples[tunnelQ.idx % samples.length];
+    const tunnelYaw = Math.atan2(-tunnelSp.tz, tunnelSp.tx);
+    const tunnelWallOffset = 9.6; // inner wall at +-8.8m (hz=0.8), clearing 7.0m asphalt half-width
     colliders.push(
-      { id: 'touge_tunnel_n', type: 'structure', cx: -4, cy: tunnelY + 2.8, cz: -42 - 7.8, hx: 14.0, hy: 3.2, hz: 0.9, yaw: 0, solid: true },
-      { id: 'touge_tunnel_s', type: 'structure', cx: -4, cy: tunnelY + 2.8, cz: -42 + 7.8, hx: 14.0, hy: 3.2, hz: 0.9, yaw: 0, solid: true }
+      { id: 'touge_tunnel_n', type: 'structure', cx: -4 - tunnelSp.nx * tunnelWallOffset, cy: tunnelY + 2.8, cz: -42 - tunnelSp.nz * tunnelWallOffset, hx: 14.0, hy: 3.2, hz: 0.8, yaw: tunnelYaw, solid: true },
+      { id: 'touge_tunnel_s', type: 'structure', cx: -4 + tunnelSp.nx * tunnelWallOffset, cy: tunnelY + 2.8, cz: -42 + tunnelSp.nz * tunnelWallOffset, hx: 14.0, hy: 3.2, hz: 0.8, yaw: tunnelYaw, solid: true }
     );
 
     // Summit lookout north cliff barrier
@@ -780,20 +784,20 @@ import { generateRegion } from './open/region.js';
       addRibbon(dirtPos, dirtUv, getTiledTex(tf, 'dirt', 1, 1), 0xc8a47c, 'touge_dirt_shortcut');
       addRibbon(curbPos, curbUv, getTiledTex(tf, 'curbRedWhite', 1, 1), 0xffffff, 'touge_apex_curbs');
 
-      // 3. Concrete Mountain Tunnel / Portal Arch at (-4, -42)
+      // 3. Concrete Mountain Tunnel / Portal Arch at (-4, -42) aligned to road tangent
       const tunnelShape = new THREE.Shape();
-      tunnelShape.moveTo(-8.8, 0);
-      tunnelShape.lineTo(-8.8, 5.8);
-      tunnelShape.lineTo(-5.8, 7.6);
-      tunnelShape.lineTo(5.8, 7.6);
-      tunnelShape.lineTo(8.8, 5.8);
+      tunnelShape.moveTo(-10.4, 0);
+      tunnelShape.lineTo(-10.4, 5.8);
+      tunnelShape.lineTo(-7.0, 7.8);
+      tunnelShape.lineTo(7.0, 7.8);
+      tunnelShape.lineTo(10.4, 5.8);
+      tunnelShape.lineTo(10.4, 0);
       tunnelShape.lineTo(8.8, 0);
-      tunnelShape.lineTo(7.2, 0);
-      tunnelShape.lineTo(7.2, 4.9);
-      tunnelShape.lineTo(4.6, 6.2);
-      tunnelShape.lineTo(-4.6, 6.2);
-      tunnelShape.lineTo(-7.2, 4.9);
-      tunnelShape.lineTo(-7.2, 0);
+      tunnelShape.lineTo(8.8, 5.0);
+      tunnelShape.lineTo(5.8, 6.4);
+      tunnelShape.lineTo(-5.8, 6.4);
+      tunnelShape.lineTo(-8.8, 5.0);
+      tunnelShape.lineTo(-8.8, 0);
       tunnelShape.closePath();
       const tunnelGeo = new THREE.ExtrudeGeometry(tunnelShape, { depth: 28.0, bevelEnabled: false });
       tunnelGeo.rotateY(Math.PI * 0.5);
@@ -801,6 +805,7 @@ import { generateRegion } from './open/region.js';
       const tunnelMat = makeMat({ map: getTiledTex(tf, 'concreteBarrier', 4, 2), color: 0xb2b4ac });
       const tunnelMesh = new THREE.Mesh(tunnelGeo, tunnelMat);
       tunnelMesh.position.set(-4.0, tunnelY - 0.5, -42.0);
+      tunnelMesh.rotation.y = tunnelYaw;
       tunnelMesh.castShadow = true;
       tunnelMesh.receiveShadow = true;
       group.add(tunnelMesh);
@@ -1165,11 +1170,12 @@ import { generateRegion } from './open/region.js';
       const towerMat = makeMat({ map: getTiledTex(tf, 'gantrySteel', 1, 6), color: 0x606872 });
       const lampMat = makeMat({ color: 0xfff2cc, emissive: 0xffe6a0, emissiveIntensity: 0.95 });
 
+      // Placed outside +-75m arena walls; bleacher front is local -X -> (-cos(yaw), sin(yaw)) = toCenter => yaw = atan2(-z, x)
       const corners = [
-        { x: -64, z: -64, yaw: Math.PI * 0.25 },
-        { x: 64, z: -64, yaw: -Math.PI * 0.25 },
-        { x: -64, z: 64, yaw: Math.PI * 0.75 },
-        { x: 64, z: 64, yaw: -Math.PI * 0.75 }
+        { x: -82, z: -82, yaw: Math.atan2(82, -82) },
+        { x: 82, z: -82, yaw: Math.atan2(82, 82) },
+        { x: -82, z: 82, yaw: Math.atan2(-82, -82) },
+        { x: 82, z: 82, yaw: Math.atan2(-82, 82) }
       ];
       for (let i = 0; i < corners.length; i++) {
         const cn = corners[i];
@@ -1286,11 +1292,13 @@ import { generateRegion } from './open/region.js';
       const len = Math.hypot(-hx, 2 * eps, -hz) || 1;
       const surf = megaSampleSurface(x, z);
       const grip = surf === 'asphalt' ? 1.02 : (surf === 'concrete' ? 0.96 : 0.78);
+      const roughness = surf === 'asphalt' ? 0.025 : (surf === 'concrete' ? 0.05 : 0.22);
       return {
         height: h,
         normal: { x: -hx / len, y: (2 * eps) / len, z: -hz / len },
         surface: surf,
-        grip: grip
+        grip: grip,
+        roughness: roughness
       };
     }
 
@@ -1298,7 +1306,7 @@ import { generateRegion } from './open/region.js';
       { cx: 0, cz: 168, hx: 48, hz: 2.2, yaw: 0, height: 4.5, label: 'LANDING BARRIER' },
       { cx: -48, cz: 20, hx: 1.8, hz: 155, yaw: 0, height: 3.0, label: 'WEST WALL' },
       { cx: 48, cz: 20, hx: 1.8, hz: 155, yaw: 0, height: 3.0, label: 'EAST WALL' },
-      { cx: 0, cz: -130, hx: 14, hz: 1.8, yaw: 0, height: 38.0, label: 'RAMP BOTTOM' }
+      { cx: 0, cz: -130, hx: 48, hz: 1.8, yaw: 0, height: 38.0, label: 'RAMP BOTTOM' }
     ];
 
     const zones = [
@@ -1320,12 +1328,12 @@ import { generateRegion } from './open/region.js';
     ];
 
     if (group && typeof THREE !== 'undefined') {
-      // Base dirt/concrete ground plane
-      const groundMesh = buildTerrainGridMesh(-52, 52, -134, 172, 48, 96, megaSampleHeight, function (x, z, h) {
-        if (Math.abs(x) <= 11.2 && z >= -128 && z <= 165) return [0.74, 0.76, 0.78];
-        if (x >= 22 && x <= 34 && z >= 18 && z <= 96) return [0.85, 0.84, 0.78];
-        return [0.78, 0.68, 0.56];
-      }, getTiledTex(tf, 'asphalt', 10, 28), 10, 28);
+      // Base dirt/concrete ground plane (C23: fix 100x784 double UV tiling, contrast dark ramp deck vs light dirt)
+      const groundMesh = buildTerrainGridMesh(-52, 52, -134, 172, 48, 96, megaSampleHeight, function (x, z, h, out) {
+        if (Math.abs(x) <= 11.2 && z >= -128 && z <= 165) { out[0] = 0.44; out[1] = 0.47; out[2] = 0.52; return; }
+        if (x >= 22 && x <= 34 && z >= 18 && z <= 96) { out[0] = 0.85; out[1] = 0.84; out[2] = 0.78; return; }
+        out[0] = 0.92; out[1] = 0.84; out[2] = 0.68;
+      }, getTiledTex(tf, 'dirt', 10, 28), 1, 1);
       group.add(groundMesh);
 
       // Steel gantry support towers under elevated ramp
@@ -1358,7 +1366,7 @@ import { generateRegion } from './open/region.js';
       const distLabels = [['50M', 50], ['100M', 100], ['150M', 150]];
       for (let i = 0; i < distLabels.length; i++) {
         const sb = createSignBoard(tf, distLabels[i][0], '#1e2328', '#f0ead6', '#e0a826');
-        sb.position.set(-14.5, 1.8, distLabels[i][1]);
+        sb.position.set(-14.5, 0, distLabels[i][1]);
         sb.rotation.y = Math.PI * 0.25;
         group.add(sb);
       }
@@ -1369,6 +1377,27 @@ import { generateRegion } from './open/region.js';
       catchWall.castShadow = true;
       catchWall.receiveShadow = true;
       group.add(catchWall);
+
+      // Perimeter concrete Jersey walls matching WEST WALL, EAST WALL, and RAMP BOTTOM colliders
+      const sideWallMat = makeMat({ map: getTiledTex(tf, 'concreteBarrier', 32, 1), color: 0xa6a8a0 });
+      const sideWallGeo = new THREE.BoxGeometry(3.6, 3.0, 310);
+      for (let sx = -1; sx <= 1; sx += 2) {
+        const sideWall = new THREE.Mesh(sideWallGeo, sideWallMat);
+        sideWall.position.set(sx * 48, 1.5, 20);
+        sideWall.castShadow = true;
+        sideWall.receiveShadow = true;
+        group.add(sideWall);
+      }
+      const northWall = new THREE.Mesh(new THREE.BoxGeometry(96, 3.0, 3.6), sideWallMat);
+      northWall.position.set(0, 1.5, -130);
+      northWall.castShadow = true;
+      northWall.receiveShadow = true;
+      group.add(northWall);
+      const rearStopWall = new THREE.Mesh(new THREE.BoxGeometry(28, 2.2, 3.6), hazMat);
+      rearStopWall.position.set(0, 35.1, -130);
+      rearStopWall.castShadow = true;
+      rearStopWall.receiveShadow = true;
+      group.add(rearStopWall);
 
       scene.add(group);
     }
@@ -1419,7 +1448,7 @@ import { generateRegion } from './open/region.js';
       // the open world keeps the old City Crossing id; main.js passes a region loaded off-thread
       const o = openOpts || {};
       const seed = o.seed || 1234, detail = o.detail || 'high';
-      return buildOpenWorldMap(scene, texFactory, { seed, detail, region: o.region || generateRegion(seed, detail) });
+      return buildOpenWorldMap(scene, texFactory, { seed, detail, region: o.region || generateRegion(seed, detail), renderer: o.renderer || null });
     }
     return buildProvingMap(scene, texFactory);
   }

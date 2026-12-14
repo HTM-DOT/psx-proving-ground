@@ -35,7 +35,7 @@ export function sidewalkGraph(region) {
     const first = nodes.length;
     for (const c of list) {
       index.set(key(c.edge, c.end, c.side), nodes.length);
-      nodes.push({ x: c.x, z: c.z, edge: c.edge, end: c.end, side: c.side, a: c.a, node: nodeId });
+      nodes.push({ x: c.x, z: c.z, edge: c.edge, end: c.end, side: c.side, a: c.a, node: nodeId, hasRun: false });
       adj.push([]);
     }
     const n = list.length;
@@ -57,75 +57,176 @@ export function sidewalkGraph(region) {
       const ia = index.get(key(I.e.id, 'a', s)), ib = index.get(key(I.e.id, 'b', s));
       if (ia == null || ib == null) continue;
       runs.set(I.e.id + ':' + s, [ia, ib]);
+      nodes[ia].hasRun = true;
+      nodes[ib].hasRun = true;
       if (nodes[ib].a > nodes[ia].a + 0.3) link(ia, ib, nodes[ib].a - nodes[ia].a, 'run');
     }
   }
-  const g = { nodes, adj, runs, info: L.info };
+  // E14: Precompute hasRun node list + 64 m spatial index for O(1) nearestSidewalkPlace without string allocations
+  const NODE_CELL = 64;
+  const runNodes = [];
+  const nodeCells = new Map();
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n.hasRun) continue;
+    runNodes.push(n);
+    const ck = (Math.floor(n.x / NODE_CELL) + 8192) * 16384 + (Math.floor(n.z / NODE_CELL) + 8192);
+    let bucket = nodeCells.get(ck);
+    if (!bucket) { bucket = []; nodeCells.set(ck, bucket); }
+    bucket.push(n);
+  }
+  const g = { nodes, adj, runs, runNodes, nodeCells, nodeCellSize: NODE_CELL, info: L.info };
   graphs.set(region, g);
   return g;
 }
 
 /**
- * PROP-003: Find the closest sidewalkGraph node to world position (x, z) and return a place
+ * PROP-003 / E14: Find the closest sidewalkGraph node to world position (x, z) and return a place
  * object suitable as `from` for `walkRoute()` when re-projecting a fleeing NPC back onto valid sidewalks.
  */
 export function nearestSidewalkPlace(region, x, z, maxDist = 90) {
   const g = sidewalkGraph(region);
   let best = null, bestD2 = maxDist * maxDist;
-  const nodes = g.nodes;
-  for (let i = 0; i < nodes.length; i++) {
-    const n = nodes[i];
-    const dx = n.x - x, dz = n.z - z;
-    const d2 = dx * dx + dz * dz;
-    if (d2 < bestD2 && g.runs.has(n.edge + ':' + n.side)) {
-      bestD2 = d2;
-      best = n;
+  const cellSize = g.nodeCellSize;
+  const r = Math.ceil(maxDist / cellSize);
+  if (r <= 6) {
+    const cx0 = Math.floor(x / cellSize), cz0 = Math.floor(z / cellSize);
+    const cells = g.nodeCells;
+    for (let ox = -r; ox <= r; ox++) {
+      const rowKey = (cx0 + ox + 8192) * 16384;
+      for (let oz = -r; oz <= r; oz++) {
+        const list = cells.get(rowKey + (cz0 + oz + 8192));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const n = list[i];
+          const dx = n.x - x, dz = n.z - z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            best = n;
+          }
+        }
+      }
+    }
+  } else {
+    const runNodes = g.runNodes;
+    for (let i = 0; i < runNodes.length; i++) {
+      const n = runNodes[i];
+      const dx = n.x - x, dz = n.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        best = n;
+      }
     }
   }
   if (!best) return null;
   return { kind: 'spot', x: best.x, z: best.z, edge: best.edge, side: best.side, a: best.a };
 }
 
-/** Binary-heap Dijkstra from a set of start costs to any of a set of goal costs. */
-function shortest(g, starts, goals) {
+// E14: Reusable Dijkstra scratch buffers with generation stamp + flat binary heap (zero per-call typed array/Map/tuple allocations)
+let _dijkCap = 0;
+let _dijkDist = new Float64Array(0);
+let _dijkPrev = new Int32Array(0);
+let _dijkStamp = new Uint32Array(0);
+let _dijkGen = 0;
+let _heapCap = 256;
+let _heapDist = new Float64Array(_heapCap);
+let _heapNode = new Int32Array(_heapCap);
+const _dijkPath = [];
+
+function ensureDijkScratch(N) {
+  if (N > _dijkCap) {
+    let cap = _dijkCap || 256;
+    while (cap < N) cap <<= 1;
+    _dijkCap = cap;
+    _dijkDist = new Float64Array(cap);
+    _dijkPrev = new Int32Array(cap);
+    _dijkStamp = new Uint32Array(cap);
+    _dijkGen = 0;
+  }
+  _dijkGen++;
+  if (_dijkGen >= 0xffffffff) {
+    _dijkStamp.fill(0);
+    _dijkGen = 1;
+  }
+}
+
+/** Flat binary-heap Dijkstra from 2 scalar starts to 2 scalar goals. Returns reusable path array or null. */
+function shortest(g, s0, sd0, s1, sd1, g0, gd0, g1, gd1) {
   const N = g.nodes.length;
-  const dist = new Float64Array(N).fill(Infinity), prev = new Int32Array(N).fill(-1);
-  const heap = [];
-  const push = (i, d) => { heap.push([d, i]); let k = heap.length - 1; while (k > 0) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
-  const pop = () => {
-    const top = heap[0], last = heap.pop();
-    if (heap.length) {
-      heap[0] = last;
+  if (N === 0) return null;
+  ensureDijkScratch(N);
+  const gen = _dijkGen;
+  const dist = _dijkDist, prev = _dijkPrev, stamp = _dijkStamp;
+  let heapLen = 0;
+  const heapPush = (node, d) => {
+    if (heapLen >= _heapCap) {
+      _heapCap <<= 1;
+      const nd = new Float64Array(_heapCap); nd.set(_heapDist); _heapDist = nd;
+      const nn = new Int32Array(_heapCap); nn.set(_heapNode); _heapNode = nn;
+    }
+    let k = heapLen++;
+    while (k > 0) {
+      const p = (k - 1) >> 1;
+      if (_heapDist[p] <= d) break;
+      _heapDist[k] = _heapDist[p];
+      _heapNode[k] = _heapNode[p];
+      k = p;
+    }
+    _heapDist[k] = d;
+    _heapNode[k] = node;
+  };
+  stamp[s0] = gen; dist[s0] = sd0; prev[s0] = -1; heapPush(s0, sd0);
+  if (stamp[s1] !== gen || sd1 < dist[s1]) {
+    stamp[s1] = gen; dist[s1] = sd1; prev[s1] = -1; heapPush(s1, sd1);
+  }
+  let best = Infinity, bestNode = -1;
+  const adj = g.adj;
+  while (heapLen > 0) {
+    const d = _heapDist[0];
+    const i = _heapNode[0];
+    heapLen--;
+    if (heapLen > 0) {
+      const ld = _heapDist[heapLen];
+      const ln = _heapNode[heapLen];
       let k = 0;
       for (;;) {
-        const l = 2 * k + 1, r = l + 1;
-        let m = k;
-        if (l < heap.length && heap[l][0] < heap[m][0]) m = l;
-        if (r < heap.length && heap[r][0] < heap[m][0]) m = r;
-        if (m === k) break;
-        [heap[m], heap[k]] = [heap[k], heap[m]]; k = m;
+        const l = (k << 1) + 1;
+        if (l >= heapLen) break;
+        const r = l + 1;
+        let m = l;
+        if (r < heapLen && _heapDist[r] < _heapDist[l]) m = r;
+        if (ld <= _heapDist[m]) break;
+        _heapDist[k] = _heapDist[m];
+        _heapNode[k] = _heapNode[m];
+        k = m;
       }
+      _heapDist[k] = ld;
+      _heapNode[k] = ln;
     }
-    return top;
-  };
-  for (const [i, d] of starts) if (d < dist[i]) { dist[i] = d; push(i, d); }
-  let best = Infinity, bestNode = -1;
-  while (heap.length) {
-    const [d, i] = pop();
     if (d > dist[i]) continue;
     if (d >= best) break;
-    const gc = goals.get(i);
-    if (gc != null && d + gc < best) { best = d + gc; bestNode = i; }
-    for (const { to, cost } of g.adj[i]) {
-      const nd = d + cost;
-      if (nd < dist[to]) { dist[to] = nd; prev[to] = i; push(to, nd); }
+    if (i === g0 && d + gd0 < best) { best = d + gd0; bestNode = i; }
+    if (i === g1 && d + gd1 < best) { best = d + gd1; bestNode = i; }
+    const edges = adj[i];
+    for (let ei = 0; ei < edges.length; ei++) {
+      const edge = edges[ei];
+      const to = edge.to;
+      const nd = d + edge.cost;
+      if (stamp[to] !== gen || nd < dist[to]) {
+        stamp[to] = gen;
+        dist[to] = nd;
+        prev[to] = i;
+        heapPush(to, nd);
+      }
     }
   }
   if (bestNode < 0) return null;
-  const path = [];
-  for (let i = bestNode; i >= 0; i = prev[i]) path.push(i);
-  path.reverse();
-  return { path, cost: best };
+  _dijkPath.length = 0;
+  for (let i = bestNode; i >= 0; i = prev[i]) _dijkPath.push(i);
+  _dijkPath.reverse();
+  return _dijkPath;
 }
 
 /**
@@ -165,11 +266,14 @@ export function walkRoute(region, from, to, off = 0) {
   if (from.edge === to.edge && from.side === to.side && Math.abs(from.a - to.a) < 400) {
     run(If, from.side, from.a, to.a, false, -1);
   } else {
-    const starts = [[rf[0], Math.abs(from.a - nf[rf[0]].a)], [rf[1], Math.abs(nf[rf[1]].a - from.a)]];
-    const goals = new Map([[rt[0], Math.abs(to.a - nf[rt[0]].a)], [rt[1], Math.abs(nf[rt[1]].a - to.a)]]);
-    const sp = shortest(g, starts, goals);
-    if (!sp) return null;
-    const P = sp.path;
+    const P = shortest(
+      g,
+      rf[0], Math.abs(from.a - nf[rf[0]].a),
+      rf[1], Math.abs(nf[rf[1]].a - from.a),
+      rt[0], Math.abs(to.a - nf[rt[0]].a),
+      rt[1], Math.abs(nf[rt[1]].a - to.a),
+    );
+    if (!P) return null;
     run(If, from.side, from.a, nf[P[0]].a, false, -1);
     let crossNext = false;
     let crossNextNode = -1;
@@ -254,9 +358,15 @@ function city(region) {
   const S = streetscape(region), L = S.layout, size = region.lots.size;
   const byChunk = new Map();
   const doorPlace = (d) => ({ kind: 'door', x: d.x, z: d.z, edge: d.edge, side: d.side, a: d.a, door: d });
+  const MAX_CITY_CHUNKS = 96;
   function chunk(cx, cz) {
     const k = cx + ',' + cz;
-    if (byChunk.has(k)) return byChunk.get(k);
+    if (byChunk.has(k)) {
+      const hit = byChunk.get(k);
+      byChunk.delete(k);
+      byChunk.set(k, hit);
+      return hit;
+    }
     const c = { homes: [], work: [], eat: [], errand: [], night: [], bench: [], busStop: [], cafeTable: [], study: [] };
     const ch = S.chunk(cx, cz);
     for (const d of ch.doors) {
@@ -279,6 +389,7 @@ function city(region) {
         c.cafeTable.push({ kind: 'spot', spot: 'cafeTable', x: s.x, z: s.z, edge: d.edge, side: d.side, a: d.a, face: s.yaw });
       } else if (L.info.has(s.edge)) c[s.kind].push({ kind: 'spot', spot: s.kind, x: s.x, z: s.z, edge: s.edge, side: s.side, a: s.a, face: s.yaw });
     }
+    if (byChunk.size >= MAX_CITY_CHUNKS) byChunk.delete(byChunk.keys().next().value);
     byChunk.set(k, c);
     return c;
   }
@@ -292,12 +403,16 @@ function pick(C, kind, x, z, maxD, rng, notThis) {
   for (const R of [maxD, maxD * 1.8]) {
     const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size), key = kind + ':' + R + ':' + cx + ',' + cz;
     let pool = C.near.get(key);
-    if (!pool) {
+    if (pool) {
+      C.near.delete(key);
+      C.near.set(key, pool);
+    } else {
       pool = [];
       const n = Math.ceil(R / C.size) + 1, mx = (cx + 0.5) * C.size, mz = (cz + 0.5) * C.size, reach = R + C.size * 0.75;
       for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
         for (const p of C.chunk(cx + i, cz + j)[kind]) if (Math.abs(p.x - mx) < reach && Math.abs(p.z - mz) < reach) pool.push(p);
       }
+      if (C.near.size >= 96) C.near.delete(C.near.keys().next().value);
       C.near.set(key, pool);
     }
     const list = [];
@@ -309,14 +424,31 @@ function pick(C, kind, x, z, maxD, rng, notThis) {
 
 // ---- residents ------------------------------------------------------------------------------
 
-const ROLES = ['worker', 'worker', 'worker', 'worker', 'retiree', 'retiree', 'student', 'student', 'shopper', 'runner', 'idle'];
+const ROLES = ['worker', 'worker', 'commuter', 'commuter', 'retiree', 'retiree', 'student', 'shopper', 'shopper', 'runner', 'night_owl', 'idle'];
+
+/** A05: Map resident role to canonical Big-Five Lite archetype. */
+export function roleToArchetype(role) {
+  if (role === 'retiree' || role === 'elder') return 'elder';
+  if (role === 'runner' || role === 'jogger') return 'jogger';
+  if (role === 'commuter') return 'commuter';
+  if (role === 'shopper') return 'shopper';
+  if (role === 'night_owl') return 'night_owl';
+  if (role === 'worker') return 'worker';
+  return 'commuter';
+}
 
 /** PROP-020: Role-coupled gait speed and carry-prop selection. */
 function roleBiomechanics(role, hurry, propR) {
-  if (role === 'retiree') {
+  if (role === 'retiree' || role === 'elder') {
     return {
-      speed: 0.78 + hurry * 0.28,
+      speed: 0.76 + hurry * 0.26,
       carryProp: propR < 0.28 ? 'bag' : (propR < 0.36 ? 'coffee' : 'none'),
+    };
+  }
+  if (role === 'night_owl') {
+    return {
+      speed: 0.96 + hurry * 0.42,
+      carryProp: propR < 0.28 ? 'coffee' : (propR < 0.45 ? 'bag' : 'none'),
     };
   }
   if (role === 'worker' || role === 'commuter') {
@@ -361,22 +493,30 @@ export function residentsOf(door, seed) {
     const role = ROLES[Math.floor(rng() * ROLES.length)];
     const propR = rng();
     const hasUmbrella = role === 'runner' ? (rng() < 0.15) : (rng() < 0.58);
-    // PROP-11: Active Big-3 behavioral personality traits
-    const sociable = 0.15 + rng() * 0.80;
-    const bravery = rng();
-    const hurry = rng();
+    // A05 / PROP-11: Deterministic Big-Five Lite personality traits
+    const archetype = roleToArchetype(role);
+    const sociability = 0.15 + rng() * 0.80;
+    const courage = Math.max(0.05, Math.min(0.98, rng() + (archetype === 'worker' ? 0.08 : archetype === 'elder' ? -0.10 : 0)));
+    const temper = Math.max(0.05, Math.min(0.98, rng() + (archetype === 'commuter' ? 0.10 : archetype === 'elder' ? -0.12 : 0)));
+    const hurry = Math.max(0.05, Math.min(0.98, rng() + (archetype === 'commuter' || archetype === 'jogger' ? 0.18 : archetype === 'elder' ? -0.20 : 0)));
+    const personality = { courage, temper, hurry, sociability, archetype };
     const bio = roleBiomechanics(role, hurry, propR);
     out.push({
       id,
       home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door },
       role,
+      archetype,
+      personality,
       speed: bio.speed,
       off: (rng() - 0.5) * 0.36,
       look: id,
       carryProp: bio.carryProp,
       hasUmbrella,
-      sociable,
-      bravery,
+      // Backward-compatible trait aliases
+      sociable: sociability,
+      bravery: courage,
+      courage,
+      temper,
       hurry,
       pairGroupId: null,
       pairPartnerId: null,
@@ -445,7 +585,7 @@ export function daySchedule(region, res, day) {
     else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80);
     else go(near('busStop', 260), 6 + rng() * 10);
   };
-  const wakeHour = { worker: 6.6, commuter: 6.8, retiree: 8.4, idle: 8.6, student: 7.2, runner: 6.3, shopper: 9.0 }[res.role] || 8.0;
+  const wakeHour = { worker: 6.6, commuter: 6.8, retiree: 8.4, elder: 8.4, idle: 8.6, student: 7.2, runner: 6.3, jogger: 6.3, shopper: 9.0, night_owl: 11.5 }[res.role] || 8.0;
   const wake = wakeHour * 60 + rng() * 100;
   acts.push({ place: H, until: (t = wake), stay: 'inside' });
   if (res.role === 'worker' || res.role === 'commuter' || res.role === 'student') {
@@ -474,8 +614,9 @@ export function daySchedule(region, res, day) {
     }
   }
   go(H, 0, Math.max(t, (res.role === 'retiree' ? 16.5 : 17.5) * 60 + rng() * 120));
-  if (rng() < (res.role === 'retiree' ? 0.15 : 0.35) && t < 21 * 60) {
-    go(near('night'), 60 + rng() * 80, 19.2 * 60 + rng() * 90);
+  const nightProb = res.role === 'night_owl' ? 0.88 : (res.role === 'retiree' ? 0.15 : 0.35);
+  if (rng() < nightProb && t < (res.role === 'night_owl' ? 23 * 60 : 21 * 60)) {
+    go(near('night'), 60 + rng() * 80, (res.role === 'night_owl' ? 20.5 : 19.2) * 60 + rng() * 90);
     if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
     go(H, 0);
   }
@@ -487,27 +628,43 @@ export function daySchedule(region, res, day) {
  * Where a resident is at game minute m (of the day the schedule is for): heading to or staying
  * at stay k. `walked` is the real seconds since they set off for it (0 while at the first stay).
  */
-export function stateAt(acts, m) {
-  if (m < acts[0].until) return { k: 0, walked: 0 };
-  for (let k = 1; k < acts.length; k++) {
-    if (m < acts[k].until) return { k, walked: ((m - acts[k - 1].until) * 60) / CLOCK_RATE };
+export function stateAt(acts, m, out) {
+  const res = out || { k: 0, walked: 0 };
+  if (m < acts[0].until) {
+    res.k = 0;
+    res.walked = 0;
+    return res;
   }
-  return { k: acts.length - 1, walked: Infinity };
+  for (let k = 1; k < acts.length; k++) {
+    if (m < acts[k].until) {
+      res.k = k;
+      res.walked = ((m - acts[k - 1].until) * 60) / CLOCK_RATE;
+      return res;
+    }
+  }
+  res.k = acts.length - 1;
+  res.walked = Infinity;
+  return res;
 }
 
 /** Street furniture, parked cars (OBB), and buildings (OBB) that people steer around & collide with, per 8 m cell. */
 export function obstacleGrid(region) {
-  const S = streetscape(region), cells = new Map(), done = new Set();
+  const MAX_OBSTACLE_CHUNKS = 64;
+  const S = streetscape(region), cells = new Map(), loadedChunks = new Map();
   const lotSize = region.lots.size;
   const cellKey = (gx, gz) => (gx + 8192) * 16384 + (gz + 8192);
+  let activeChunkK = 0;
+  let activeChunkCells = null;
+  let coastHGrid = null;
   const putCell = (gx, gz, obj) => {
     const k = cellKey(gx, gz);
     let arr = cells.get(k);
     if (!arr) cells.set(k, (arr = []));
     arr.push(obj);
+    if (activeChunkCells) activeChunkCells.add(k);
   };
   const add = (x, z, r) => {
-    const obj = { x, z, r, isObb: false, isBuilding: false, buildingId: null, _qStamp: 0 };
+    const obj = { x, z, r, isObb: false, isBuilding: false, buildingId: null, _qStamp: 0, _chunkK: activeChunkK };
     const gx0 = Math.floor((x - r) / 8), gx1 = Math.floor((x + r) / 8);
     const gz0 = Math.floor((z - r) / 8), gz1 = Math.floor((z + r) / 8);
     for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
@@ -523,15 +680,40 @@ export function obstacleGrid(region) {
       isBuilding: buildingId != null,
       buildingId,
       _qStamp: 0,
+      _chunkK: activeChunkK,
     };
     const gx0 = Math.floor((x - ax) / 8), gx1 = Math.floor((x + ax) / 8);
     const gz0 = Math.floor((z - az) / 8), gz1 = Math.floor((z + az) / 8);
     for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
   };
+  function evictOldestChunk() {
+    const oldest = loadedChunks.entries().next();
+    if (oldest.done) return;
+    const [oldK, touchedCells] = oldest.value;
+    loadedChunks.delete(oldK);
+    for (const ck of touchedCells) {
+      const arr = cells.get(ck);
+      if (!arr) continue;
+      let w = 0;
+      for (let i = 0; i < arr.length; i++) {
+        if (arr[i]._chunkK !== oldK) arr[w++] = arr[i];
+      }
+      if (w === 0) cells.delete(ck);
+      else arr.length = w;
+    }
+  }
   function load(cx, cz) {
     const k = (cx + 4096) * 8192 + (cz + 4096);
-    if (done.has(k)) return;
-    done.add(k);
+    const existing = loadedChunks.get(k);
+    if (existing) {
+      loadedChunks.delete(k);
+      loadedChunks.set(k, existing);
+      return;
+    }
+    if (loadedChunks.size >= MAX_OBSTACLE_CHUNKS) evictOldestChunk();
+    activeChunkK = k;
+    activeChunkCells = new Set();
+    loadedChunks.set(k, activeChunkCells);
     const ch = S.chunk(cx, cz);
     for (const p of ch.props) {
       if (p.kind === 'manhole' || p.kind === 'ac') continue;
@@ -555,13 +737,13 @@ export function obstacleGrid(region) {
       }
       for (const p of lots.props) if (p.kind === 'streetlight' || p.kind === 'trafficlight') add(p.x, p.z, 0.2);
     }
-    // PROP-03: Sample coastal elevation in this chunk and insert virtual repulsion circles
-    const sampleH = (region.ground && typeof region.ground.sampleHeight === 'function')
-      ? region.ground.sampleHeight
-      : (region.terrain && typeof region.terrain.sample === 'function' ? region.terrain.sample : null);
+    // PROP-03 / E15: Sample coastal elevation via fast region.terrain.sample at 16 m step (avoids 1,156 ground.sampleHeight spikes)
+    const sampleH = (region.terrain && typeof region.terrain.sample === 'function')
+      ? region.terrain.sample
+      : (region.ground && typeof region.ground.sampleHeight === 'function' ? region.ground.sampleHeight : null);
     if (sampleH) {
       const x0 = cx * lotSize, z0 = cz * lotSize;
-      const step = 8;
+      const step = 16;
       const n = Math.max(1, Math.round(lotSize / step));
       let maybeCoast = false;
       for (let ci = 0; ci <= 2 && !maybeCoast; ci++) {
@@ -571,7 +753,8 @@ export function obstacleGrid(region) {
       }
       if (maybeCoast) {
         const pn = n + 2;
-        const hGrid = new Float32Array(pn * pn);
+        if (!coastHGrid || coastHGrid.length < pn * pn) coastHGrid = new Float32Array(pn * pn);
+        const hGrid = coastHGrid;
         for (let iz = 0; iz < pn; iz++) {
           const wz = z0 + (iz - 1) * step + step * 0.5;
           for (let ix = 0; ix < pn; ix++) {
@@ -580,6 +763,7 @@ export function obstacleGrid(region) {
           }
         }
         const COAST_THRESH = -0.35;
+        const coastR = 8.5;
         for (let iz = 1; iz <= n; iz++) {
           for (let ix = 1; ix <= n; ix++) {
             const h = hGrid[iz * pn + ix];
@@ -592,15 +776,16 @@ export function obstacleGrid(region) {
             ) {
               const wx = x0 + (ix - 1) * step + step * 0.5;
               const wz = z0 + (iz - 1) * step + step * 0.5;
-              const obj = { x: wx, z: wz, r: 4.5, isObb: false, isBuilding: false, buildingId: null, isCoast: true, _qStamp: 0 };
-              const gx0 = Math.floor((wx - 4.5) / 8), gx1 = Math.floor((wx + 4.5) / 8);
-              const gz0 = Math.floor((wz - 4.5) / 8), gz1 = Math.floor((wz + 4.5) / 8);
+              const obj = { x: wx, z: wz, r: coastR, isObb: false, isBuilding: false, buildingId: null, isCoast: true, _qStamp: 0, _chunkK: activeChunkK };
+              const gx0 = Math.floor((wx - coastR) / 8), gx1 = Math.floor((wx + coastR) / 8);
+              const gz0 = Math.floor((wz - coastR) / 8), gz1 = Math.floor((wz + coastR) / 8);
               for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
             }
           }
         }
       }
     }
+    activeChunkCells = null;
   }
   const nearOut = [];
   let qStamp = 0;
@@ -632,15 +817,50 @@ export function obstacleGrid(region) {
 }
 
 /** Everyone whose home is within r metres of (x, z), in a stable order. */
+/**
+ * A05: Find the closest rain shelter (bus stop canopy, shop/cafe doorway, or home doorway)
+ * within `maxD` metres so umbrella-less pedestrians can seek cover during rain.
+ */
+export function nearestShelter(region, x, z, maxD = 70) {
+  const C = city(region);
+  const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size);
+  const n = Math.ceil(maxD / C.size) + 1;
+  let best = null, bestD2 = maxD * maxD;
+  const kinds = ['busStop', 'eat', 'errand', 'homes'];
+  for (let i = -n; i <= n; i++) {
+    for (let j = -n; j <= n; j++) {
+      const ch = C.chunk(cx + i, cz + j);
+      for (let k = 0; k < kinds.length; k++) {
+        const list = ch[kinds[k]];
+        if (!list) continue;
+        for (let m = 0; m < list.length; m++) {
+          const p = list[m];
+          const dx = p.x - x, dz = p.z - z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2 && d2 > 4.0) {
+            bestD2 = d2;
+            best = p;
+          }
+        }
+      }
+    }
+  }
+  return best;
+}
+
 export function residentsNear(region, x, z, r, cache) {
   const C = city(region), size = C.size, n = Math.ceil(r / size), out = [];
   const cx = Math.floor(x / size), cz = Math.floor(z / size);
   for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
     const k = (cx + i) + ',' + (cz + j);
     let list = cache.get(k);
-    if (!list) {
+    if (list) {
+      cache.delete(k);
+      cache.set(k, list);
+    } else {
       list = [];
       for (const h of C.chunk(cx + i, cz + j).homes) list.push(...residentsOf(h.door, region.seed));
+      if (cache.size >= 80) cache.delete(cache.keys().next().value);
       cache.set(k, list);
     }
     for (const res of list) if (Math.abs(res.home.x - x) < r && Math.abs(res.home.z - z) < r) out.push(res);
