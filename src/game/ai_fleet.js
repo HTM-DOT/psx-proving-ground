@@ -11,6 +11,70 @@ import { clamp } from '../shared/math.js';
     return r;
   }
 
+  function pointToEdgeDistSq(edge, x, z) {
+    const pts = edge.pts;
+    let best = Infinity;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const lenSq = dx * dx + dz * dz || 1;
+      const t = clamp(((x - a.x) * dx + (z - a.z) * dz) / lenSq, 0, 1);
+      const px = a.x + dx * t - x, pz = a.z + dz * t - z;
+      const d2 = px * px + pz * pz;
+      if (d2 < best) best = d2;
+    }
+    return best;
+  }
+
+  function findNearestRoadEdge(entry, track, x, z) {
+    const edges = track && track.region && track.region.roads && track.region.roads.edges;
+    if (!Array.isArray(edges) || edges.length === 0) return null;
+    // Fast O(1) cache check on the vehicle's last matched edge
+    if (entry._lastEdge && entry._lastEdge.pts && entry._lastEdge.pts.length >= 2) {
+      const hw = (entry._lastEdge.width || 10) * 0.5 + 4;
+      if (pointToEdgeDistSq(entry._lastEdge, x, z) <= hw * hw) return entry._lastEdge;
+    }
+    let bestEdge = null, bestD2 = 35 * 35;
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i];
+      if (!e || e.kind === 'dirt' || !e.pts || e.pts.length < 2) continue;
+      // Quick endpoint proximity reject before full segment distance
+      const p0 = e.pts[0], pN = e.pts[e.pts.length - 1];
+      const mx = (p0.x + pN.x) * 0.5, mz = (p0.z + pN.z) * 0.5;
+      const span = Math.hypot(pN.x - p0.x, pN.z - p0.z) * 0.5 + 45;
+      if (Math.abs(x - mx) > span || Math.abs(z - mz) > span) continue;
+      const d2 = pointToEdgeDistSq(e, x, z);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestEdge = e;
+      }
+    }
+    if (bestEdge) entry._lastEdge = bestEdge;
+    return bestEdge;
+  }
+
+  /** Adapt right-hand lane offset to the actual road edge width instead of hardcoded constants. */
+  function computeAdaptiveLaneOffset(entry, track, x, z) {
+    const edge = findNearestRoadEdge(entry, track, x, z);
+    if (!edge || !Number.isFinite(edge.width) || edge.width <= 0) {
+      return entry.rightLaneOff || 2.6;
+    }
+    const halfW = edge.width * 0.5;
+    const vehHalfW = (entry.sim && entry.sim.spec && entry.sim.spec.halfWidth) ? entry.sim.spec.halfWidth : 0.95;
+    const maxSafe = Math.max(1.2, halfW - vehHalfW - 0.45);
+    let desired;
+    if (edge.kind === 'avenue') {
+      // Leave clearance from curb-parked cars while scaling with actual avenue width
+      desired = edge.width * 0.20;
+    } else if (edge.kind === 'highway' || edge.kind === 'ring') {
+      // Alternate outer/inner travel lanes across AI fleet members, scaled to road width
+      desired = entry.lanePref === 1 ? edge.width * 0.16 : edge.width * 0.30;
+    } else {
+      desired = edge.width * 0.25;
+    }
+    return clamp(desired, 1.4, maxSafe);
+  }
+
   function getSpawnForIndex(track, idx) {
     if (track && track.spawns && Array.isArray(track.spawns.aiSpawns) && track.spawns.aiSpawns.length > 0) {
       const len = track.spawns.aiSpawns.length;
@@ -60,7 +124,7 @@ import { clamp } from '../shared/math.js';
   function routeTarget(entry, track, tx, tz) {
     entry.routed = false;
     if (!track || !track.routeToward) return { x: tx, z: tz };
-    const laneOff = entry.rightLaneOff || 2.6;
+    const laneOff = computeAdaptiveLaneOffset(entry, track, entry.sim.pos.x, entry.sim.pos.z);
     const goal = track.routeToward(entry, entry.sim.pos.x, entry.sim.pos.z, tx, tz, laneOff);
     entry.routed = goal.x !== tx || goal.z !== tz;
     return goal;
@@ -185,6 +249,8 @@ import { clamp } from '../shared/math.js';
         wpIdx: bestWp,
         laneOffset: (idx % 2 === 0 ? -1.8 : 1.8),
         rightLaneOff: (idx % 2 === 0 ? 2.4 : 3.2),
+        lanePref: idx % 2,
+        _lastEdge: null,
         reverseSign: (idx % 2 === 0 ? 1 : -1),
         stuckTimer: 0,
         reverseTimer: 0
@@ -215,6 +281,7 @@ import { clamp } from '../shared/math.js';
           z: sp.z,
           yaw: sp.yaw != null ? sp.yaw : Math.PI
         });
+        v._lastEdge = null;
         v.stuckTimer = 0;
         v.reverseTimer = 0;
       }
@@ -325,24 +392,35 @@ import { clamp } from '../shared/math.js';
             entry.wpIdx = 0;
           }
         }
-        const idx = entry.wpIdx % path.length;
-        const wp = path[idx];
-        // Compute road tangent and apply right-hand laneOffset
-        const prevWp = idx > 0 ? path[idx - 1] : wp;
-        const nextWp = idx + 1 < path.length ? path[idx + 1] : wp;
-        let segDx = nextWp.x - prevWp.x;
-        let segDz = nextWp.z - prevWp.z;
-        const segLen = Math.hypot(segDx, segDz);
-        let tx = wp.x, tz = wp.z;
-        if (segLen > 0.5 && track && typeof track.buildRoadPath === 'function') {
-          const sfx = segDx / segLen, sfz = segDz / segLen;
-          const rOff = entry.rightLaneOff || 2.6;
-          tx -= sfz * rOff;
-          tz += sfx * rOff;
-        }
-        const nav = computeSteerToward(sim, tx, tz);
-        if (nav.dist < 12.0) {
-          entry.wpIdx = entry.wpIdx + 1;
+        // Speed-scaled lookahead (6–18 m) so AI tracks tight corners cleanly without cutting curbs
+        const lookahead = clamp(spd * 0.65, 6, 18);
+        const hasRoadGraph = track && typeof track.buildRoadPath === 'function';
+        let tx = sim.pos.x, tz = sim.pos.z;
+        let nav = null;
+        for (let step = 0; step < 4; step++) {
+          const idx = entry.wpIdx % path.length;
+          const wp = path[idx];
+          // Compute road tangent and apply width-adaptive right-hand lane offset
+          const prevWp = idx > 0 ? path[idx - 1] : wp;
+          const nextWp = idx + 1 < path.length ? path[idx + 1] : wp;
+          const segDx = nextWp.x - prevWp.x;
+          const segDz = nextWp.z - prevWp.z;
+          const segLen = Math.hypot(segDx, segDz);
+          tx = wp.x;
+          tz = wp.z;
+          if (segLen > 0.5 && hasRoadGraph) {
+            const sfx = segDx / segLen, sfz = segDz / segLen;
+            const rOff = computeAdaptiveLaneOffset(entry, track, wp.x, wp.z);
+            tx -= sfz * rOff;
+            tz += sfx * rOff;
+          }
+          nav = computeSteerToward(sim, tx, tz);
+          if (nav.dist < lookahead && entry.wpIdx + 1 < path.length) {
+            entry.wpIdx = entry.wpIdx + 1;
+          } else {
+            if (nav.dist < lookahead) entry.wpIdx = entry.wpIdx + 1;
+            break;
+          }
         }
 
         // Respect traffic lights (signalPhase) and IDM-brake behind player, other cars, and pedestrians

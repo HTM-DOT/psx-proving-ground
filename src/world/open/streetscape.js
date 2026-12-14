@@ -586,8 +586,13 @@ export function streetscape(region) {
       if ((t === 'diner' || t === 'cafe') && rng() < 0.65) {
         const sg = rng() < 0.5 ? -1 : 1; const p = atFront(sg * (d.w / 2 + 2.6), 1.1);
         const tb = tryPut('table', p.x, p.z, rng() * 6, 1.0);
-        // where a customer walks up to: just outside the chair on the table's local +x side
-        if (tb) bucket(p.x, p.z).spots.push({ kind: 'cafeTable', x: p.x + Math.cos(tb.yaw) * 1.15, z: p.z + Math.sin(tb.yaw) * 1.15, yaw: tb.yaw, door: d.id });
+        // where customers walk up to: just outside both chairs on the table's local +x and -x sides
+        if (tb) {
+          const spots = bucket(p.x, p.z).spots;
+          const ctb = Math.cos(tb.yaw), stb = Math.sin(tb.yaw);
+          spots.push({ kind: 'cafeTable', x: p.x + ctb * 1.15, z: p.z + stb * 1.15, yaw: tb.yaw, door: d.id });
+          spots.push({ kind: 'cafeTable', x: p.x - ctb * 1.15, z: p.z - stb * 1.15, yaw: tb.yaw + Math.PI, door: d.id });
+        }
       }
       if ((t === 'grocery' || t === 'hardware') && rng() < 0.6) { const p = atFront((rng() < 0.5 ? -1 : 1) * (d.w / 2 + 1.4), 0.7); tryPut('crates', p.x, p.z, yRoad, 0.6, { v: t === 'grocery' ? 0 : 1 }); }
       if (rng() < 0.35) { const p = atFront((rng() < 0.5 ? -1 : 1) * (d.w / 2 + 3.5 + rng() * 2), 0.5); tryPut('bags', p.x, p.z, rng() * 6, 0.5); }

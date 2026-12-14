@@ -211,7 +211,7 @@ export function buildInterior(door, mats, groundY) {
     // workbench & feed bin on the right
     box(W - 0.75, -D + 2.2, 0, 0.9, 0.5, 1.2, C.darkWood);
     stuff.box(W - 0.75, -D + 2.2, 0.9, 1.15, 0.3, 0.5, 0, C.red); // toolbox
-    keeper = { x: W - 1.8, z: -D + 2.2, yaw: -Math.PI / 2, look: door.id * 3 + 3 };
+    keeper = { x: W - 1.8, z: -D + 2.2, yaw: Math.PI / 2, look: door.id * 3 + 3 };
   } else if (kind === 'garage') {
     // residential / service garage: back workbench, tool chest, tire stack, oil cans, mechanic
     box(0, -D + 0.55, 0, 0.92, Math.min(2.0, W - 0.6), 0.42, C.darkWood);
@@ -225,7 +225,7 @@ export function buildInterior(door, mats, groundY) {
     keeper = { x: -0.2, z: -D + 1.45, yaw: Math.PI, look: door.id * 3 + 4 };
   } else if (kind === 'diner' || kind === 'cafe' || kind === 'bar') {
     // the counter along the back with stools, tables in the front
-    const cz = -D + 1.5;
+    const cz = -D + 1.85;
     box(0, cz, 0, 1.05, W - 1.2, 0.4, kind === 'bar' ? C.darkWood : C.cream);
     stuff.box(0, cz, 1.05, 1.1, W - 1.1, 0.48, 0, kind === 'bar' ? C.counter : C.red);
     for (let x = -W + 1.8; x < W - 1.4; x += 1.1) { stuff.prism(x, cz + 0.95, 0, 0.7, 0.05, 5, C.metal); stuff.prism(x, cz + 0.95, 0.7, 0.78, 0.2, 8, C.vinyl); solid(x, cz + 0.95, 0.18, 0.18, 0.78); }
@@ -324,11 +324,8 @@ export function buildInterior(door, mats, groundY) {
     : null;
   const spawn = { ...toWorld(0, D - 1.1), yaw: yaw }; // facing into the room (-local Z)
   const exit = toWorld(0, D - 0.3);
-  // cameras in the two front corners (kept for compatibility/tests)
-  const cams = [toWorld(-W + 0.9, D - 0.8), toWorld(W - 0.9, D - 0.8)];
   return {
     kind, group, colliders, floorY, spawn, exit, keeper: kw, label: door.label || '',
-    cameras: cams.map((c) => ({ x: c.x, y: floorY + H - 0.3, z: c.z })),
     centre: { x: ox, z: oz }, size: { W, D, H }, yaw,
     getGroundInfo: () => ({ height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: 'tarmac', grip: 1, indoor: true }),
     dispose() { group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh) m.geometry.dispose(); }); },
@@ -340,7 +337,11 @@ export function doorNear(doors, x, z, yaw, reach = 1.6) {
   let best = null, bd = reach;
   const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
   for (const d of doors) {
-    const dx = d.x - x, dz = d.z - z, dist = Math.hypot(dx, dz);
+    const tx = -d.nz, tz = d.nx;
+    const hw = (d.w || 1.2) * 0.5;
+    const along = Math.max(-hw, Math.min(hw, (x - d.x) * tx + (z - d.z) * tz));
+    const px = d.x + tx * along, pz = d.z + tz * along;
+    const dx = px - x, dz = pz - z, dist = Math.hypot(dx, dz);
     if (dist > bd) continue;
     // in front of the door (outside), roughly facing it
     if ((x - d.x) * d.nx + (z - d.z) * d.nz < -0.2) continue;

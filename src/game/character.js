@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { Bucket } from '../world/open/bucket.js';
 
 // Articulated low-poly PSX person (~1.75 m tall) with connected shoulders, elbows, knees,
-// independent shoes, varied hair/hats, ragdoll/limp/rain poses, and 4 procedural 256x256
-// NearestFilter texture atlases. Shared by the player (separate meshes) and open-world crowds
-// (InstancedMesh per part). People face -Z, like the cars.
+// independent shoes, varied hair/hats, ragdoll/limp/rain/jump/idle poses, and 4 procedural
+// 256x256 NearestFilter texture atlases. Shared by the player (separate meshes) and open-world
+// crowds (InstancedMesh per part). People face -Z, like the cars.
 
 const WHITE = [1, 1, 1];
 const THIGH_LEN = 0.44;
@@ -233,15 +233,15 @@ const UV_HAIR = [0.52, 0.26, 0.98, 0.48];
 const PART_DEFS = {
   // pivots: torso at hips, head at neck, upper arms at shoulders, forearms at elbows, thighs at hips, shins at knees, shoes at ankles
   torso: (B) => {
-    taper(B, 0, -0.02, 0.18, 0.168, 0.108, 0.188, 0.118, WHITE, UV_SHIRT); // pelvis/waist overlap
+    taper(B, 0, -0.04, 0.18, 0.172, 0.112, 0.188, 0.118, WHITE, UV_SHIRT); // pelvis/waist overlap
     taper(B, 0, 0.18, 0.55, 0.188, 0.118, 0.228, 0.130, WHITE, UV_SHIRT); // chest/shoulders
     // rounded shoulder socket caps so upper arms never show hollow gaps
     for (const s of [-1, 1]) {
-      taper(B, s * 0.225, 0.45, 0.535, 0.052, 0.068, 0.044, 0.058, WHITE, UV_SLEEVE);
+      taper(B, s * 0.222, 0.44, 0.54, 0.056, 0.072, 0.046, 0.060, WHITE, UV_SLEEVE);
     }
   },
   head: (B) => {
-    taper(B, 0, -0.015, 0.068, 0.052, 0.052, 0.050, 0.050, WHITE, UV_SKIN); // neck with collar overlap
+    taper(B, 0, -0.025, 0.068, 0.054, 0.054, 0.050, 0.050, WHITE, UV_SKIN); // neck with collar overlap
     taper(B, 0, 0.065, 0.295, 0.092, 0.105, 0.106, 0.118, WHITE, UV_SKIN, 0, UV_FACE); // sculpted head with textured face
     for (const s of [-1, 1]) taper(B, s * 0.105, 0.15, 0.22, 0.015, 0.024, 0.015, 0.024, WHITE, UV_SKIN, 0.01); // ears
   },
@@ -256,26 +256,27 @@ const PART_DEFS = {
     taper(B, 0, 0.252, 0.275, 0.108, 0.068, 0.098, 0.056, WHITE, UV_SLEEVE, -0.145); // cap visor
   },
   armUpper: (B) => {
-    taper(B, 0, -UPPER_ARM_LEN, 0.032, 0.052, 0.055, 0.068, 0.068, WHITE, UV_SLEEVE);
-    // rounded shoulder & elbow joint caps (eliminates rotation gaps)
-    taper(B, 0, 0.032, 0.056, 0.064, 0.064, 0.042, 0.042, WHITE, UV_SLEEVE);
-    taper(B, 0, -UPPER_ARM_LEN - 0.024, -UPPER_ARM_LEN, 0.042, 0.044, 0.052, 0.054, WHITE, UV_SLEEVE);
+    taper(B, 0, -UPPER_ARM_LEN, 0.040, 0.054, 0.056, 0.068, 0.068, WHITE, UV_SLEEVE);
+    // rounded shoulder & elbow joint capsule caps (eliminates rotation gaps)
+    taper(B, 0, 0.040, 0.066, 0.064, 0.064, 0.042, 0.042, WHITE, UV_SLEEVE);
+    taper(B, 0, -UPPER_ARM_LEN - 0.032, -UPPER_ARM_LEN + 0.008, 0.044, 0.046, 0.054, 0.056, WHITE, UV_SLEEVE);
   },
   armLower: (B) => {
-    taper(B, 0, 0.008, 0.034, 0.050, 0.052, 0.036, 0.038, WHITE, UV_SKIN); // elbow overlap cap
-    taper(B, 0, -0.24, 0.012, 0.038, 0.042, 0.050, 0.052, WHITE, UV_SKIN); // forearm
+    taper(B, 0, 0.004, 0.040, 0.052, 0.054, 0.036, 0.038, WHITE, UV_SKIN); // elbow overlap cap
+    taper(B, 0, -0.24, 0.016, 0.038, 0.042, 0.052, 0.054, WHITE, UV_SKIN); // forearm
     taper(B, 0, -0.33, -0.24, 0.034, 0.048, 0.040, 0.046, WHITE, UV_SKIN); // hand
   },
   thigh: (B) => {
-    taper(B, 0, -THIGH_LEN, 0.032, 0.068, 0.072, 0.094, 0.094, WHITE, UV_PANTS);
-    taper(B, 0, -THIGH_LEN - 0.026, -THIGH_LEN, 0.054, 0.058, 0.068, 0.072, WHITE, UV_PANTS); // knee cap overlap
+    taper(B, 0, 0.042, 0.064, 0.090, 0.090, 0.066, 0.066, WHITE, UV_PANTS); // hip socket overlap cap
+    taper(B, 0, -THIGH_LEN, 0.042, 0.070, 0.074, 0.096, 0.096, WHITE, UV_PANTS);
+    taper(B, 0, -THIGH_LEN - 0.034, -THIGH_LEN + 0.008, 0.056, 0.060, 0.070, 0.074, WHITE, UV_PANTS); // knee cap overlap
   },
   shin: (B) => {
-    taper(B, 0, 0.008, 0.036, 0.068, 0.072, 0.052, 0.056, WHITE, UV_PANTS); // knee overlap cap
-    taper(B, 0, -SHIN_LEN, 0.012, 0.052, 0.056, 0.068, 0.072, WHITE, UV_PANTS); // calf
+    taper(B, 0, 0.004, 0.044, 0.070, 0.074, 0.054, 0.058, WHITE, UV_PANTS); // knee overlap cap
+    taper(B, 0, -SHIN_LEN - 0.016, 0.016, 0.054, 0.058, 0.070, 0.074, WHITE, UV_PANTS); // calf + ankle overlap
   },
   shoe: (B) => {
-    taper(B, 0, -0.085, 0.015, 0.060, 0.125, 0.056, 0.078, WHITE, UV_SHOE, -0.042); // independent shoe
+    taper(B, 0, -0.085, 0.022, 0.060, 0.125, 0.056, 0.080, WHITE, UV_SHOE, -0.042); // independent shoe
   },
   shadow: (B) => {
     const rx = 0.42, rz = 0.36, y = 0.04;
@@ -358,10 +359,11 @@ const _e = new THREE.Euler(0, 0, 0, 'YXZ'), _q = new THREE.Quaternion(), _p = ne
 
 /**
  * Local matrix of every part for an articulated pose with connected elbows, knees, ankles,
- * optional headYaw, sit, rain shield, injury limp, multi-joint ragdoll, and body/hair/hat look variation.
+ * optional headYaw, sit, rain shield, injury limp, multi-joint ragdoll, airborne jump tuck,
+ * organic idle/counterIdle, and body/hair/hat look variation.
  * @param {number} phase walk cycle in radians @param {number} amp 0 standing … 1 running
  * @param {THREE.Matrix4[]} out one matrix per entry of PARTS
- * @param {{sit?: number, headYaw?: number, rain?: number, limp?: number, ragdoll?: number, ragdollSeed?: number, look?: any}} [mod]
+ * @param {{sit?: number, headYaw?: number, rain?: number, limp?: number, ragdoll?: number, ragdollSeed?: number, ragdollTime?: number, airborne?: boolean, idleTime?: number, counterIdle?: boolean, look?: any}} [mod]
  */
 export function poseParts(phase, amp, out, mod) {
   const sit = (mod && mod.sit) || 0;
@@ -370,6 +372,10 @@ export function poseParts(phase, amp, out, mod) {
   const limp = (mod && mod.limp) || 0;
   const ragdoll = (mod && mod.ragdoll) || 0;
   const ragSeed = (mod && mod.ragdollSeed) || 0;
+  const ragTime = (mod && mod.ragdollTime) || 0;
+  const airborne = !!(mod && mod.airborne);
+  const counterIdle = !!(mod && mod.counterIdle);
+  const idleTime = (mod && mod.idleTime != null) ? mod.idleTime : (amp < 0.05 ? phase : 0);
   const look = mod && mod.look;
   const wScale = look && look.widthScale ? look.widthScale : 1;
   const hairStyle = look && look.hairStyle != null ? look.hairStyle : 0;
@@ -393,118 +399,210 @@ export function poseParts(phase, amp, out, mod) {
   const shX = 0.245 * wScale;
 
   if (ragdoll > 0.01) {
-    // Multi-joint articulated ragdoll pose on the ground (legs splayed/bent, arms flung out, torso twisted)
+    // Multi-joint articulated ragdoll pose on the ground:
+    // - Head & shoulder pivots are parented to the rotated torso (never detach).
+    // - All fallen limb local Z >= -0.14 so when root pitches -PI/2 at y = gy + 0.24,
+    //   no limb ever sinks below the asphalt.
     const r = Math.min(1, ragdoll);
     const s1 = Math.sin(ragSeed * 3.17 + 1.1);
     const s2 = Math.cos(ragSeed * 5.23 + 0.4);
     const s3 = Math.sin(ragSeed * 7.89 + 2.3);
-    const torsoRoll = s1 * 0.22 * r;
-    const torsoYaw = s2 * 0.18 * r;
+    // Subtle damped limb settle/twitch during the first ~2.5 s after impact
+    const settleDecay = ragTime > 0 ? Math.exp(-ragTime * 1.25) : 0;
+    const twitch = ragTime > 0 ? Math.sin(ragTime * 6.8 + ragSeed * 2.3) * 0.075 * settleDecay * r : 0;
+
+    const torsoRoll = (s1 * 0.16 + twitch * 0.35) * r;
+    const torsoYaw = s2 * 0.11 * r;
     const hipY = 0.94;
-    const shY = 1.44;
-    const headY = 1.49;
+    const shDy = 0.50; // 1.44 - 0.94
+    const headDy = 0.55; // 1.49 - 0.94
 
-    const shL = (0.35 + s1 * 0.65) * r;
-    const shR = (-0.25 + s2 * 0.75) * r;
-    const shRzL = (0.65 + Math.abs(s2) * 0.75) * r;
-    const shRzR = -(0.55 + Math.abs(s3) * 0.85) * r;
-    const elbL = (0.45 + Math.abs(s1) * 0.75) * r;
-    const elbR = (0.35 + Math.abs(s3) * 0.85) * r;
+    // Exact torso transform Ry(torsoYaw) * Rz(torsoRoll) for child attachment points
+    const cRoll = Math.cos(torsoRoll), sRoll = Math.sin(torsoRoll);
+    const cYaw = Math.cos(torsoYaw), sYaw = Math.sin(torsoYaw);
+    const hx1 = -headDy * sRoll;
+    const headPx = hx1 * cYaw;
+    const headPy = hipY + headDy * cRoll;
+    const headPz = Math.max(0.02 * r, -hx1 * sYaw);
 
-    const hipL = (0.22 + s2 * 0.28) * r;
-    const hipR = (-0.12 + s3 * 0.35) * r;
-    const hipRzL = (0.22 + Math.abs(s1) * 0.22) * r;
-    const hipRzR = -(0.18 + Math.abs(s2) * 0.26) * r;
-    const kneeL = (0.35 + Math.abs(s3) * 0.75) * r;
-    const kneeR = (0.25 + Math.abs(s1) * 0.85) * r;
+    const slx1 = -shX * cRoll - shDy * sRoll;
+    const shLPx = slx1 * cYaw;
+    const shLPy = hipY - shX * sRoll + shDy * cRoll;
+    const shLPz = Math.max(-0.05, -slx1 * sYaw);
+
+    const srx1 = shX * cRoll - shDy * sRoll;
+    const shRPx = srx1 * cYaw;
+    const shRPy = hipY + shX * sRoll + shDy * cRoll;
+    const shRPz = Math.max(-0.05, -srx1 * sYaw);
+
+    // Negative rx pitches downward-hanging limbs toward +Z (away from asphalt)
+    const shL = (-0.24 + s1 * 0.16 + twitch) * r;
+    const shR = (-0.22 + s2 * 0.16 - twitch) * r;
+    const shRzL = (0.85 + Math.abs(s2) * 0.70) * r + torsoRoll * 0.5;
+    const shRzR = -(0.75 + Math.abs(s3) * 0.75) * r + torsoRoll * 0.5;
+    const elbL = (0.14 + Math.abs(s1) * 0.16) * r;
+    const elbR = (0.12 + Math.abs(s3) * 0.18) * r;
+    const fRxL = Math.min(0.10 * r, shL + elbL);
+    const fRxR = Math.min(0.10 * r, shR + elbR);
+
+    const hipL = (-0.14 + s2 * 0.10 + twitch * 0.5) * r;
+    const hipR = (-0.12 + s3 * 0.10 - twitch * 0.5) * r;
+    const hipRzL = (0.18 + Math.abs(s1) * 0.24) * r;
+    const hipRzR = -(0.16 + Math.abs(s2) * 0.26) * r;
+    const kneeL = (0.28 + Math.abs(s3) * 0.52) * r;
+    const kneeR = (0.22 + Math.abs(s1) * 0.58) * r;
 
     set(0, 0, hipY, 0, 0, torsoYaw, torsoRoll, wScale, 1, 1);
-    set(1, 0, headY, 0, 0.18 * r, s3 * 0.55 * r, s1 * 0.25 * r);
-    set(2, 0, headY + hairYOff, 0, 0.18 * r, s3 * 0.55 * r, s1 * 0.25 * r, hairSx, hairSy, hairSz);
-    set(3, 0, headY, 0, 0.18 * r, s3 * 0.55 * r, s1 * 0.25 * r, hatSx, hatSy, hatSz);
+    const headRx = 0.16 * r;
+    const headRy = torsoYaw + s3 * 0.48 * r;
+    const headRz = torsoRoll + s1 * 0.18 * r;
+    set(1, headPx, headPy, headPz, headRx, headRy, headRz);
+    set(2, headPx, headPy + hairYOff, headPz, headRx, headRy, headRz, hairSx, hairSy, hairSz);
+    set(3, headPx, headPy, headPz, headRx, headRy, headRz, hatSx, hatSy, hatSz);
 
-    // Exact elbow positions accounting for both rx and rz
-    const eLx = -shX + UPPER_ARM_LEN * Math.sin(shRzL);
-    const eLy = shY - UPPER_ARM_LEN * Math.cos(shRzL) * Math.cos(shL);
-    const eLz = -UPPER_ARM_LEN * Math.cos(shRzL) * Math.sin(shL);
-    set(4, -shX, shY, 0, shL, 0, shRzL);
-    set(5, eLx, eLy, eLz, shL + elbL, 0, shRzL * 0.85);
+    // Exact elbow positions parented to torso-transformed shoulders
+    const eLx = shLPx + UPPER_ARM_LEN * Math.sin(shRzL);
+    const eLy = shLPy - UPPER_ARM_LEN * Math.cos(shRzL) * Math.cos(shL);
+    const eLz = Math.max(-0.08, shLPz - UPPER_ARM_LEN * Math.cos(shRzL) * Math.sin(shL));
+    set(4, shLPx, shLPy, shLPz, shL, 0, shRzL);
+    set(5, eLx, eLy, eLz, fRxL, 0, shRzL * 0.85);
 
-    const eRx = shX + UPPER_ARM_LEN * Math.sin(shRzR);
-    const eRy = shY - UPPER_ARM_LEN * Math.cos(shRzR) * Math.cos(shR);
-    const eRz = -UPPER_ARM_LEN * Math.cos(shRzR) * Math.sin(shR);
-    set(6, shX, shY, 0, shR, 0, shRzR);
-    set(7, eRx, eRy, eRz, shR + elbR, 0, shRzR * 0.85);
+    const eRx = shRPx + UPPER_ARM_LEN * Math.sin(shRzR);
+    const eRy = shRPy - UPPER_ARM_LEN * Math.cos(shRzR) * Math.cos(shR);
+    const eRz = Math.max(-0.08, shRPz - UPPER_ARM_LEN * Math.cos(shRzR) * Math.sin(shR));
+    set(6, shRPx, shRPy, shRPz, shR, 0, shRzR);
+    set(7, eRx, eRy, eRz, fRxR, 0, shRzR * 0.85);
 
-    // Exact knee & ankle positions accounting for hip rz
+    // Exact knee & ankle positions accounting for hip rz (shins bend toward +Z, never underground)
     const kLx = -0.1 + THIGH_LEN * Math.sin(hipRzL);
     const kLy = hipY - THIGH_LEN * Math.cos(hipRzL) * Math.cos(hipL);
-    const kLz = -THIGH_LEN * Math.cos(hipRzL) * Math.sin(hipL);
+    const kLz = Math.max(-0.06, -THIGH_LEN * Math.cos(hipRzL) * Math.sin(hipL));
     const sL = hipL - kneeL;
+    const aLx = kLx + SHIN_LEN * Math.sin(hipRzL * 0.7);
+    const aLy = kLy - SHIN_LEN * Math.cos(hipRzL * 0.7) * Math.cos(sL);
+    const aLz = Math.max(0.02, kLz - SHIN_LEN * Math.cos(hipRzL * 0.7) * Math.sin(sL));
     set(8, -0.1, hipY, 0, hipL, 0, hipRzL);
     set(9, kLx, kLy, kLz, sL, 0, hipRzL * 0.7);
-    set(10, kLx + SHIN_LEN * Math.sin(hipRzL * 0.7), kLy - SHIN_LEN * Math.cos(hipRzL * 0.7) * Math.cos(sL), kLz - SHIN_LEN * Math.cos(hipRzL * 0.7) * Math.sin(sL), sL - 0.25 * r, 0, hipRzL * 0.5);
+    set(10, aLx, aLy, aLz, sL - 0.18 * r, 0, hipRzL * 0.5);
 
     const kRx = 0.1 + THIGH_LEN * Math.sin(hipRzR);
     const kRy = hipY - THIGH_LEN * Math.cos(hipRzR) * Math.cos(hipR);
-    const kRz = -THIGH_LEN * Math.cos(hipRzR) * Math.sin(hipR);
+    const kRz = Math.max(-0.06, -THIGH_LEN * Math.cos(hipRzR) * Math.sin(hipR));
     const sR = hipR - kneeR;
+    const aRx = kRx + SHIN_LEN * Math.sin(hipRzR * 0.7);
+    const aRy = kRy - SHIN_LEN * Math.cos(hipRzR * 0.7) * Math.cos(sR);
+    const aRz = Math.max(0.02, kRz - SHIN_LEN * Math.cos(hipRzR * 0.7) * Math.sin(sR));
     set(11, 0.1, hipY, 0, hipR, 0, hipRzR);
     set(12, kRx, kRy, kRz, sR, 0, hipRzR * 0.7);
-    set(13, kRx + SHIN_LEN * Math.sin(hipRzR * 0.7), kRy - SHIN_LEN * Math.cos(hipRzR * 0.7) * Math.cos(sR), kRz - SHIN_LEN * Math.cos(hipRzR * 0.7) * Math.sin(sR), sR - 0.25 * r, 0, hipRzR * 0.5);
+    set(13, aRx, aRy, aRz, sR - 0.18 * r, 0, hipRzR * 0.5);
 
     set(14, 0, 0, 0, 0, 0, 0);
     return out;
   }
 
-  const sw = Math.sin(phase);
-  const limpDip = limp > 0 ? Math.max(0, Math.sin(phase)) * 0.08 * limp : 0;
-  const bob = Math.abs(Math.cos(phase)) * 0.042 * amp - sit * 0.44 - limpDip;
-  const lean = 0.09 * amp * amp + limp * 0.12 + rain * 0.08 * amp;
-  const torsoRoll = limp > 0 ? (0.09 + Math.sin(phase) * 0.06) * limp : 0;
+  let bob, lean, torsoRoll, shiftX = 0;
+  let hipL, hipR, kneeL, kneeR;
+  let shL, shR, elbL, elbR, rzL, rzR;
+  let effectiveHeadYaw = headYaw;
+  const rainShield = rain > 0 && sit < 0.3 && !counterIdle ? rain : 0;
 
-  // hips & knees (+X swings forward toward -Z; knee bends back with negative angle)
-  const hipL = sw * 0.58 * amp * (1 - limp * 0.45) + sit * 1.46;
-  const hipR = -sw * 0.58 * amp + sit * 1.46;
-  const kneeL = Math.max(0, -Math.cos(phase)) * (0.55 * amp + 0.35 * amp * amp) * (1 - sit) * (1 - limp * 0.5) + limp * 0.22 * (1 - sit) + sit * 1.42;
-  const kneeR = Math.max(0, Math.cos(phase)) * (0.55 * amp + 0.35 * amp * amp) * (1 - sit) + sit * 1.42;
+  if (airborne) {
+    // Dynamic airborne jump / knee-tuck pose
+    bob = 0.02;
+    lean = 0.14;
+    torsoRoll = 0;
+    hipL = 0.82;
+    hipR = 0.38;
+    kneeL = 1.12;
+    kneeR = 0.92;
+    shL = 0.62;
+    shR = -0.32;
+    elbL = 0.78;
+    elbR = 0.68;
+    rzL = 0.26;
+    rzR = -0.26;
+  } else if (counterIdle) {
+    // Natural shopkeeper counter-idle stance (breathing, gentle weight shift, attentive head scan)
+    const breath = Math.sin(idleTime * 1.8) * 0.009;
+    shiftX = Math.sin(idleTime * 0.55) * 0.02;
+    torsoRoll = Math.sin(idleTime * 0.55) * 0.022;
+    bob = breath;
+    lean = 0.04;
+    hipL = 0;
+    hipR = 0;
+    kneeL = 0;
+    kneeR = 0;
+    shL = 0.24 + Math.sin(idleTime * 1.1) * 0.03;
+    shR = 0.24 - Math.sin(idleTime * 1.1 + 0.8) * 0.03;
+    elbL = 0.82;
+    elbR = 0.82;
+    rzL = 0.10;
+    rzR = -0.10;
+    if (Math.abs(headYaw) < 0.02) {
+      effectiveHeadYaw = Math.sin(idleTime * 0.45) * 0.26;
+    }
+  } else {
+    const walkAmp = amp < 0.05 ? 0 : amp;
+    const idleBlend = (1 - sit) * (amp < 0.05 ? 1 : 0);
+    const hasIdleT = idleTime !== 0 && idleBlend > 0;
+    const breath = hasIdleT ? Math.sin(idleTime * 1.9) * 0.008 * idleBlend : 0;
+    shiftX = hasIdleT ? Math.sin(idleTime * 0.65) * 0.018 * idleBlend : 0;
+    const idleRoll = hasIdleT ? Math.sin(idleTime * 0.65) * 0.024 * idleBlend : 0;
+    const armIdleL = hasIdleT ? Math.sin(idleTime * 1.25 + 0.4) * 0.045 * idleBlend : 0;
+    const armIdleR = hasIdleT ? Math.sin(idleTime * 1.25 + 2.1) * 0.045 * idleBlend : 0;
+    if (hasIdleT && Math.abs(headYaw) < 0.02) {
+      effectiveHeadYaw = Math.sin(idleTime * 0.42) * Math.pow(Math.max(0, Math.sin(idleTime * 0.21)), 2) * 0.28 * idleBlend;
+    }
 
-  // shoulders & elbows (elbow bends forward with positive angle)
-  const rainShield = rain > 0 && sit < 0.3 ? rain : 0;
-  const shL = (-sw * 0.48 * amp + sit * 0.32) * (1 - limp * 0.6) + limp * 0.35;
-  const shR = rainShield > 0
-    ? (1.55 * rainShield + (sw * 0.48 * amp) * (1 - rainShield))
-    : (sw * 0.48 * amp + sit * 0.32);
-  const elbL = (0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65 + limp * 0.75;
-  const elbR = rainShield > 0
-    ? (1.35 * rainShield + (0.18 + 0.36 * amp) * (1 - rainShield))
-    : ((0.18 + 0.36 * amp + 0.42 * amp * amp) * (1 - sit) + sit * 0.65);
+    const sw = Math.sin(phase);
+    const limpDip = limp > 0 ? Math.max(0, Math.sin(phase)) * 0.08 * limp : 0;
+    // Center walk bob around 0 so stance foot plants cleanly on the ground instead of hovering 4cm
+    bob = (-0.02 + Math.abs(Math.cos(phase)) * 0.036) * walkAmp - sit * 0.44 - limpDip + breath;
+    lean = 0.09 * walkAmp * walkAmp + limp * 0.12 + rain * 0.08 * walkAmp;
+    torsoRoll = (limp > 0 ? (0.09 + Math.sin(phase) * 0.06) * limp : 0) + idleRoll;
 
-  const rzL = 0.06;
-  const rzR = rainShield > 0 ? -0.22 * rainShield - 0.06 * (1 - rainShield) : -0.06;
+    // hips & knees (+X swings forward toward -Z; knee bends back with negative angle)
+    hipL = sw * 0.58 * walkAmp * (1 - limp * 0.45) + sit * 1.46;
+    hipR = -sw * 0.58 * walkAmp + sit * 1.46;
+    kneeL = Math.max(0, -Math.cos(phase)) * (0.55 * walkAmp + 0.35 * walkAmp * walkAmp) * (1 - sit) * (1 - limp * 0.5) + limp * 0.22 * (1 - sit) + sit * 1.42;
+    kneeR = Math.max(0, Math.cos(phase)) * (0.55 * walkAmp + 0.35 * walkAmp * walkAmp) * (1 - sit) + sit * 1.42;
+
+    // shoulders & elbows (elbow bends forward with positive angle)
+    shL = (-sw * 0.48 * walkAmp + sit * 0.32) * (1 - limp * 0.6) + limp * 0.35 + armIdleL;
+    shR = rainShield > 0
+      ? (1.55 * rainShield + (sw * 0.48 * walkAmp + armIdleR) * (1 - rainShield))
+      : (sw * 0.48 * walkAmp + sit * 0.32 + armIdleR);
+    elbL = (0.18 + 0.36 * walkAmp + 0.42 * walkAmp * walkAmp) * (1 - sit) + sit * 0.65 + limp * 0.75;
+    elbR = rainShield > 0
+      ? (1.35 * rainShield + (0.18 + 0.36 * walkAmp) * (1 - rainShield))
+      : ((0.18 + 0.36 * walkAmp + 0.42 * walkAmp * walkAmp) * (1 - sit) + sit * 0.65);
+
+    rzL = 0.06;
+    rzR = rainShield > 0 ? -0.22 * rainShield - 0.06 * (1 - rainShield) : -0.06;
+  }
 
   const hipY = 0.94 + bob;
   const shY = 1.44 + bob;
-  const shZ = -Math.sin(-lean) * (shY - hipY);
+  const shZ = Math.sin(-lean) * (shY - hipY);
   const headY = 1.49 + bob;
-  const headZ = -Math.sin(-lean) * (headY - hipY);
+  const headZ = Math.sin(-lean) * (headY - hipY);
 
-  set(0, 0, hipY, 0, -lean, 0, torsoRoll, wScale, 1, 1); // torso
-  set(1, 0, headY, headZ, lean * 0.5 - rainShield * 0.14, headYaw, 0); // head
-  set(2, 0, headY + hairYOff, headZ, lean * 0.5 - rainShield * 0.14, headYaw, 0, hairSx, hairSy, hairSz); // hair
-  set(3, 0, headY, headZ, lean * 0.5 - rainShield * 0.14, headYaw, 0, hatSx, hatSy, hatSz); // hat
+  set(0, shiftX * 0.5, hipY, 0, -lean, 0, torsoRoll, wScale, 1, 1); // torso
+  set(1, shiftX, headY, headZ, lean * 0.5 - rainShield * 0.14, effectiveHeadYaw, 0); // head
+  set(2, shiftX, headY + hairYOff, headZ, lean * 0.5 - rainShield * 0.14, effectiveHeadYaw, 0, hairSx, hairSy, hairSz); // hair
+  set(3, shiftX, headY, headZ, lean * 0.5 - rainShield * 0.14, effectiveHeadYaw, 0, hatSx, hatSy, hatSz); // hat
 
   // Arms: compensate exact rz displacement so elbow is always seamlessly connected
-  const elbLx = -shX + UPPER_ARM_LEN * Math.sin(rzL);
+  const elbLx = shiftX - shX + UPPER_ARM_LEN * Math.sin(rzL);
   const elbLy = shY - UPPER_ARM_LEN * Math.cos(rzL) * Math.cos(shL);
   const elbLz = shZ - UPPER_ARM_LEN * Math.cos(rzL) * Math.sin(shL);
-  set(4, -shX, shY, shZ, shL, 0, rzL); // armUpperL
+  set(4, shiftX - shX, shY, shZ, shL, 0, rzL); // armUpperL
   set(5, elbLx, elbLy, elbLz, shL + elbL, 0, 0.04); // armLowerL
 
-  const elbRx = shX + UPPER_ARM_LEN * Math.sin(rzR);
+  const elbRx = shiftX + shX + UPPER_ARM_LEN * Math.sin(rzR);
   const elbRy = shY - UPPER_ARM_LEN * Math.cos(rzR) * Math.cos(shR);
   const elbRz = shZ - UPPER_ARM_LEN * Math.cos(rzR) * Math.sin(shR);
-  set(6, shX, shY, shZ, shR, 0, rzR); // armUpperR
+  set(6, shiftX + shX, shY, shZ, shR, 0, rzR); // armUpperR
   set(7, elbRx, elbRy, elbRz, shR + elbR, 0, rainShield > 0 ? 0.35 * rainShield : -0.04); // armLowerR
 
   // Legs & independent shoes (ankles at bottom of shins)
@@ -526,13 +624,16 @@ export function poseParts(phase, amp, out, mod) {
   return out;
 }
 
-/** The player's body: one mesh per part in a group that the caller places and turns. */
+/** The player's body: bodyGroup holds articulated limbs, shadow sits directly on root so pitching the body never tilts the shadow. */
 export function createCharacterMesh(makeMat, look) {
   const root = new THREE.Group();
   root.name = 'walker';
+  const bodyGroup = new THREE.Group();
+  bodyGroup.name = 'walker-body';
+  root.add(bodyGroup);
   const atlas = getCharacterTexture(look && look.variant != null ? look.variant : 0);
   const mats = {};
-  const meshes = PARTS.map((P) => {
+  const meshes = PARTS.map((P, idx) => {
     if (!mats[P.tint]) {
       const opts = { vertexColors: true, color: look[P.tint] != null ? look[P.tint] : 0xffffff };
       if (atlas) opts.map = atlas;
@@ -542,20 +643,34 @@ export function createCharacterMesh(makeMat, look) {
     const m = new THREE.Mesh(partGeometry(P.geo), mats[P.tint]);
     m.matrixAutoUpdate = false;
     m.name = P.name;
-    root.add(m);
+    if (idx === SHADOW_PART_INDEX) root.add(m);
+    else bodyGroup.add(m);
     return m;
   });
   const local = PARTS.map(() => new THREE.Matrix4());
-  const poseMod = { sit: 0, headYaw: 0, look };
+  const poseMod = {
+    sit: 0, headYaw: 0, ragdoll: 0, ragdollSeed: 0, ragdollTime: 0,
+    limp: 0, rain: 0, airborne: false, idleTime: undefined, counterIdle: false, look,
+  };
   return {
     root,
+    bodyGroup,
+    /** Pitch only the articulated bodyGroup (e.g. during knockdown) while keeping the contact shadow flat on the ground. */
+    setFallPitch(rad = 0, yOffset = 0) {
+      bodyGroup.rotation.set(rad, 0, 0);
+      bodyGroup.position.y = yOffset;
+    },
     pose(phase, amp, mod) {
       poseMod.sit = (mod && mod.sit) || 0;
       poseMod.headYaw = (mod && mod.headYaw) || 0;
       poseMod.ragdoll = (mod && mod.ragdoll) || 0;
       poseMod.ragdollSeed = (mod && mod.ragdollSeed) || 0;
+      poseMod.ragdollTime = (mod && mod.ragdollTime) || 0;
       poseMod.limp = (mod && mod.limp) || 0;
       poseMod.rain = (mod && mod.rain) || 0;
+      poseMod.airborne = !!(mod && mod.airborne);
+      poseMod.idleTime = mod && mod.idleTime != null ? mod.idleTime : undefined;
+      poseMod.counterIdle = !!(mod && mod.counterIdle);
       poseParts(phase, amp, local, poseMod);
       for (let i = 0; i < meshes.length; i++) { meshes[i].matrix.copy(local[i]); meshes[i].matrixWorldNeedsUpdate = true; }
     },

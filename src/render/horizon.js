@@ -134,12 +134,36 @@ function followCamera(mesh, yOffset) {
   };
 }
 
-function followHorizonRing(mesh, baseHeight) {
+const SKIRT_DEPTH = 140; // extends downward below mountain base so no sky gap appears at any elevation
+
+function buildSkirtedRingGeo(radius, height) {
+  // 2 height segments -> 3 rings of vertices (top = +height, mountain base = 0, skirt bottom = -SKIRT_DEPTH)
+  const radialSegs = 96;
+  const geo = new THREE.CylinderGeometry(radius, radius, height, radialSegs, 2, true);
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  const ringVerts = radialSegs + 1;
+  for (let i = 0; i < ringVerts; i++) {
+    // Row 0: top of silhouette
+    pos.setY(i, height);
+    uv.setY(i, 1.0);
+    // Row 1: mountain base
+    pos.setY(ringVerts + i, 0.0);
+    uv.setY(ringVerts + i, 0.004);
+    // Row 2: downward skirt (samples bottom row of silhouetteTexture: opaque under land, transparent over ocean)
+    pos.setY(ringVerts * 2 + i, -SKIRT_DEPTH);
+    uv.setY(ringVerts * 2 + i, 0.0);
+  }
+  pos.needsUpdate = true;
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function followHorizonRing(mesh) {
   mesh.onBeforeRender = function (renderer, scene, camera) {
-    const scaleY = mesh.scale.y || 1;
-    // Anchor ring base near sea/basin level (y = 0), never floating up to camera.y - 9 at 200 m altitude
-    const baseY = Math.max(-24, Math.min(0, camera.position.y - 10));
-    mesh.position.set(camera.position.x, baseY + (baseHeight * scaleY) * 0.5, camera.position.z);
+    // Anchor mountain base relative to camera.position.y while the downward skirt hides any lower seam
+    const baseY = camera.position.y - Math.max(4, Math.min(28, camera.position.y * 0.15 + 4));
+    mesh.position.set(camera.position.x, baseY, camera.position.z);
     mesh.updateMatrixWorld();
   };
 }
@@ -154,7 +178,7 @@ export function createHorizon(scene) {
   const domeColors = new Float32Array(domeGeo.attributes.position.count * 3);
   domeGeo.setAttribute('color', new THREE.BufferAttribute(domeColors, 3));
   const dome = new THREE.Mesh(domeGeo, new THREE.MeshBasicMaterial({
-    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false,
+    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
   }));
   dome.renderOrder = -20;
   dome.frustumCulled = false;
@@ -229,18 +253,17 @@ export function createHorizon(scene) {
     clearRings();
     style.layers.forEach((layer, i) => {
       const radius = RING_RADIUS - i * 14; // second layer sits in front of the first
-      const geo = new THREE.CylinderGeometry(radius, radius, layer.height, 96, 1, true);
+      const geo = buildSkirtedRingGeo(radius, layer.height);
       const mat = new THREE.MeshBasicMaterial({
         map: silhouetteTexture(layer), side: THREE.BackSide, fog: false,
-        alphaTest: 0.5, depthWrite: false,
+        alphaTest: 0.5, depthWrite: false, depthTest: false,
       });
       const ring = new THREE.Mesh(geo, mat);
       ring.renderOrder = -10 + i;
       ring.frustumCulled = false;
       ring.userData.shade = layer.shade;
       ring.scale.setScalar(curRingScale);
-      // Anchor base to sea/basin level so high-altitude climbs never lift the horizon silhouette
-      followHorizonRing(ring, layer.height);
+      followHorizonRing(ring);
       root.add(ring);
       rings.push(ring);
     });

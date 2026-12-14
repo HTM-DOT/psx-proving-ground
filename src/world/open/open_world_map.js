@@ -32,9 +32,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const group = new THREE.Group();
   group.name = 'Map_OpenWorld';
   const mats = createOpenMaterials(texFactory);
+  const lod0Radius = detail === 'low' ? 300 : 480;
   const streamer = createStreamer(region, group, mats, detail === 'low'
-    ? { lod0Radius: 300, lod1Radius: 1140, buildsPerUpdate: 2 }
-    : { lod0Radius: 480, lod1Radius: 1580, buildsPerUpdate: 3 });
+    ? { lod0Radius, lod1Radius: 1140, buildsPerUpdate: 2 }
+    : { lod0Radius, lod1Radius: 1280, buildsPerUpdate: 3 });
 
   const SEA_SIZE = 3600;
   const SEA_REPEAT = 140;
@@ -87,18 +88,29 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const _tlColGreen = new THREE.Color(0.14, 1.0, 0.34);
   const _tlHeadX = [-2.3, 0];
   const _tlHeadY = [4.35, 3.1];
+  const signalCullDist = lod0Radius - 10;
+  const signalCullDistSq = signalCullDist * signalCullDist;
   let signalTime = 0;
   let signalTimeSynced = false;
   let lastSignalTick = -1;
+  let lastSigPx = 0;
+  let lastSigPz = 0;
+  let lastSigUpdateX = Infinity;
+  let lastSigUpdateZ = Infinity;
 
-  function updateSignalLights(t) {
+  function updateSignalLights(t, px = lastSigPx, pz = lastSigPz) {
     if (!signalMesh) return;
     const tick = Math.floor(t * 4);
-    if (tick === lastSignalTick) return;
+    const mdx = px - lastSigUpdateX, mdz = pz - lastSigUpdateZ;
+    if (tick === lastSignalTick && mdx * mdx + mdz * mdz < 144) return;
     lastSignalTick = tick;
+    lastSigUpdateX = px;
+    lastSigUpdateZ = pz;
     let idx = 0;
     for (let i = 0; i < signalLights.length; i++) {
       const tl = signalLights[i];
+      const dx = tl.x - px, dz = tl.z - pz;
+      if (dx * dx + dz * dz > signalCullDistSq) continue;
       const phase = signalPhase(tl.nodeId, t, tl.adx, tl.adz);
       const dy = phase === 'red' ? 0.86 : phase === 'yellow' ? 0.54 : 0.22;
       const col = phase === 'red' ? _tlColRed : phase === 'yellow' ? _tlColYellow : _tlColGreen;
@@ -122,7 +134,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   function setSignalTime(t) {
     signalTime = t;
     signalTimeSynced = true;
-    updateSignalLights(signalTime);
+    updateSignalLights(signalTime, lastSigPx, lastSigPz);
   }
 
   const _sigAheadRes = { dist: Infinity, phase: 'green' };
@@ -266,6 +278,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
 
   const metro = region.roads.settlements.find((s) => s.kind === 'metro') || { x: 0, z: 0 };
   const player = respawnPoint(metro.x + 6, metro.z + 30);
+  lastSigPx = player.x;
+  lastSigPz = player.z;
+  updateSignalLights(signalTime, lastSigPx, lastSigPz);
   refreshSpawns(player.x, player.z);
   const target = aiSpawns[0];
 
@@ -300,8 +315,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   let waterDriftY = 0;
   function update(px, pz, yaw, dt) {
     streamer.update(px, pz, yaw);
+    lastSigPx = px;
+    lastSigPz = pz;
     if (!signalTimeSynced && dt > 0) signalTime += dt;
-    updateSignalLights(signalTime);
+    updateSignalLights(signalTime, px, pz);
     const sx = Math.round(px / 64) * 64;
     const sz = Math.round(pz / 64) * 64;
     sea.position.x = sx;

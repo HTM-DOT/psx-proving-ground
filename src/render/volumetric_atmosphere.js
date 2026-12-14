@@ -240,11 +240,13 @@ import { clamp, lerp } from '../shared/math.js';
           transparent: true,
           opacity: 0.42 - i * 0.08,
           depthWrite: false,
-          side: THREE.DoubleSide
+          side: THREE.BackSide
         });
         rainMats.push({ mat: mat, tex: tex, speed: 2.8 + i * 0.8 });
         const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 12, 1, true), mat);
         cyl.position.y = 0;
+        // Back-to-front explicit sorting across the 3 concentric rain cylinders (outer=10, mid=11, inner=12)
+        cyl.renderOrder = 10 + (radii.length - 1 - i);
         rainGroup.add(cyl);
       }
       group.add(rainGroup);
@@ -416,9 +418,9 @@ import { clamp, lerp } from '../shared/math.js';
         const dz = cl.group.position.z - camZ;
         if (dz > CLOUD_R) cl.group.position.z -= Math.ceil((dz - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
         else if (dz < -CLOUD_R) cl.group.position.z += Math.ceil((-CLOUD_R - dz) / CLOUD_SPAN) * CLOUD_SPAN;
-        if (camera) {
+        if (camera && camera.quaternion) {
           for (let p = 0; p < cl.puffs.length; p++) {
-            cl.puffs[p].lookAt(camera.position);
+            cl.puffs[p].quaternion.copy(camera.quaternion);
           }
         }
       }
@@ -475,7 +477,7 @@ import { clamp, lerp } from '../shared/math.js';
             const f = 1.0 - sp.life / sp.maxLife;
             const sc = 0.7 + f * 1.9;
             sp.mesh.scale.set(sc, sc, 1);
-            if (camera) sp.mesh.lookAt(camera.position);
+            if (camera && camera.quaternion) sp.mesh.quaternion.copy(camera.quaternion);
           }
         }
       }

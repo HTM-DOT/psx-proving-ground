@@ -15,6 +15,7 @@ export const DAY = 24 * 60;
 const EAT = { diner: 1, cafe: 1, bar: 1 };
 const ERRAND = { grocery: 1, pharmacy: 1, laundry: 1, hardware: 1, barber: 1, video: 1, books: 1 };
 const NIGHT_OUT = { bar: 1, diner: 1 };
+const STUDY = { books: 1, cafe: 1 };
 
 // ---- sidewalk graph -------------------------------------------------------------------------
 
@@ -176,7 +177,7 @@ function city(region) {
   function chunk(cx, cz) {
     const k = cx + ',' + cz;
     if (byChunk.has(k)) return byChunk.get(k);
-    const c = { homes: [], work: [], eat: [], errand: [], night: [], bench: [], busStop: [], cafeTable: [] };
+    const c = { homes: [], work: [], eat: [], errand: [], night: [], bench: [], busStop: [], cafeTable: [], study: [] };
     const ch = S.chunk(cx, cz);
     for (const d of ch.doors) {
       if (d.a == null || !L.info.has(d.edge)) continue;
@@ -188,6 +189,7 @@ function city(region) {
         if (EAT[d.shop.type]) c.eat.push(p);
         if (ERRAND[d.shop.type]) c.errand.push(p);
         if (NIGHT_OUT[d.shop.type]) c.night.push(p);
+        if (STUDY[d.shop.type]) c.study.push(p);
       }
     }
     for (const s of ch.spots) {
@@ -282,7 +284,10 @@ export function daySchedule(region, res, day) {
   const wake = { worker: 6.6, retiree: 8.4, idle: 8.6, student: 7.2 }[res.role] * 60 + rng() * 100;
   acts.push({ place: H, until: (t = wake), stay: 'inside' });
   if (res.role === 'worker' || res.role === 'student') {
-    const work = res.role === 'student' ? pick(C, 'work', H.x, H.z, R, rng) : pick(C, 'work', H.x, H.z, R, rng);
+    const studentKind = res.role === 'student' ? (rng() < 0.45 ? 'study' : rng() < 0.72 ? 'cafeTable' : 'bench') : 'work';
+    const work = res.role === 'student'
+      ? (pick(C, studentKind, H.x, H.z, R, rng) || pick(C, 'study', H.x, H.z, R, rng) || pick(C, 'cafeTable', H.x, H.z, R, rng) || pick(C, 'bench', H.x, H.z, R, rng) || pick(C, 'work', H.x, H.z, R, rng))
+      : pick(C, 'work', H.x, H.z, R, rng);
     if (rng() < 0.3) go(near(rng() < 0.5 ? 'cafeTable' : 'eat'), 8 + rng() * 12);
     if (work) {
       go(work, 0, 12 * 60 + rng() * 50);

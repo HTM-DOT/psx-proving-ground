@@ -216,22 +216,32 @@ export function generateLots(terrain, roads, seed, detail) {
   // frontage of small businesses and not only tower lobbies
   for (const e of roads.edges) {
     if (e.kind !== 'street' && e.kind !== 'avenue') continue;
+    let totalLen = 0;
+    for (let i = 1; i < e.pts.length; i++) totalLen += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
+    if (totalLen < 30 || r0(e.pts[0]) > 1050) continue;
+    let segStart = 0;
     for (let i = 1; i < e.pts.length; i++) {
       const a = e.pts[i - 1], p = e.pts[i];
       const len = Math.hypot(p.x - a.x, p.z - a.z);
-      if (len < 30 || r0(a) > 1050) continue;
-      const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len, yaw = Math.atan2(tz, tx);
-      for (const side of [-1, 1]) {
-        for (let t = 18 + rng() * 4; t < len - 18; t += 3) {
-          const hx = 5 + rng() * 4, hz = 6 + rng() * 3;
-          const off = e.width / 2 + 3 + hz;
-          const mx = a.x + tx * t, mz = a.z + tz * t;
-          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(7 + rng() * 5.5).toFixed(1), kind: 'shop', e: e.id, f: -side };
-          // the cheap overlap test first: most gaps along a block are already taken
-          if (nearBuildings(b, 0.6)) { t += 3; continue; }
-          if (tryBuilding(b, 1.5, 0.6)) t += hx * 2;
+      const segEnd = segStart + len;
+      if (len < 1 || r0(a) > 1050) { segStart = segEnd; continue; }
+      const lo = Math.max(0, 18 - segStart);
+      const hi = Math.min(len, totalLen - 18 - segStart);
+      if (hi > lo) {
+        const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len, yaw = Math.atan2(tz, tx);
+        for (const side of [-1, 1]) {
+          for (let t = lo + rng() * 4; t < hi; t += 3) {
+            const hx = 5 + rng() * 4, hz = 6 + rng() * 3;
+            const off = e.width / 2 + 3 + hz;
+            const mx = a.x + tx * t, mz = a.z + tz * t;
+            const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(7 + rng() * 5.5).toFixed(1), kind: 'shop', e: e.id, f: -side };
+            // the cheap overlap test first: most gaps along a block are already taken
+            if (nearBuildings(b, 0.6)) { t += 3; continue; }
+            if (tryBuilding(b, 1.5, 0.6)) t += hx * 2;
+          }
         }
       }
+      segStart = segEnd;
     }
   }
 
@@ -262,7 +272,7 @@ export function generateLots(terrain, roads, seed, detail) {
       }
       if (acc > nextStation) {
         const off = e.width / 2 + 16;
-        const st = { x: p.x + tz * off, z: p.z - tx * off, hx: 8, hz: 5.5, yaw, h: 5.5, kind: 'station' };
+        const st = { x: p.x + tz * off, z: p.z - tx * off, hx: 8, hz: 5.5, yaw, h: 5.5, kind: 'station', e: e.id, f: 1 };
         if (tryBuilding(st)) nextStation = acc + 1600;
         else nextStation = acc + 150;
       }
@@ -296,9 +306,15 @@ export function generateLots(terrain, roads, seed, detail) {
 
   // farms: barn, silo, shed and fields around each farmstead
   for (const f of roads.farms || []) {
+    let farmEdgeId = null, bestD = Infinity;
+    for (const re of roads.edges) {
+      const end = re.pts[re.pts.length - 1];
+      const d = Math.hypot(end.x - f.x, end.z - f.z);
+      if (d < bestD) { bestD = d; farmEdgeId = re.id; }
+    }
     const yaw = rng() * Math.PI;
     const c = Math.cos(yaw), s = Math.sin(yaw);
-    tryBuilding({ x: f.x + c * 22, z: f.z + s * 22, hx: 9, hz: 6, yaw, h: 8, kind: 'barn' });
+    tryBuilding({ x: f.x + c * 22, z: f.z + s * 22, hx: 9, hz: 6, yaw, h: 8, kind: 'barn', e: farmEdgeId, f: 1 });
     tryBuilding({ x: f.x - s * 20, z: f.z + c * 20, hx: 2.6, hz: 2.6, yaw: 0, h: 14, kind: 'silo' });
     tryBuilding({ x: f.x - c * 24, z: f.z - s * 18, hx: 4, hz: 3, yaw, h: 4, kind: 'shed' });
     const nf = low ? 2 : 4 + Math.floor(rng() * 3);

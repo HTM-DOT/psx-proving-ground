@@ -80,21 +80,33 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
   if (lod === 0) mesh.receiveShadow = true;
   group.add(mesh);
 
-  // skirts hide cracks where a neighbour uses the other level of detail
+  // skirts hide cracks where a neighbour uses the other level of detail;
+  // use smooth terrain border normals so LOD0/LOD1 seams never show dark/lit bands
   const sk = new Bucket();
+  const skNor = [];
+  const ox = x0 + SIZE / 2, oz = z0 + SIZE / 2;
   const edges = [[0, 0, 1, 0], [n, 0, 0, 1], [n, n, -1, 0], [0, n, 0, -1]];
   for (const [si, sj, di, dj] of edges) {
     for (let t = 0; t < n; t++) {
       const i = si + di * t, j = sj + dj * t, i2 = i + di, j2 = j + dj;
       const ka = (j * vn + i) * 3, kb = (j2 * vn + i2) * 3;
-      const ca = [col[ka], col[ka + 1], col[ka + 2]];
-      const a = sk.v(pos[ka], pos[ka + 1], pos[ka + 2], 0, 0, ca), b = sk.v(pos[kb], pos[kb + 1], pos[kb + 2], 1, 0, ca);
-      const c = sk.v(pos[kb], pos[kb + 1] - 4, pos[kb + 2], 1, 1, ca), d = sk.v(pos[ka], pos[ka + 1] - 4, pos[ka + 2], 0, 1, ca);
-      const ox = x0 + SIZE / 2, oz = z0 + SIZE / 2;
+      const ca = [col[ka], col[ka + 1], col[ka + 2]], cb = [col[kb], col[kb + 1], col[kb + 2]];
+      const a = sk.v(pos[ka], pos[ka + 1], pos[ka + 2], pos[ka] / 16, pos[ka + 2] / 16, ca);
+      const b = sk.v(pos[kb], pos[kb + 1], pos[kb + 2], pos[kb] / 16, pos[kb + 2] / 16, cb);
+      const c = sk.v(pos[kb], pos[kb + 1] - 4, pos[kb + 2], pos[kb] / 16, pos[kb + 2] / 16, cb);
+      const d = sk.v(pos[ka], pos[ka + 1] - 4, pos[ka + 2], pos[ka] / 16, pos[ka + 2] / 16, ca);
+      skNor.push(
+        nor[ka], nor[ka + 1], nor[ka + 2],
+        nor[kb], nor[kb + 1], nor[kb + 2],
+        nor[kb], nor[kb + 1], nor[kb + 2],
+        nor[ka], nor[ka + 1], nor[ka + 2],
+      );
       sk.quad(a, b, c, d, pos[ka] - ox, 0, pos[ka + 2] - oz);
     }
   }
-  const skirt = new THREE.Mesh(sk.geometry(), mats.terrain);
+  const skGeo = sk.geometry();
+  skGeo.setAttribute('normal', new THREE.Float32BufferAttribute(skNor, 3));
+  const skirt = new THREE.Mesh(skGeo, mats.terrain);
   skirt.name = 'skirt';
   group.add(skirt);
 }
@@ -104,7 +116,7 @@ function inChunk(x, z, cx, cz) { return Math.floor(x / SIZE) === cx && Math.floo
 function buildRoads(region, cx, cz, lod, mats, group) {
   const H = region.ground.sampleHeight;
   const paved = new Bucket(), avenue = new Bucket(), highway = new Bucket(), dirt = new Bucket(), junction = new Bucket();
-  const lift = lod === 0 ? ROAD_LIFT : ROAD_LIFT + 0.02;
+  const lift = ROAD_LIFT;
   for (const e of region.roads.edges) {
     const pts = e.pts;
     // miter normals per polyline point
@@ -142,7 +154,8 @@ function buildRoads(region, cx, cz, lod, mats, group) {
       dist += len;
     }
   }
-  if (lod === 0) {
+  if (lod <= 1) {
+    const segs = lod === 0 ? 10 : 6;
     const deg = new Map(), wid = new Map();
     for (const e of region.roads.edges) for (const id of [e.a, e.b]) {
       deg.set(id, (deg.get(id) || 0) + 1);
@@ -150,14 +163,14 @@ function buildRoads(region, cx, cz, lod, mats, group) {
     }
     for (const nd of region.roads.nodes) {
       if ((deg.get(nd.id) || 0) < 3 || !wid.get(nd.id) || !inChunk(nd.x, nd.z, cx, cz)) continue;
-      const r = wid.get(nd.id) / 2 + 1.5, y = H(nd.x, nd.z) + lift + 0.03;
+      const r = wid.get(nd.id) / 2 + 1.5, y = H(nd.x, nd.z) + lift + 0.02;
       const c = junction.v(nd.x, y, nd.z, nd.x / 8, nd.z / 8, WHITE);
       const ring = [];
-      for (let k = 0; k < 10; k++) {
-        const ang = (k / 10) * Math.PI * 2, px = nd.x + Math.cos(ang) * r, pz = nd.z + Math.sin(ang) * r;
-        ring.push(junction.v(px, Math.max(y, H(px, pz) + lift + 0.03), pz, px / 8, pz / 8, WHITE));
+      for (let k = 0; k < segs; k++) {
+        const ang = (k / segs) * Math.PI * 2, px = nd.x + Math.cos(ang) * r, pz = nd.z + Math.sin(ang) * r;
+        ring.push(junction.v(px, H(px, pz) + lift + 0.015, pz, px / 8, pz / 8, WHITE));
       }
-      for (let k = 0; k < 10; k++) junction.tri(c, ring[k], ring[(k + 1) % 10], 0, 1, 0);
+      for (let k = 0; k < segs; k++) junction.tri(c, ring[k], ring[(k + 1) % segs], 0, 1, 0);
     }
   }
   const roadLayers = [
@@ -242,7 +255,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     }
     const pitched = family || b.kind === 'barn' || b.kind === 'shed';
     const roofCol = b.kind === 'barn' ? [0.75, 0.3, 0.25] : family ? ROOFS[b.roof || 0] : [0.9, 0.9, 0.9];
-    if (pitched) {
+    if (pitched && lod === 0) {
       const rise = Math.min(b.hx, b.hz) * (b.kind === 'garage' ? 0.45 : 0.62);
       const y1 = top;
       const rx = c * (b.hx + 0.4), rz = s * (b.hx + 0.4);
@@ -260,11 +273,11 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         const g2 = bucket.v(b.x + ex, y1 + rise, b.z + ez, 0.5, 0.5, col);
         bucket.tri(g0, g1, g2, ex, 0, ez);
       }
-      if (lod === 0 && b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
+      if (b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
         const cu = b.hx * 0.62 * (k < 0.5 ? -1 : 1), cv = b.hz * 0.3;
         B.props.box(b.x + c * cu - s * cv, b.z + s * cu + c * cv, top + rise * 0.4, top + rise + 0.9, 0.32, 0.4, b.yaw, [0.62, 0.32, 0.24], 0.5);
       }
-      if (lod === 0 && b.kind === 'garage') { // roll-up door and a concrete driveway out to the sidewalk
+      if (b.kind === 'garage') { // roll-up door and a concrete driveway out to the sidewalk
         const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.08), fz = b.z + nz * (b.hz + 0.08);
         const P = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
         B.gdoor.face(P(-1.35, 0, ground), P(1.35, 0, ground), P(1.35, 0, ground + 2.2), P(-1.35, 0, ground + 2.2), [nx, 0, nz], WHITE);
@@ -273,9 +286,18 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         B.drive.face(q[0], q[1], q[2], q[3], [0, 1, 0], [0.8, 0.79, 0.76], 1.5, 2.8);
       }
     } else {
-      const t = corners.map(([px, pz]) => B.roof.v(px, y1, pz, px / 8, pz / 8, roofCol));
+      const t = corners.map(([px, pz]) => B.roof.v(px, top, pz, px / 8, pz / 8, roofCol));
       B.roof.quad(t[0], t[1], t[2], t[3], 0, 1, 0);
-      if (b.kind === 'station') B.props.box(b.x + c * (b.hx + 5), b.z + s * (b.hx + 5), ground + 4.2, ground + 4.6, 5, b.hz + 2, b.yaw, [0.9, 0.3, 0.2]);
+      if (b.kind === 'station') {
+        const cxS = b.x + c * (b.hx + 5), czS = b.z + s * (b.hx + 5);
+        B.props.box(cxS, czS, ground + 4.2, ground + 4.6, 5, b.hz + 2, b.yaw, [0.9, 0.3, 0.2]);
+        const pu = 3.8, pv = b.hz + 0.8;
+        for (const [su, sv] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+          const px = cxS + c * (su * pu) - s * (sv * pv), pz = czS + s * (su * pu) + c * (sv * pv);
+          const py0 = Math.min(ground, H(px, pz)) - 0.5;
+          B.concrete.box(px, pz, py0, ground + 4.2, 0.25, 0.25, b.yaw, [0.85, 0.85, 0.85], 0.5);
+        }
+      }
     }
   }
   for (const p of chunk.props) {
@@ -286,7 +308,11 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
     else if (p.kind === 'crane') {
       const col = [1.2, 1.0, 0.25];
-      for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) B.metal.box(p.x + ox, p.z + oz, y, y + 26, 0.5, 0.5, 0, col);
+      for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) {
+        const lx = p.x + ox, lz = p.z + oz;
+        const ly = Math.min(y, H(lx, lz)) - 0.5;
+        B.metal.box(lx, lz, ly, y + 26, 0.5, 0.5, 0, col);
+      }
       B.metal.box(p.x + 6, p.z, y + 26, y + 28, 22, 1.2, 0, col);
     } else if (p.kind === 'cone') B.props.box(p.x, p.z, y, y + 0.7, 0.2, 0.2, p.yaw, [1, 0.45, 0.1]);
     else if (p.kind === 'barrel') B.props.box(p.x, p.z, y, y + 1.0, 0.35, 0.35, p.yaw, [0.25, 0.4, 0.65]);
@@ -318,16 +344,37 @@ function buildStructures(region, cx, cz, lod, mats, group) {
 }
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+const _ib = new THREE.Box3(), _imin = new THREE.Vector3(), _imax = new THREE.Vector3();
 function instanced(geo, mat, list, H, name, scaleOf, colorOf) {
   const mesh = new THREE.InstancedMesh(geo, mat, list.length);
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  let maxSc = 1;
   list.forEach((p, i) => {
     const sc = scaleOf ? scaleOf(p) : 1;
+    if (sc > maxSc) maxSc = sc;
+    const py = H(p.x, p.z) - 0.1;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+    if (p.z < minZ) minZ = p.z;
+    if (p.z > maxZ) maxZ = p.z;
     _q.setFromAxisAngle(_up, -(p.yaw || 0));
-    _m.compose(_p.set(p.x, H(p.x, p.z) - 0.1, p.z), _q, _s.set(sc, sc, sc));
+    _m.compose(_p.set(p.x, py, p.z), _q, _s.set(sc, sc, sc));
     mesh.setMatrixAt(i, _m);
     if (colorOf) mesh.setColorAt(i, colorOf(p));
   });
   mesh.instanceMatrix.needsUpdate = true;
+  if (list.length > 0) {
+    if (geo.userData && geo.userData.shared) {
+      mesh.frustumCulled = false;
+    } else {
+      const pad = maxSc * 10;
+      _ib.set(_imin.set(minX - pad, minY - 2, minZ - pad), _imax.set(maxX + pad, maxY + pad, maxZ + pad));
+      geo.boundingSphere = _ib.getBoundingSphere(new THREE.Sphere());
+    }
+  }
   mesh.name = name;
   return mesh;
 }

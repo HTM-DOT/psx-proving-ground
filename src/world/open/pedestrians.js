@@ -51,7 +51,7 @@ export function createPedestrians(region, scene, opts = {}) {
   const drawn = [];
   const sepGrid = new Map();
   const _steerOut = [0, 0];
-  const poseMod = { sit: 0, headYaw: 0, rain: 0, limp: 0, ragdoll: 0, ragdollSeed: 0, look: null };
+  const poseMod = { sit: 0, headYaw: 0, rain: 0, limp: 0, ragdoll: 0, ragdollSeed: 0, ragdollTime: 0, idleTime: 0, look: null };
 
   function schedule(res, day) {
     let s = schedules.get(res.id);
@@ -127,7 +127,7 @@ export function createPedestrians(region, scene, opts = {}) {
       mode: 'walk', dist: 0, route: null,
       sit: 0, sitT: 0,
       hp: 100, state: 'normal', // 'normal' | 'stagger' | 'injured' | 'incapacitated'
-      down: 0, fallTime: 0, downYaw: 0, spinVel: 0,
+      down: 0, fallTime: 0, downYaw: 0, spinVel: 0, standBlend: 0,
       vx: 0, vy: 0, vz: 0, airborne: false,
       panic: 0, dodge: 0, wait: 0, rainPose: 0,
       gy: 0, gyT: 0, onRoad: false,
@@ -334,6 +334,23 @@ export function createPedestrians(region, scene, opts = {}) {
         const ang = Math.atan2(dx, dz) - a.yaw;
         wantHead = Math.max(-0.7, Math.min(0.7, Math.atan2(Math.sin(ang), Math.cos(ang))));
       }
+      if (v > 2.5 && a.down <= 0) {
+        const dist = Math.hypot(dx, dz);
+        if (dist < 12 && dist > 0.1) {
+          const approach = (dx * c.vx + dz * c.vz) / (dist * v);
+          if (approach > 0.35 || (!a.onRoad && dist < 6.5)) {
+            const tProj = Math.max(0, (dx * c.vx + dz * c.vz) / (v * v));
+            const missProj = Math.hypot(dx - c.vx * tProj, dz - c.vz * tProj);
+            if (missProj < c.hw + 2.8 || (!a.onRoad && dist < 5.5)) {
+              a.panic = Math.max(a.panic, 4.0);
+              a.fleeX = c.x;
+              a.fleeZ = c.z;
+              a.fleeT = Math.max(a.fleeT, 2.2);
+              if (a.mode === 'rest') { releaseSeat(a); a.restLeft = true; }
+            }
+          }
+        }
+      }
       if (v < 4 || a.dodge > 0 || a.down > 0) continue;
       const t = (dx * c.vx + dz * c.vz) / (v * v);
       if (t < 0 || t > 1.4) continue;
@@ -396,6 +413,7 @@ export function createPedestrians(region, scene, opts = {}) {
     a.dodge = Math.max(0, a.dodge - dt);
     a.panic = Math.max(0, a.panic - dt);
     a.fleeT = Math.max(0, a.fleeT - dt);
+    if (a.standBlend > 0) a.standBlend = Math.max(0, a.standBlend - dt / 0.45);
     const rain = !!(env && env.rain);
     a.rainPose += ((rain && a.mode === 'walk' && a.down <= 0 && a.state !== 'incapacitated' ? 1 : 0) - a.rainPose) * Math.min(1, dt * 6);
 
@@ -420,13 +438,13 @@ export function createPedestrians(region, scene, opts = {}) {
       a.y += a.vy * dt;
       if (a.y <= a.gy) {
         a.y = a.gy;
-        if (a.vy < -1.8) {
+        if (a.vy < -1.1) {
           a.vy = -a.vy * BOUNCE_RESTITUTION;
         } else {
           a.vy = 0;
           a.airborne = false;
         }
-        const f = Math.exp(-dt * 4.2);
+        const f = Math.exp(-dt * 4.5);
         a.vx *= f; a.vz *= f;
         a.spinVel *= Math.exp(-dt * 6);
       } else {
@@ -434,6 +452,32 @@ export function createPedestrians(region, scene, opts = {}) {
         a.vx *= f; a.vz *= f;
         a.downYaw += a.spinVel * dt;
         a.spinVel *= Math.exp(-dt * 2.2);
+      }
+      // Secondary vehicle impacts nudge/push already-downed NPCs instead of ghosting them
+      if (cars && cars.length) {
+        for (let i = 0; i < cars.length; i++) {
+          const c = cars[i];
+          const dx = a.x - c.x, dz = a.z - c.z;
+          if (Math.abs(dx) > 6 || Math.abs(dz) > 6) continue;
+          const co = Math.cos(c.yaw), si = Math.sin(c.yaw);
+          const lx = dx * co - dz * si, lz = dx * si + dz * co;
+          if (Math.abs(lx) < c.hw + R && Math.abs(lz) < c.hl + R) {
+            const ex = c.hw + R - Math.abs(lx), ez = c.hl + R - Math.abs(lz);
+            if (ex < ez) { const s = Math.sign(lx) || 1; a.x += co * s * ex; a.z -= si * s * ex; }
+            else { const s = Math.sign(lz) || 1; a.x += si * s * ez; a.z += co * s * ez; }
+            const v = Math.hypot(c.vx, c.vz);
+            if (v > 0.6) {
+              const dl = Math.hypot(dx, dz) || 1;
+              a.vx = c.vx * 0.65 + (dx / dl) * Math.min(3.5, 0.8 + v * 0.15);
+              a.vz = c.vz * 0.65 + (dz / dl) * Math.min(3.5, 0.8 + v * 0.15);
+              if (v > 3.5 && a.y <= a.gy + 0.1) {
+                a.vy = Math.max(a.vy, Math.min(4.0, 0.6 + v * 0.16));
+                a.airborne = true;
+              }
+              a.spinVel += (a.res.id % 2 ? 1 : -1) * Math.min(2.5, v * 0.12);
+            }
+          }
+        }
       }
       // NPC-03: collide with buildings & parked cars even while flying/sliding on the ground
       if (settle(a)) {
@@ -448,6 +492,7 @@ export function createPedestrians(region, scene, opts = {}) {
       if (a.down <= 0 && a.y <= a.gy + 0.05) {
         a.state = 'injured';
         a.down = 0;
+        a.standBlend = 1;
         a.y = a.gy;
         a.vy = 0;
         a.vx = a.vz = 0;
@@ -478,6 +523,18 @@ export function createPedestrians(region, scene, opts = {}) {
         a.route = route(a.res, a.s, a.k);
         a.dist = 0; a.mode = 'walk'; a.restLeft = false;
         if (!a.route) { a.gone = true; return; }
+      }
+      if (walker) {
+        const dx = a.x - walker.x, dz = a.z - walker.z, d = Math.hypot(dx, dz);
+        if (d < R + 0.35) {
+          const pen = R + 0.35 - d;
+          const nx = d > 1e-4 ? dx / d : Math.sin(a.yaw);
+          const nz = d > 1e-4 ? dz / d : Math.cos(a.yaw);
+          walker.x -= nx * pen;
+          walker.z -= nz * pen;
+          const ang = Math.atan2(dx, dz) - a.yaw;
+          a.headYaw = Math.max(-0.85, Math.min(0.85, Math.atan2(Math.sin(ang), Math.cos(ang))));
+        }
       }
       react(a, cars, walker, env);
       return;
@@ -619,7 +676,7 @@ export function createPedestrians(region, scene, opts = {}) {
             const d = Math.sqrt(d2), pen = (0.7 - d) * 0.5;
             if (pen > 0) { a.x += (dx / d) * pen; a.z += (dz / d) * pen; }
           } else if (d2 < 6.25 && a.panic <= 0 && Math.abs(a.headYaw) < 0.05) {
-            const ang = Math.atan2(-dx, -dz) - a.yaw;
+            const ang = Math.atan2(dx, dz) - a.yaw;
             const rel = Math.atan2(Math.sin(ang), Math.cos(ang));
             if (Math.abs(rel) < 0.9) a.headYaw = rel * 0.4;
           }
@@ -628,7 +685,9 @@ export function createPedestrians(region, scene, opts = {}) {
     }
   }
 
-  // ---- drawing (4 texture variants for torso & head, shared InstancedMesh for other parts) ----
+  // ---- drawing (4 texture variants for torso, head & upper sleeves; shared InstancedMesh for other parts) ----
+  const VARIANT_PARTS = [0, 1, 4, 6]; // torso, head, armUpperL, armUpperR
+  const VARIANT_PART_SET = new Set(VARIANT_PARTS);
   let meshes = null, variantMeshes = null, bodyMats = null, shadowMat = null;
   const variantCounts = [0, 0, 0, 0];
   if (scene) {
@@ -640,9 +699,9 @@ export function createPedestrians(region, scene, opts = {}) {
       bodyMats.push(makeM(atlas ? { vertexColors: true, map: atlas } : { vertexColors: true }));
     }
     shadowMat = makeM({ vertexColors: true, transparent: true, opacity: 0.56, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-    variantMeshes = [[], []]; // index 0 = torso, index 1 = head (4 texture variants each)
-    for (let pIdx = 0; pIdx < 2; pIdx++) {
-      const part = PARTS[pIdx];
+    variantMeshes = VARIANT_PARTS.map(() => []);
+    for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
+      const part = PARTS[VARIANT_PARTS[vp]];
       for (let v = 0; v < VARIANT_COUNT; v++) {
         const m = new THREE.InstancedMesh(partGeometry(part.geo), bodyMats[v], MAX_DRAWN);
         m.setColorAt(0, _c.setRGB(1, 1, 1));
@@ -650,11 +709,11 @@ export function createPedestrians(region, scene, opts = {}) {
         m.frustumCulled = false;
         m.name = 'people-' + part.name + '-v' + v;
         scene.add(m);
-        variantMeshes[pIdx].push(m);
+        variantMeshes[vp].push(m);
       }
     }
     meshes = PARTS.map((part, idx) => {
-      if (idx < 2) return null; // handled by variantMeshes
+      if (VARIANT_PART_SET.has(idx)) return null; // handled by variantMeshes
       const m = new THREE.InstancedMesh(partGeometry(part.geo), part.tint === 'shadow' ? shadowMat : bodyMats[0], MAX_DRAWN);
       m.setColorAt(0, _c.setRGB(1, 1, 1));
       m.count = 0;
@@ -691,18 +750,36 @@ export function createPedestrians(region, scene, opts = {}) {
       const visScale = a.look.scale * (a.fade < 1 ? a.fade * (2 - a.fade) : 1);
       poseMod.look = a.look;
 
+      const sb = !fallen && a.standBlend > 0.001 ? a.standBlend * a.standBlend * (3 - 2 * a.standBlend) : 0;
       if (fallen) {
         const ragBlend = Math.min(1, a.fallTime * 4.5);
         const pitch = -Math.PI / 2 * ragBlend;
         const airH = Math.max(0, a.y - a.gy);
         _e.set(pitch, a.downYaw + Math.PI, 0, 'YXZ');
-        _p.set(a.x, a.gy + airH + 0.16, a.z);
+        _p.set(a.x, a.gy + airH + 0.24, a.z);
         poseMod.sit = 0;
         poseMod.headYaw = 0;
         poseMod.rain = 0;
         poseMod.limp = 0;
         poseMod.ragdoll = ragBlend;
         poseMod.ragdollSeed = a.res.id;
+        poseMod.ragdollTime = a.fallTime;
+        poseMod.idleTime = 0;
+        poseParts(0, 0, local, poseMod);
+      } else if (sb > 0) {
+        // Smooth 0.45 s stand-up interpolation from -90 deg to upright
+        const fallYaw = a.downYaw + Math.PI;
+        const dYaw = Math.atan2(Math.sin(fallYaw - a.yaw), Math.cos(fallYaw - a.yaw));
+        _e.set(-Math.PI / 2 * sb, a.yaw + dYaw * sb, 0, 'YXZ');
+        _p.set(a.x, a.gy + 0.24 * sb, a.z);
+        poseMod.sit = 0;
+        poseMod.headYaw = 0;
+        poseMod.rain = 0;
+        poseMod.limp = 1 - sb;
+        poseMod.ragdoll = sb;
+        poseMod.ragdollSeed = a.res.id;
+        poseMod.ragdollTime = a.fallTime;
+        poseMod.idleTime = 0;
         poseParts(0, 0, local, poseMod);
       } else {
         _e.set(0, a.yaw, 0, 'YXZ');
@@ -714,23 +791,27 @@ export function createPedestrians(region, scene, opts = {}) {
         poseMod.limp = a.state === 'injured' ? 1 : 0;
         poseMod.ragdoll = 0;
         poseMod.ragdollSeed = 0;
+        poseMod.ragdollTime = 0;
+        poseMod.idleTime = simTime + (a.res.id % 17) * 0.73;
         poseParts(a.speed > 0.05 ? a.phase : 0, amp, local, poseMod);
       }
 
       _q.setFromEuler(_e);
       _root.compose(_p, _q, _s.setScalar(visScale));
 
-      // Variant-bucketed torso (0) & head (1)
+      // Variant-bucketed torso (0), head (1), armUpperL (4), armUpperR (6)
       const vId = a.look.variant != null ? a.look.variant : 0;
       const vn = variantCounts[vId]++;
-      for (let pIdx = 0; pIdx < 2; pIdx++) {
+      for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
+        const pIdx = VARIANT_PARTS[vp];
         _m.multiplyMatrices(_root, local[pIdx]);
-        variantMeshes[pIdx][vId].setMatrixAt(vn, _m);
-        variantMeshes[pIdx][vId].setColorAt(vn, _c.setHex(a.look[PARTS[pIdx].tint]));
+        variantMeshes[vp][vId].setMatrixAt(vn, _m);
+        variantMeshes[vp][vId].setColorAt(vn, _c.setHex(a.look[PARTS[pIdx].tint]));
       }
 
-      // Shared InstancedMeshes for limbs, hair, hat, shoes (indices 2..SHADOW_PART_INDEX-1)
-      for (let i = 2; i < SHADOW_PART_INDEX; i++) {
+      // Shared InstancedMeshes for remaining limbs, hair, hat, shoes
+      for (let i = 0; i < SHADOW_PART_INDEX; i++) {
+        if (!meshes[i]) continue;
         _m.multiplyMatrices(_root, local[i]);
         meshes[i].setMatrixAt(n, _m);
         meshes[i].setColorAt(n, _c.setHex(a.look[PARTS[i].tint]));
@@ -740,8 +821,8 @@ export function createPedestrians(region, scene, opts = {}) {
       // Always strictly horizontal on the ground at (a.x, a.gy + 0.04, a.z) under the torso.
       const airH = Math.max(0, a.y - a.gy);
       const airShrink = 1 / (1 + airH * 0.38);
-      if (fallen) {
-        const ragBlend = Math.min(1, a.fallTime * 4.5);
+      if (fallen || sb > 0) {
+        const ragBlend = fallen ? Math.min(1, a.fallTime * 4.5) : sb;
         // Torso lies forward along downYaw when pitched -PI/2; offset shadow slightly under torso center
         const shOff = 0.65 * ragBlend * visScale;
         const shX = a.x + Math.sin(a.downYaw) * shOff;
@@ -762,15 +843,16 @@ export function createPedestrians(region, scene, opts = {}) {
       meshes[SHADOW_PART_INDEX].setColorAt(n, _c.setHex(a.look.shadow));
     }
 
-    for (let pIdx = 0; pIdx < 2; pIdx++) {
+    for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
       for (let v = 0; v < VARIANT_COUNT; v++) {
-        const vm = variantMeshes[pIdx][v];
+        const vm = variantMeshes[vp][v];
         vm.count = variantCounts[v];
         vm.instanceMatrix.needsUpdate = true;
         if (vm.instanceColor) vm.instanceColor.needsUpdate = true;
       }
     }
-    for (let i = 2; i < meshes.length; i++) {
+    for (let i = 0; i < meshes.length; i++) {
+      if (!meshes[i]) continue;
       meshes[i].count = count;
       meshes[i].instanceMatrix.needsUpdate = true;
       if (meshes[i].instanceColor) meshes[i].instanceColor.needsUpdate = true;
@@ -804,7 +886,8 @@ export function createPedestrians(region, scene, opts = {}) {
       for (let i = 0; i < activeList.length; i++) {
         const a = activeList[i];
         if (a.gone || (a.mode === 'rest' && a.down <= 0 && a.state !== 'incapacitated' && a.gyT > 0)) continue;
-        if ((a.res.id + frame) % 3 === 0 || a.down > 0 || a.state === 'incapacitated') {
+        const near = Math.abs(a.x - px) < 45 && Math.abs(a.z - pz) < 45 && Math.hypot(a.x - px, a.z - pz) < 45;
+        if (near || (a.res.id + frame) % 3 === 0 || a.down > 0 || a.state === 'incapacitated') {
           a.gy = ground.getGroundInfo(a.x, a.z).height;
           a.gyT = 1;
         }
@@ -812,10 +895,13 @@ export function createPedestrians(region, scene, opts = {}) {
       render(px, pz);
       return events;
     },
-    /** People standing or walking in the road, for traffic to stop for. */
+    /** People standing, walking, or staggering in the road (excludes settled incapacitated bodies to prevent traffic deadlock). */
     inRoad() {
       const out = [];
-      for (const a of live.values()) if (a.onRoad || a.down > 0 || a.state === 'incapacitated') out.push({ x: a.x, z: a.z });
+      for (const a of live.values()) {
+        if (a.state === 'incapacitated') continue;
+        if (a.onRoad || a.down > 0) out.push({ x: a.x, z: a.z });
+      }
       return out;
     },
     people: () => [...live.values()],

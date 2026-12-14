@@ -131,7 +131,9 @@ import { generateRegion } from './open/region.js';
       vertexColors: true,
       color: 0xffffff
     });
-    return new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.receiveShadow = true;
+    return mesh;
   }
 
   /**
@@ -146,6 +148,8 @@ import { generateRegion } from './open/region.js';
       new THREE.Vector2(0.12 * s, 2.6 * s)
     ];
     const trunk = new THREE.Mesh(new THREE.LatheGeometry(trunkPts, 6), trunkMat);
+    trunk.castShadow = true;
+    trunk.receiveShadow = true;
     g.add(trunk);
 
     const canopyPts = [
@@ -158,6 +162,8 @@ import { generateRegion } from './open/region.js';
       new THREE.Vector2(0.02 * s, 8.6 * s)
     ];
     const canopy = new THREE.Mesh(new THREE.LatheGeometry(canopyPts, 7), foliageMat);
+    canopy.castShadow = true;
+    canopy.receiveShadow = true;
     g.add(canopy);
     return g;
   }
@@ -177,6 +183,8 @@ import { generateRegion } from './open/region.js';
     ];
     const geo = new THREE.LatheGeometry(pts, 7);
     const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
     return mesh;
   }
 
@@ -205,7 +213,10 @@ import { generateRegion } from './open/region.js';
     const postMat = makeMat({ map: tf && tf.gantrySteel ? tf.gantrySteel : null, color: 0x6c747c });
     for (let s = -1; s <= 1; s += 2) {
       const curve = new THREE.LineCurve3(new THREE.Vector3(s * 0.9, 0, 0), new THREE.Vector3(s * 0.9, 3.1, 0));
-      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 2, 0.08, 6, false), postMat));
+      const post = new THREE.Mesh(new THREE.TubeGeometry(curve, 2, 0.08, 6, false), postMat);
+      post.castShadow = true;
+      post.receiveShadow = true;
+      g.add(post);
     }
     const signTex = tf && typeof tf.makeSignTexture === 'function'
       ? tf.makeSignTexture(label, bgHex || '#1e2328', fgHex || '#f0ead6', accentHex || '#e8a838')
@@ -220,6 +231,8 @@ import { generateRegion } from './open/region.js';
     const plateMat = makeMat({ map: signTex, color: 0xffffff });
     const plate = new THREE.Mesh(plateGeo, plateMat);
     plate.position.set(0, 2.65, -0.04);
+    plate.castShadow = true;
+    plate.receiveShadow = true;
     g.add(plate);
     return g;
   }
@@ -748,6 +761,7 @@ import { generateRegion } from './open/region.js';
           polygonOffsetUnits: -6
         }));
         mesh.name = name;
+        mesh.receiveShadow = true;
         group.add(mesh);
       }
 
@@ -776,6 +790,8 @@ import { generateRegion } from './open/region.js';
       const tunnelMat = makeMat({ map: getTiledTex(tf, 'concreteBarrier', 4, 2), color: 0xb2b4ac });
       const tunnelMesh = new THREE.Mesh(tunnelGeo, tunnelMat);
       tunnelMesh.position.set(-4.0, tunnelY - 0.5, -42.0);
+      tunnelMesh.castShadow = true;
+      tunnelMesh.receiveShadow = true;
       group.add(tunnelMesh);
 
       // 4. Concrete Guardrails on Switchbacks & Summit Lookout Wall
@@ -789,12 +805,16 @@ import { generateRegion } from './open/region.js';
         const rail = new THREE.Mesh(createJerseyGuardrailGeo(gd.len), grMat);
         rail.position.set(gx, gy - 0.1, gz);
         rail.rotation.y = Math.atan2(sp.tx, sp.tz);
+        rail.castShadow = true;
+        rail.receiveShadow = true;
         group.add(rail);
       }
 
       const summitWall = new THREE.Mesh(createJerseyGuardrailGeo(28.0), grMat);
       summitWall.position.set(8.0, 17.9, -115.5);
       summitWall.rotation.y = Math.PI * 0.5;
+      summitWall.castShadow = true;
+      summitWall.receiveShadow = true;
       group.add(summitWall);
 
       // 5. Sculpted Cliff Boulders & Low-Poly PSX Pine Trees
@@ -1064,6 +1084,8 @@ import { generateRegion } from './open/region.js';
         const wall = new THREE.Mesh(wallGeo, wallMat);
         wall.position.set(wd.x, 3.8, wd.z);
         wall.rotation.y = wd.yaw;
+        wall.castShadow = true;
+        wall.receiveShadow = true;
         group.add(wall);
 
         // Tire-stack buffers spaced along each wall
@@ -1072,6 +1094,8 @@ import { generateRegion } from './open/region.js';
           const tz = wd.x !== 0 ? k : (wd.z > 0 ? 71.5 : -71.5);
           const stack = new THREE.Mesh(tireStackGeo, tireMat);
           stack.position.set(tx, derbySampleHeight(tx, tz), tz);
+          stack.castShadow = true;
+          stack.receiveShadow = true;
           group.add(stack);
         }
       }
@@ -1100,9 +1124,13 @@ import { generateRegion } from './open/region.js';
         const pc = pillarCoords[i];
         const pMesh = new THREE.Mesh(pillarGeo, pillarMat);
         pMesh.position.set(pc[0], 0, pc[1]);
+        pMesh.castShadow = true;
+        pMesh.receiveShadow = true;
         group.add(pMesh);
         const band = new THREE.Mesh(bandGeo, hazardMat);
         band.position.set(pc[0], 0.9, pc[1]);
+        band.castShadow = true;
+        band.receiveShadow = true;
         group.add(band);
       }
 
@@ -1137,12 +1165,17 @@ import { generateRegion } from './open/region.js';
         const bMesh = new THREE.Mesh(bleacherGeo, bleacherMat);
         bMesh.position.set(cn.x, 4.4, cn.z);
         bMesh.rotation.y = cn.yaw;
+        bMesh.castShadow = true;
+        bMesh.receiveShadow = true;
         group.add(bMesh);
 
         // Tall stadium floodlight tower
         const poleCurve = new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 22.0, 0));
         const tower = new THREE.Group();
-        tower.add(new THREE.Mesh(new THREE.TubeGeometry(poleCurve, 4, 0.34, 6, false), towerMat));
+        const poleMesh = new THREE.Mesh(new THREE.TubeGeometry(poleCurve, 4, 0.34, 6, false), towerMat);
+        poleMesh.castShadow = true;
+        poleMesh.receiveShadow = true;
+        tower.add(poleMesh);
         const headShape = new THREE.Shape();
         headShape.moveTo(-2.6, -0.7);
         headShape.lineTo(2.6, -0.7);
@@ -1152,6 +1185,7 @@ import { generateRegion } from './open/region.js';
         const head = new THREE.Mesh(new THREE.ExtrudeGeometry(headShape, { depth: 0.4, bevelEnabled: false }), lampMat);
         head.position.set(0, 22.0, 0.2);
         head.rotation.x = 0.38;
+        head.castShadow = true;
         tower.add(head);
         tower.position.set(cn.x * 1.06, 4.2, cn.z * 1.06);
         tower.rotation.y = Math.atan2(-cn.x, -cn.z);
@@ -1293,6 +1327,8 @@ import { generateRegion } from './open/region.js';
         for (let sx = -1; sx <= 1; sx += 2) {
           const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.4, h, 1.4), towerMat);
           pillar.position.set(sx * 9.5, h * 0.5, z);
+          pillar.castShadow = true;
+          pillar.receiveShadow = true;
           group.add(pillar);
         }
       }
@@ -1302,6 +1338,7 @@ import { generateRegion } from './open/region.js';
       for (let i = 0; i < ringZ.length; i++) {
         const ring = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.42, 6, 14), ringMat);
         ring.position.set(0, 12.5 - i * 2.2, ringZ[i]);
+        ring.castShadow = true;
         group.add(ring);
       }
 
@@ -1318,6 +1355,8 @@ import { generateRegion } from './open/region.js';
       // End catch wall
       const catchWall = new THREE.Mesh(new THREE.BoxGeometry(96, 4.5, 4.4), hazMat);
       catchWall.position.set(0, 2.25, 168);
+      catchWall.castShadow = true;
+      catchWall.receiveShadow = true;
       group.add(catchWall);
 
       scene.add(group);

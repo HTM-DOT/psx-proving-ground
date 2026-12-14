@@ -203,8 +203,12 @@ import { clamp, lerp } from '../shared/math.js';
     let fireClock = 0;
     let fireLightX = 0, fireLightY = 1, fireLightZ = 0;
 
-    const MAX_PUFFS = 340;
+    const MAX_NORMAL_PUFFS = 240;
+    const MAX_ADDITIVE_PUFFS = 100;
+    const MAX_PUFFS = MAX_NORMAL_PUFFS + MAX_ADDITIVE_PUFFS;
     const puffs = [];
+    const normalPuffs = [];
+    const additivePuffs = [];
     const textureByKind = {
       smoke: texTireSmoke,
       dust: texDirtDust,
@@ -219,23 +223,24 @@ import { clamp, lerp } from '../shared/math.js';
       mudSplash: texMudSplash
     };
 
-    for (let i = 0; i < MAX_PUFFS; i++) {
+    function createPooledPuff(isAdditive) {
       const mat = new THREE.MeshBasicMaterial({
-        map: texTireSmoke,
+        map: isAdditive ? texFireCore : texTireSmoke,
         transparent: true,
         opacity: 0.0,
         depthWrite: false,
+        blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
         side: THREE.DoubleSide
       });
       const mesh = new THREE.Mesh(puffGeo, mat);
       mesh.visible = false;
       mesh.frustumCulled = false;
       group.add(mesh);
-      puffs.push({
+      const entry = {
         mesh: mesh,
         mat: mat,
         active: false,
-        kind: 'smoke',
+        kind: isAdditive ? 'fireCore' : 'smoke',
         x: 0, y: 0, z: 0,
         vx: 0, vy: 0, vz: 0,
         buoyancy: 0.8,
@@ -249,9 +254,15 @@ import { clamp, lerp } from '../shared/math.js';
         peakAlpha: 0.72,
         life: 0,
         maxLife: 1.4
-      });
+      };
+      puffs.push(entry);
+      return entry;
     }
-    let puffCursor = 0;
+
+    for (let i = 0; i < MAX_NORMAL_PUFFS; i++) normalPuffs.push(createPooledPuff(false));
+    for (let i = 0; i < MAX_ADDITIVE_PUFFS; i++) additivePuffs.push(createPooledPuff(true));
+    let normalCursor = 0;
+    let additiveCursor = 0;
 
     const MAX_SPARKS = 96;
     const sparks = [];
@@ -270,8 +281,14 @@ import { clamp, lerp } from '../shared/math.js';
     let sparkCursor = 0;
 
     function spawnPuff(kind, x, y, z, vx, vy, vz, startSize, endSize, maxLife, peakAlpha, buoyancy, drag, curlAmp, additive) {
-      const p = puffs[puffCursor];
-      puffCursor = (puffCursor + 1) % MAX_PUFFS;
+      let p;
+      if (additive) {
+        p = additivePuffs[additiveCursor];
+        additiveCursor = (additiveCursor + 1) % MAX_ADDITIVE_PUFFS;
+      } else {
+        p = normalPuffs[normalCursor];
+        normalCursor = (normalCursor + 1) % MAX_NORMAL_PUFFS;
+      }
       p.active = true;
       p.kind = kind;
       p.x = x; p.y = y; p.z = z;
@@ -288,9 +305,7 @@ import { clamp, lerp } from '../shared/math.js';
       p.spin = Math.random() * Math.PI * 2;
       p.spinRate = (Math.random() - 0.5) * 1.9;
       p.mat.map = textureByKind[kind] || texTireSmoke;
-      p.mat.blending = additive ? THREE.AdditiveBlending : THREE.NormalBlending;
       p.mat.opacity = 0.01;
-      p.mat.needsUpdate = true;
       p.mesh.position.set(x, y, z);
       p.mesh.scale.set(startSize, startSize, 1);
       p.mesh.visible = true;
@@ -613,7 +628,20 @@ import { clamp, lerp } from '../shared/math.js';
     const _spinQuat = new THREE.Quaternion();
     const _zAxis = new THREE.Vector3(0, 0, 1);
 
-    function step(dt, camera) {
+    function sampleFloorY(track, x, z) {
+      if (!track) return 0;
+      if (typeof track.sampleHeight === 'function') {
+        const h = track.sampleHeight(x, z);
+        return Number.isFinite(h) ? h : 0;
+      }
+      if (typeof track.getGroundInfo === 'function') {
+        const gi = track.getGroundInfo(x, z);
+        return (gi && Number.isFinite(gi.height)) ? gi.height : 0;
+      }
+      return 0;
+    }
+
+    function step(dt, camera, track) {
       const hasCam = camera && camera.quaternion;
       if (hasCam) {
         _camQuat.copy(camera.quaternion);
@@ -640,8 +668,9 @@ import { clamp, lerp } from '../shared/math.js';
         p.x += (p.vx + Math.cos(curlT) * p.curlAmp) * dt;
         p.y += p.vy * dt;
         p.z += (p.vz + Math.sin(curlT) * p.curlAmp) * dt;
-        if (p.y < 0.14) {
-          p.y = 0.14;
+        const puffFloor = sampleFloorY(track, p.x, p.z) + 0.14;
+        if (p.y < puffFloor) {
+          p.y = puffFloor;
           p.vy = Math.max(0.1, p.vy * 0.3);
         }
 
@@ -676,8 +705,9 @@ import { clamp, lerp } from '../shared/math.js';
         sp.x += sp.vx * dt;
         sp.y += sp.vy * dt;
         sp.z += sp.vz * dt;
-        if (sp.y < 0.05) {
-          sp.y = 0.05;
+        const sparkFloor = sampleFloorY(track, sp.x, sp.z) + 0.05;
+        if (sp.y < sparkFloor) {
+          sp.y = sparkFloor;
           sp.vy = Math.abs(sp.vy) * 0.35;
           sp.vx *= 0.72;
           sp.vz *= 0.72;
@@ -973,6 +1003,7 @@ import { clamp, lerp } from '../shared/math.js';
     const _fwd = new THREE.Vector3();
     const _right = new THREE.Vector3();
     const _lookPt = new THREE.Vector3();
+    let lastTimeText = '';
 
     function stepReplay(dt, keys, camera, allSims) {
       if (!active) return;
@@ -986,7 +1017,11 @@ import { clamp, lerp } from '../shared/math.js';
 
       const curSec = (cursorFloat / 30.0).toFixed(1).padStart(4, '0');
       const totSec = (Math.max(0, totalFrames - 1) / 30.0).toFixed(1).padStart(4, '0');
-      timeLbl.textContent = curSec + 'S / ' + totSec + 'S';
+      const nextTimeText = curSec + 'S / ' + totSec + 'S';
+      if (nextTimeText !== lastTimeText) {
+        lastTimeText = nextTimeText;
+        timeLbl.textContent = nextTimeText;
+      }
 
       applySnapshotToVisuals(cursorFloat, allSims);
 

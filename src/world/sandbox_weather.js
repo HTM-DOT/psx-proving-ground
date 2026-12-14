@@ -138,6 +138,11 @@ import { registry } from '../registry.js';
     function apply(weatherId) {
       const p = WEATHER_PRESETS[weatherId] || WEATHER_PRESETS.day;
       current = p;
+      if (indoorMode) {
+        if (scene) scene.userData.weatherPreset = p.id;
+        rainCanvas.style.display = 'none';
+        return p;
+      }
       if (scene) {
         if (scene.background && scene.background.setHex) scene.background.setHex(p.sky);
         else scene.background = new THREE.Color(p.sky);
@@ -177,8 +182,10 @@ import { registry } from '../registry.js';
 
     let indoorMode = false;
     function setIndoorMode(on) {
+      const wasIndoor = indoorMode;
       indoorMode = !!on;
       rainCanvas.style.display = (current.rain && !indoorMode) ? 'block' : 'none';
+      if (wasIndoor && !indoorMode && current) apply(current.id);
     }
 
     function update(dt, speedKmh) {

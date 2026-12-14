@@ -19,17 +19,21 @@ const SOLID_PROPS = {
 const STREET_RADIUS = 150; // street furniture and parked cars: only near the player
 const NOT_IN_THE_WAY = { manhole: 1, ac: 1 };
 
+const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+const COLLIDER_RADIUS_SQ = COLLIDER_RADIUS * COLLIDER_RADIUS;
+
 /**
  * @param {any} region @param {import('three').Object3D} parent @param {any} mats
  * @param {{lod0Radius?: number, lod1Radius?: number, buildsPerUpdate?: number}} [opts]
  */
 export function createStreamer(region, parent, mats, opts = {}) {
   const lod0 = opts.lod0Radius || 480;
-  const lod1 = opts.lod1Radius || 1580;
+  const lod1 = opts.lod1Radius || 1280;
   const perUpdate = opts.buildsPerUpdate || 3;
   const LOD0_HYST = 48;
   const loaded = new Map(); // intKey -> {cx, cz, lod, group}
   const colliders = [];
+  const colliderPool = [];
   let lastFill = null;
   const H = region.ground.sampleHeight;
   const chunkKey = (cx, cz) => ((cx + 64) << 8) | (cz + 64);
@@ -39,6 +43,13 @@ export function createStreamer(region, parent, mats, opts = {}) {
   const dropKeys = [];
   const farColliders = [];
   const farPool = [];
+  function pushCollider(cx, cz, cy, hy, hx, hz, yaw, solid, label) {
+    const idx = colliders.length;
+    let obj = colliderPool[idx];
+    if (!obj) { obj = { cx: 0, cz: 0, cy: 0, hy: 0, hx: 0, hz: 0, yaw: 0, solid: true, label: '' }; colliderPool[idx] = obj; }
+    obj.cx = cx; obj.cz = cz; obj.cy = cy; obj.hy = hy; obj.hx = hx; obj.hz = hz; obj.yaw = yaw; obj.solid = solid; obj.label = label;
+    colliders.push(obj);
+  }
   function pushFar(cx, cz, cy, hy, hx, hz, yaw, solid, label) {
     const idx = farColliders.length;
     let obj = farPool[idx];
@@ -81,17 +92,22 @@ export function createStreamer(region, parent, mats, opts = {}) {
     for (let cx = pcx - r; cx <= pcx + r; cx++) for (let cz = pcz - r; cz <= pcz + r; cz++) {
       const c = region.lots.get(cx, cz);
       if (!c) continue;
-      for (const b of c.buildings) {
-        if (Math.hypot(b.x - x, b.z - z) > COLLIDER_RADIUS) continue;
+      for (let i = 0; i < c.buildings.length; i++) {
+        const b = c.buildings[i];
+        const dx = b.x - x, dz = b.z - z;
+        if (dx * dx + dz * dz > COLLIDER_RADIUS_SQ) continue;
         const ground = H(b.x, b.z);
         const base = ground - 2, top = ground + b.h + (b.kind === 'silo' ? 3 : 0);
-        colliders.push({ cx: b.x, cz: b.z, cy: (base + top) / 2, hy: (top - base) / 2, hx: b.hx, hz: b.hz, yaw: -b.yaw, solid: true, label: b.kind });
+        pushCollider(b.x, b.z, (base + top) / 2, (top - base) / 2, b.hx, b.hz, -b.yaw, true, b.kind);
       }
-      for (const p of c.props) {
+      for (let i = 0; i < c.props.length; i++) {
+        const p = c.props[i];
         const sp = SOLID_PROPS[p.kind];
-        if (!sp || Math.hypot(p.x - x, p.z - z) > COLLIDER_RADIUS) continue;
+        if (!sp) continue;
+        const dx = p.x - x, dz = p.z - z;
+        if (dx * dx + dz * dz > COLLIDER_RADIUS_SQ) continue;
         const ground = H(p.x, p.z);
-        colliders.push({ cx: p.x, cz: p.z, cy: ground + sp.h / 2, hy: sp.h / 2, hx: sp.hx, hz: sp.hz, yaw: -(p.yaw || 0), solid: true, label: p.kind });
+        pushCollider(p.x, p.z, ground + sp.h / 2, sp.h / 2, sp.hx, sp.hz, -(p.yaw || 0), true, p.kind);
       }
     }
     // street furniture: solid things stop cars too, the rest (benches, bins) only people
@@ -99,21 +115,24 @@ export function createStreamer(region, parent, mats, opts = {}) {
       const S = streetscape(region), rs = Math.ceil(STREET_RADIUS / SIZE);
       for (let cx = pcx - rs; cx <= pcx + rs; cx++) for (let cz = pcz - rs; cz <= pcz + rs; cz++) {
         const ch = S.chunk(cx, cz);
-        for (const p of ch.props) {
+        for (let i = 0; i < ch.props.length; i++) {
+          const p = ch.props[i];
           if (NOT_IN_THE_WAY[p.kind] || Math.abs(p.x - x) > STREET_RADIUS || Math.abs(p.z - z) > STREET_RADIUS) continue;
           const sz = PROP_SIZE[p.kind] || { r: 0.4 };
           const h = sz.h || 1.0, gy = H(p.x, p.z) + ROAD_LIFT;
           const hx = sz.r != null ? sz.r * (p.s || 1) : sz.hx, hz = sz.r != null ? hx : sz.hz;
-          colliders.push({ cx: p.x, cz: p.z, cy: gy + h / 2, hy: h / 2, hx, hz, yaw: -(p.yaw || 0), solid: !!sz.solid, label: p.kind });
+          pushCollider(p.x, p.z, gy + h / 2, h / 2, hx, hz, -(p.yaw || 0), !!sz.solid, p.kind);
         }
-        for (const c of ch.parked) {
+        for (let i = 0; i < ch.parked.length; i++) {
+          const c = ch.parked[i];
           if (Math.abs(c.x - x) > STREET_RADIUS || Math.abs(c.z - z) > STREET_RADIUS) continue;
           const sz = PROP_SIZE.parked, gy = H(c.x, c.z);
-          colliders.push({ cx: c.x, cz: c.z, cy: gy + sz.h / 2, hy: sz.h / 2, hx: sz.hx, hz: sz.hz, yaw: c.yaw, solid: true, label: 'parked' });
+          pushCollider(c.x, c.z, gy + sz.h / 2, sz.h / 2, sz.hx, sz.hz, c.yaw, true, 'parked');
         }
       }
     }
-    lastFill = { x, z };
+    if (!lastFill) lastFill = { x, z };
+    else { lastFill.x = x; lastFill.z = z; }
   }
 
   function update(x, z, heading) {
@@ -160,9 +179,11 @@ export function createStreamer(region, parent, mats, opts = {}) {
       }
     }
     if (todo.length > 1) todo.sort((a, b) => a.score - b.score);
-    const budget = hasNearMissing ? Math.max(perUpdate, 10) : perUpdate;
-    const limit = Math.min(budget, todo.length);
-    for (let i = 0; i < limit; i++) {
+    const budgetMs = hasNearMissing ? 5.0 : 3.0;
+    const maxBuilds = Math.min(todo.length, hasNearMissing ? Math.min(Math.max(perUpdate, 2), 3) : Math.min(perUpdate, 2));
+    const t0 = nowMs();
+    for (let i = 0; i < maxBuilds; i++) {
+      if (i > 0 && nowMs() - t0 >= budgetMs) break;
       const w = todo[i];
       const group = buildChunk(region, w.cx, w.cz, w.lod, mats);
       const old = loaded.get(w.key);

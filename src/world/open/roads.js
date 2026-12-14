@@ -82,6 +82,14 @@ export function generateRoads(terrain, seed) {
     for (let i = 1; i < n; i++) out.push({ x: a.x + (b.x - a.x) * i / n, z: a.z + (b.z - a.z) * i / n });
     return out;
   };
+  const subdivMax = (a, b, maxLen) => {
+    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    if (len <= 40) return [];
+    const n = Math.ceil(len / maxLen);
+    const out = [];
+    for (let i = 1; i < n; i++) out.push({ x: a.x + (b.x - a.x) * i / n, z: a.z + (b.z - a.z) * i / n });
+    return out;
+  };
 
   // ---- settlements --------------------------------------------------------------------
   const settlements = [{ name: name('City'), kind: 'metro', x: 0, z: 0, radius: 1500 }];
@@ -127,8 +135,14 @@ export function generateRoads(terrain, seed) {
     for (let j = 0; j < gz.length; j++) {
       const n = grid[i][j];
       if (!n) continue;
-      if (i + 1 < gx.length && grid[i + 1][j]) addEdge(n, grid[i + 1][j], avenueZ.has(j) ? 'avenue' : 'street');
-      if (j + 1 < gz.length && grid[i][j + 1]) addEdge(n, grid[i][j + 1], avenueX.has(i) ? 'avenue' : 'street');
+      if (i + 1 < gx.length && grid[i + 1][j]) {
+        const nb = grid[i + 1][j];
+        addEdge(n, nb, avenueZ.has(j) ? 'avenue' : 'street', subdivMax(n, nb, 36));
+      }
+      if (j + 1 < gz.length && grid[i][j + 1]) {
+        const nb = grid[i][j + 1];
+        addEdge(n, nb, avenueX.has(i) ? 'avenue' : 'street', subdivMax(n, nb, 36));
+      }
     }
   }
 
@@ -215,7 +229,7 @@ export function generateRoads(terrain, seed) {
     const ang = rng() * Math.PI;
     const dx = Math.cos(ang), dz = Math.sin(ang);
     const ends = [-1, 1].map((s) => addNode(v.x + dx * 260 * s, v.z + dz * 260 * s));
-    for (const e of ends) if (lineOnLand(c, e)) addEdge(c, e, 'street', subdiv(c, e, 40));
+    for (const e of ends) if (lineOnLand(c, e)) addEdge(c, e, 'street', subdivMax(c, e, 36));
     const crosses = 2 + Math.floor(rng() * 3);
     for (let k = 0; k < crosses; k++) {
       const off = (k / (crosses - 1) - 0.5) * 360;
@@ -225,7 +239,7 @@ export function generateRoads(terrain, seed) {
       const m = hit && hit.dist < 40 ? splitAt(hit.edge, hit.i) : c;
       for (const s of [-1, 1]) {
         const e = addNode(mx - dz * 150 * s, mz + dx * 150 * s);
-        if (lineOnLand(m, e)) addEdge(m, e, 'street', subdiv(m, e, 40));
+        if (lineOnLand(m, e)) addEdge(m, e, 'street', subdivMax(m, e, 36));
       }
     }
     return c;

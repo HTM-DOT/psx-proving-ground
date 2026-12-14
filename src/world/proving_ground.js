@@ -420,6 +420,22 @@ import { clamp, smoothstep } from '../shared/math.js';
     return new THREE.MeshLambertMaterial(opts || {});
   }
 
+  function applyShadows(obj, cast, receive) {
+    if (!obj) return obj;
+    if (obj.isMesh) {
+      obj.castShadow = !!cast;
+      obj.receiveShadow = !!receive;
+    } else if (typeof obj.traverse === 'function') {
+      obj.traverse(function (child) {
+        if (child && child.isMesh) {
+          child.castShadow = !!cast;
+          child.receiveShadow = !!receive;
+        }
+      });
+    }
+    return obj;
+  }
+
   /**
    * Generates a displaced BufferGeometry grid directly sampled from getGroundInfo(x, z)
    * so the rendered suspension strip matches physics heights exactly.
@@ -482,6 +498,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.name = 'suspension_strip_surface';
+    mesh.receiveShadow = true;
     return mesh;
   }
 
@@ -594,7 +611,9 @@ import { clamp, smoothstep } from '../shared/math.js';
         polygonOffsetFactor: -3,
         polygonOffsetUnits: -6
       });
-      group.add(new THREE.Mesh(g, m));
+      const mesh = new THREE.Mesh(g, m);
+      mesh.receiveShadow = true;
+      group.add(mesh);
     }
 
     addRibbon(asphaltPos, asphaltUv, texFactory.cloneTiled(texFactory.asphalt, 1, 1), 0xffffff);
@@ -628,7 +647,9 @@ import { clamp, smoothstep } from '../shared/math.js';
     curbGeo.setAttribute('position', new THREE.Float32BufferAttribute(curbPos, 3));
     curbGeo.setAttribute('uv', new THREE.Float32BufferAttribute(curbUv, 2));
     curbGeo.computeVertexNormals();
-    group.add(new THREE.Mesh(curbGeo, makeMat({ map: texFactory.cloneTiled(texFactory.curbRedWhite, 1, 1), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 })));
+    const curbMesh = new THREE.Mesh(curbGeo, makeMat({ map: texFactory.cloneTiled(texFactory.curbRedWhite, 1, 1), polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -8 }));
+    curbMesh.receiveShadow = true;
+    group.add(curbMesh);
 
     return group;
   }
@@ -1115,6 +1136,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     });
     const floorMesh = new THREE.Mesh(floorGeo, floorMat);
     floorMesh.name = 'grid_floor';
+    floorMesh.receiveShadow = true;
     group.add(floorMesh);
 
     // 2. High-Speed North-South Asphalt Straight (x in [-11, 11], z in [-95, 95])
@@ -1129,6 +1151,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     const straightMesh = new THREE.Mesh(straightGeo, straightMat);
     straightMesh.position.set(0, 0.06, 0);
     straightMesh.name = 'high_speed_straight';
+    straightMesh.receiveShadow = true;
     group.add(straightMesh);
 
     // 3. Outer Mixed Asphalt / Dirt Loop + Apex Curbs
@@ -1144,24 +1167,24 @@ import { clamp, smoothstep } from '../shared/math.js';
     curbProfile.closePath();
     const curbGeo = new THREE.ExtrudeGeometry(curbProfile, { depth: 116, bevelEnabled: false, steps: 16 });
     const curbMat = makeMat({ map: tf.cloneTiled(tf.curbRedWhite, 1, 24) });
-    const suspCurbL = new THREE.Mesh(curbGeo, curbMat);
+    const suspCurbL = applyShadows(new THREE.Mesh(curbGeo, curbMat), true, true);
     suspCurbL.position.set(SUSP_X_MIN - 0.35, 0, -58.0);
-    const suspCurbR = new THREE.Mesh(curbGeo, curbMat);
+    const suspCurbR = applyShadows(new THREE.Mesh(curbGeo, curbMat), true, true);
     suspCurbR.position.set(SUSP_X_MAX + 0.35, 0, -58.0);
     group.add(suspCurbL, suspCurbR);
 
     // Suspension strip sign board
-    group.add(buildDistanceMarker(tf, SUSP_X_MID, 60.5, 'SUSPENSION'));
+    group.add(applyShadows(buildDistanceMarker(tf, SUSP_X_MID, 60.5, 'SUSPENSION'), true, true));
 
     // 5. Jump Ramp + Landing Deck Complex
-    group.add(buildJumpRampGroup(tf));
+    group.add(applyShadows(buildJumpRampGroup(tf), true, true));
 
     // 6. Heavy North Crash Wall at z = -95
-    group.add(buildCrashWall(tf));
+    group.add(applyShadows(buildCrashWall(tf), true, true));
 
     // 7. Overhead Steel Telemetry Gantries
-    group.add(buildOverheadGantry(tf, -48.0, 'IMPACT ZONE'));
-    group.add(buildOverheadGantry(tf, 58.0, 'TEST TRACK'));
+    group.add(applyShadows(buildOverheadGantry(tf, -48.0, 'IMPACT ZONE'), true, true));
+    group.add(applyShadows(buildOverheadGantry(tf, 58.0, 'TEST TRACK'), true, true));
 
     // 8. Painted Distance Marker Boards (50m, 100m, 150m from crash wall at z = -95)
     const markers = [
@@ -1170,24 +1193,24 @@ import { clamp, smoothstep } from '../shared/math.js';
       { z: 55.0, label: '150m' }
     ];
     for (let i = 0; i < markers.length; i++) {
-      group.add(buildDistanceMarker(tf, -13.0, markers[i].z, markers[i].label));
-      group.add(buildDistanceMarker(tf, 13.0, markers[i].z, markers[i].label));
+      group.add(applyShadows(buildDistanceMarker(tf, -13.0, markers[i].z, markers[i].label), true, true));
+      group.add(applyShadows(buildDistanceMarker(tf, 13.0, markers[i].z, markers[i].label), true, true));
     }
 
     // 9. Side-Impact Steel Pillars & Slalom Bollards
-    group.add(buildImpactPillar(tf, 15.0, -20.0));
-    group.add(buildImpactPillar(tf, 15.0, -4.0));
-    group.add(buildImpactPillar(tf, 15.0, 12.0));
+    group.add(applyShadows(buildImpactPillar(tf, 15.0, -20.0), true, true));
+    group.add(applyShadows(buildImpactPillar(tf, 15.0, -4.0), true, true));
+    group.add(applyShadows(buildImpactPillar(tf, 15.0, 12.0), true, true));
 
-    group.add(buildSlalomBollard(tf, -17.0, 8.0));
-    group.add(buildSlalomBollard(tf, -17.0, 22.0));
-    group.add(buildSlalomBollard(tf, -17.0, 36.0));
+    group.add(applyShadows(buildSlalomBollard(tf, -17.0, 8.0), true, true));
+    group.add(applyShadows(buildSlalomBollard(tf, -17.0, 22.0), true, true));
+    group.add(applyShadows(buildSlalomBollard(tf, -17.0, 36.0), true, true));
 
     // 10. Telemetry Observation Tower Landmark
-    group.add(buildTelemetryTower(tf));
+    group.add(applyShadows(buildTelemetryTower(tf), true, true));
 
     // 11. Perimeter Jersey Barriers
-    group.add(buildPerimeterBarriers(tf));
+    group.add(applyShadows(buildPerimeterBarriers(tf), true, true));
 
     scene.add(group);
 

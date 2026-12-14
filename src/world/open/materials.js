@@ -149,7 +149,7 @@ export function paintMultiLaneAsphalt(kind = 'avenue', size = 256) {
     }
   }
   const S = (v) => Math.max(1, Math.round((v * size) / 256));
-  const lineW = S(2);
+  const lineW = S(4);
   const white = [226, 224, 214];
   const yellow = [222, 182, 58];
   const paintLine = (x0, y0, w, h, col) => {
@@ -591,11 +591,19 @@ function texFromImg(img, repeat) {
   c.width = img.w; c.height = img.h;
   c.getContext('2d').putImageData(new ImageData(img.data, img.w, img.h), 0, 0);
   const t = new THREE.CanvasTexture(c);
+  const p = registry.PSXPipeline;
+  const maxAniso = (p && typeof p.getMaxAnisotropy === 'function') ? p.getMaxAnisotropy() : 8;
   t.magFilter = THREE.NearestFilter;
-  t.minFilter = repeat ? THREE.NearestMipmapNearestFilter : THREE.NearestFilter;
+  t.minFilter = repeat ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter;
   t.generateMipmaps = !!repeat;
-  if (repeat) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
-  else { t.wrapS = THREE.ClampToEdgeWrapping; t.wrapT = THREE.ClampToEdgeWrapping; }
+  if (repeat) {
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = Math.min(8, maxAniso);
+  } else {
+    t.wrapS = THREE.ClampToEdgeWrapping;
+    t.wrapT = THREE.ClampToEdgeWrapping;
+  }
   own.add(t);
   return t;
 }
@@ -634,12 +642,13 @@ export function createOpenMaterials(tf) {
   mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
   // atlas: repeats across (u) inside one shop type's row; rows never bleed into each other (no mipmaps)
   const shopTex = texFromImg(paintStorefrontAtlas(), true);
-  if (shopTex) { shopTex.wrapT = THREE.ClampToEdgeWrapping; shopTex.generateMipmaps = false; shopTex.minFilter = THREE.NearestFilter; }
-  mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010 });
-  mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a });
-  mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc });
-  mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 64, 64), false), ...vc });
-  mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a });
+  if (shopTex) { shopTex.wrapT = THREE.ClampToEdgeWrapping; shopTex.generateMipmaps = false; shopTex.minFilter = THREE.NearestFilter; shopTex.anisotropy = 1; }
+  const facadeOverlayOffset = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
+  mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010, ...facadeOverlayOffset });
+  mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a, ...facadeOverlayOffset });
+  mats.doorHouse = makeMat({ map: texFromImg(paintDoor('house'), false), ...vc, ...facadeOverlayOffset });
+  mats.doorGarage = makeMat({ map: texFromImg(paintDoor('garage', 64, 64), false), ...vc, ...facadeOverlayOffset });
+  mats.doorLobby = makeMat({ map: texFromImg(paintDoor('lobby'), false), ...vc, emissive: 0x14100a, ...facadeOverlayOffset });
   mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile'), true), ...vc, fog: false, side: THREE.DoubleSide });
   mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood'), true), ...vc, fog: false, side: THREE.DoubleSide });
   mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet'), true), ...vc, fog: false, side: THREE.DoubleSide });

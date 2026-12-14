@@ -83,7 +83,6 @@ export function createMinimap(region, hudRoot, opts = {}) {
   const mini = document.createElement('canvas');
   mini.id = 'psx-minimap';
   mini.width = mini.height = size * 2; // crisp on high-dpi screens
-  mini.style.width = mini.style.height = size + 'px';
   hudRoot.appendChild(mini);
   const mctx = mini.getContext('2d');
 
@@ -99,7 +98,9 @@ export function createMinimap(region, hudRoot, opts = {}) {
   full.appendChild(hint);
   hudRoot.appendChild(full);
   const fctx = fcanvas.getContext('2d');
-  let last = { x: 0, z: 0, yaw: 0 };
+  const last = { x: 0, z: 0, yaw: 0 };
+  let lastDrawMs = -1;
+  let lastDrawnX = 1e9, lastDrawnZ = 1e9, lastDrawnYaw = 1e9;
 
   function arrow(ctx, x, y, s) {
     ctx.beginPath(); ctx.moveTo(x, y - s); ctx.lineTo(x + s * 0.7, y + s * 0.8); ctx.lineTo(x, y + s * 0.35); ctx.lineTo(x - s * 0.7, y + s * 0.8); ctx.closePath();
@@ -114,7 +115,12 @@ export function createMinimap(region, hudRoot, opts = {}) {
   }
 
   function update(x, z, yaw) {
-    last = { x, z, yaw };
+    last.x = x; last.z = z; last.yaw = yaw;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const moved = Math.abs(x - lastDrawnX) > 0.5 || Math.abs(z - lastDrawnZ) > 0.5 || Math.abs(yaw - lastDrawnYaw) > 0.025;
+    if (lastDrawMs >= 0 && (now - lastDrawMs < 80) && !moved) return;
+    if (lastDrawMs >= 0 && (now - lastDrawMs < 75)) return;
+    lastDrawMs = now; lastDrawnX = x; lastDrawnZ = z; lastDrawnYaw = yaw;
     const W = mini.width, R = W / 2;
     const k = W / view; // canvas px per metre
     const p = worldToMap(x, z, MAP_PX), artPerM = MAP_PX / (2 * HALF);

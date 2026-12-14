@@ -98,7 +98,7 @@ function buildFronts(region, cx, cz, mats, group) {
     const F = [nx, 0, nz];
     const house = b.kind === 'house';
     const noCurb = house || d.use === 'station' || d.use === 'barn' || d.use === 'garage' || d.edge == null;
-    const gy = H(d.x + nx * 0.6, d.z + nz * 0.6) + (noCurb ? 0 : ROAD_LIFT + CURB);
+    const gy = house ? H(b.x, b.z) : H(d.x + nx * 0.6, d.z + nz * 0.6) + (noCurb ? 0 : ROAD_LIFT + CURB);
     if (d.use === 'shop') {
       const T = SHOP_TYPES[d.shop.type];
       const w = b.hx - 0.3;
@@ -124,9 +124,10 @@ function buildFronts(region, cx, cz, mats, group) {
       }
     } else if (house) {
       const fy = gy + 0.35; // the house stands on a 35 cm foundation: a porch deck and two steps up to the door
+      const porchGround = Math.min(gy, H(fx + nx * 0.75, fz + nz * 0.75), H(fx + nx * 1.75, fz + nz * 1.75));
       dHouse.face(at(-0.5, 0.09, fy), at(0.5, 0.09, fy), at(0.5, 0.09, fy + 2.1), at(-0.5, 0.09, fy + 2.1), F, WHITE);
-      trim.box(fx + nx * 0.75, fz + nz * 0.75, gy - 0.1, fy, 1.3, 0.75, b.yaw, [0.66, 0.64, 0.6], 0.5); // porch deck
-      trim.box(fx + nx * 1.75, fz + nz * 1.75, gy - 0.1, gy + 0.17, 0.7, 0.25, b.yaw, [0.62, 0.6, 0.56], 0.5); // step
+      trim.box(fx + nx * 0.75, fz + nz * 0.75, porchGround - 0.3, fy, 1.3, 0.75, b.yaw, [0.66, 0.64, 0.6], 0.5); // porch deck
+      trim.box(fx + nx * 1.75, fz + nz * 1.75, porchGround - 0.3, gy + 0.17, 0.7, 0.25, b.yaw, [0.62, 0.6, 0.56], 0.5); // step
       trim.box(fx + nx * 0.8, fz + nz * 0.8, fy + 2.4, fy + 2.5, 1.45, 0.85, b.yaw, [0.85, 0.83, 0.78], 0.5); // porch roof
       for (const sg of [-1, 1]) trim.box(fx + c * sg * 1.25 + nx * 1.45, fz + s * sg * 1.25 + nz * 1.45, fy, fy + 2.4, 0.06, 0.06, b.yaw, [0.94, 0.94, 0.9]);
       lamps.box(fx + c * 0.75 + nx * 0.12, fz + s * 0.75 + nz * 0.12, fy + 1.8, fy + 2.0, 0.06, 0.06, b.yaw, [1.5, 1.35, 0.9]);
@@ -231,11 +232,29 @@ class Merge {
   }
 }
 
+let _lod1TreeGeo = null;
+function lod1TreeGeometry() {
+  if (_lod1TreeGeo) return _lod1TreeGeo;
+  const b = new Bucket();
+  const lo = [0.28, 0.44, 0.2], hi = [0.36, 0.56, 0.26];
+  // 2 crossed quads (4 tris total) matching street tree height (~5.8 m)
+  for (const yaw of [0, Math.PI / 2]) {
+    const c = Math.cos(yaw) * 1.65, s = Math.sin(yaw) * 1.65;
+    const a = b.v(-c, 1.0, -s, 0, 0, lo), d = b.v(c, 1.0, s, 1, 0, lo);
+    const e = b.v(c * 0.35, 5.8, s * 0.35, 1, 1, hi), f = b.v(-c * 0.35, 5.8, -s * 0.35, 0, 1, hi);
+    b.quad(a, d, e, f, -s, 0, c);
+  }
+  _lod1TreeGeo = b.geometry();
+  _lod1TreeGeo.userData.shared = true;
+  return _lod1TreeGeo;
+}
+
 function buildProps(region, cx, cz, lod, mats, group) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const ch = S.chunk(cx, cz);
   const M = new Merge();
   const ML = new Merge();
+  const lod1Geo = lod === 1 ? lod1TreeGeometry() : null;
   for (const p of ch.props) {
     const tree = p.kind === 'tree' || p.kind === 'lawnTree';
     if (lod === 1 && !tree) continue;
@@ -247,7 +266,8 @@ function buildProps(region, cx, cz, lod, mats, group) {
     const sc = tree ? p.s || 1 : 1;
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
     const target = (kind === 'streetlight') ? ML : M;
-    target.add(propGeometry(kind, p.v || 0), _m, tree ? GREENS[p.g || 0] : GREENS[0]);
+    const geo = lod === 1 ? lod1Geo : propGeometry(kind, p.v || 0);
+    target.add(geo, _m, tree ? GREENS[p.g || 0] : GREENS[0]);
   }
   if (lod === 0) {
     for (const c of ch.parked) {
@@ -259,7 +279,7 @@ function buildProps(region, cx, cz, lod, mats, group) {
     }
   }
   if (!M.empty()) {
-    const m = new THREE.Mesh(M.geometry(), mats.street);
+    const m = new THREE.Mesh(M.geometry(), lod === 1 && mats.foliage ? mats.foliage : mats.street);
     m.name = lod === 0 ? 'street-props' : 'street-trees';
     if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
     group.add(m);

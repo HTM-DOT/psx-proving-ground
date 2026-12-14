@@ -10,7 +10,7 @@ const ICONS = {
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n]}</svg>`;
 
 /**
- * @param {{ onDrive: () => void, onVehicle: () => string, onMap: () => string, onOptions: () => void,
+ * @param {{ onDrive: () => void, onVehicle: (dir?: number) => string, onMap: (dir?: number) => string, onOptions: () => void,
  *           vehicleName: () => string, mapName: () => string }} h
  */
 export function createTitleScreen(h) {
@@ -44,8 +44,8 @@ export function createTitleScreen(h) {
   }
   const run = {
     drive: close,
-    vehicle: () => { h.onVehicle(); refresh(); },
-    map: () => { h.onMap(); refresh(); },
+    vehicle: (dir) => { h.onVehicle(dir || 1); refresh(); },
+    map: (dir) => { h.onMap(dir || 1); refresh(); },
     options: () => { close(); h.onOptions(); },
   };
   el.querySelectorAll('.tt-btn').forEach((b) => b.addEventListener('click', () => run[b.getAttribute('data-k')]()));
@@ -59,8 +59,8 @@ export function createTitleScreen(h) {
       return;
     }
     if (e.code === 'Enter' || e.code === 'Space') { startKey = e.code; close(); }
-    else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') run.vehicle();
-    else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') run.map();
+    else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') run.vehicle(e.code === 'ArrowLeft' ? -1 : 1);
+    else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') run.map(e.code === 'ArrowUp' ? -1 : 1);
     else { e.stopImmediatePropagation(); return; } // game never sees it; browser keys (F5, Ctrl+R) still work
     e.preventDefault();
     e.stopImmediatePropagation();

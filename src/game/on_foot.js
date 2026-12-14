@@ -8,7 +8,7 @@ const WALK = 1.7, RUN = 5.2;
 const STEP_UP = 0.35; // a curb or porch is a step; anything taller is a wall
 const GRAVITY = 22.0; // m/s^2
 const JUMP_VEL = 7.2; // m/s
-const WATER_LIMIT = -0.45; // below this depth is impassable water
+const WATER_LIMIT = -0.45; // below this depth is impassable water on open-world maps
 
 /** Push a circle out of an oriented box (collider convention: yaw as in the physics). */
 function pushOutOfBox(p, c, r) {
@@ -41,6 +41,7 @@ export function createOnFoot() {
     vel: { x: 0, z: 0 },
     vy: 0,
     grounded: true,
+    airborne: false,
     yaw: 0, // faces (-sin yaw, -cos yaw), like the cars
     speed: 0,
     phase: 0,
@@ -71,7 +72,9 @@ export function createOnFoot() {
 
   function isDeepWater(gi, track) {
     if (!gi || gi.indoor || (track && track.floorY != null)) return false;
-    return gi.surface === 'water' || gi.height < WATER_LIMIT;
+    if (gi.surface === 'water') return true;
+    const isOpenWorld = !!(track && (track.region || track.mapId === 'cityCross'));
+    return isOpenWorld && gi.height < WATER_LIMIT;
   }
 
   /** Is a spot free of solid things and dry (for stepping out of the car)? */
@@ -80,7 +83,7 @@ export function createOnFoot() {
     if (isDeepWater(gi, track)) return false;
     const gy = gi.height;
     const p = { x, z };
-    const cols = (track && track.colliders) || [];
+    const cols = (track && (track.collidersNear ? track.collidersNear(x, z) : track.colliders)) || [];
     for (let i = 0; i < cols.length; i++) {
       const c = cols[i];
       const top = c.cy + c.hy;
@@ -105,16 +108,20 @@ export function createOnFoot() {
     const gi = sampleGround(track, spot.x, spot.z);
     st.active = true;
     st.pos.x = spot.x; st.pos.z = spot.z; st.pos.y = gi.height;
-    st.vel.x = 0; st.vel.z = 0; st.vy = 0; st.grounded = true;
+    st.vel.x = 0; st.vel.z = 0; st.vy = 0; st.grounded = true; st.airborne = false;
     st.speed = 0; st.down = 0;
     st.lastSafeX = spot.x; st.lastSafeZ = spot.z;
     st.yaw = yaw + (spot.lat < 0 ? Math.PI / 2 : spot.lat > 0 ? -Math.PI / 2 : 0); // turned away from the door
     return true;
   }
 
-  /** Close enough to a car's side to get in? */
+  /** Close enough to an upright, slow car at a reachable height to get in? */
   function canEnter(sim) {
-    if (!st.active || st.down > 0 || !sim) return false;
+    if (!st.active || st.down > 0 || !sim || !sim.pos) return false;
+    if (Math.abs(sim.pos.y - st.pos.y) >= 1.8) return false;
+    if (Math.abs(sim.roll || 0) >= 0.9 || Math.abs(sim.pitch || 0) >= 0.9) return false;
+    const vx = (sim.vel && sim.vel.x) || 0, vz = (sim.vel && sim.vel.z) || 0;
+    if (Math.hypot(vx, vz) >= 3.5) return false;
     return Math.hypot(sim.pos.x - st.pos.x, sim.pos.z - st.pos.z) < ((sim.spec && sim.spec.halfLength) || 2.2) + 1.6;
   }
 
@@ -153,6 +160,7 @@ export function createOnFoot() {
       if (move.jump && st.grounded) {
         st.vy = JUMP_VEL;
         st.grounded = false;
+        st.airborne = true;
       }
     }
 
@@ -166,7 +174,7 @@ export function createOnFoot() {
     const p = st.pos;
 
     // walls, furniture: twice, so corners settle
-    const cols = (track && track.colliders) || [];
+    const cols = (track && (track.collidersNear ? track.collidersNear(p.x, p.z) : track.colliders)) || [];
     for (let pass = 0; pass < 2; pass++) {
       const footY = st.pos.y;
       for (let i = 0; i < cols.length; i++) {
@@ -218,6 +226,7 @@ export function createOnFoot() {
           st.vel.x = car.vx * 0.8; st.vel.z = car.vz * 0.8;
           st.vy = Math.max(st.vy, 3.2);
           st.grounded = false;
+          st.airborne = true;
           _hitEvent.speed = v;
           event = _hitEvent;
         } else if (v > 0.3) {
@@ -245,7 +254,7 @@ export function createOnFoot() {
         p.x = rx; p.z = rz;
         gi = sampleGround(track, p.x, p.z);
         p.y = gi.height;
-        st.vel.x = 0; st.vel.z = 0; st.vy = 0; st.grounded = true;
+        st.vel.x = 0; st.vel.z = 0; st.vy = 0; st.grounded = true; st.airborne = false;
         return _waterEvent;
       }
     } else if (st.grounded) {
@@ -278,6 +287,7 @@ export function createOnFoot() {
         st.grounded = false;
       }
     }
+    st.airborne = !st.grounded;
 
     st.speed = Math.hypot(st.pos.x - ox, st.pos.z - oz) / safeDt;
     if (st.grounded) {

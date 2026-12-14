@@ -106,25 +106,45 @@ import { clamp } from '../shared/math.js';
     }
     let decalCursor = 0;
 
-    function spawnSkidmark(wx, wy, wz, yaw, surface, widthScale) {
+    const _decalUp = new THREE.Vector3(0, 1, 0);
+    const _decalNorm = new THREE.Vector3();
+    const _decalQAlign = new THREE.Quaternion();
+    const _decalQYaw = new THREE.Quaternion();
+
+    function placeDecal(mesh, wx, wy, wz, yaw, offset, normal) {
+      _decalQYaw.setFromAxisAngle(_decalUp, yaw);
+      if (normal && Number.isFinite(normal.x) && Number.isFinite(normal.y) && Number.isFinite(normal.z)) {
+        _decalNorm.set(normal.x, normal.y, normal.z);
+        const lenSq = _decalNorm.lengthSq();
+        if (lenSq > 0.0001) {
+          _decalNorm.multiplyScalar(1 / Math.sqrt(lenSq));
+          _decalQAlign.setFromUnitVectors(_decalUp, _decalNorm);
+          mesh.quaternion.copy(_decalQAlign).multiply(_decalQYaw);
+          mesh.position.set(wx + _decalNorm.x * offset, wy + _decalNorm.y * offset, wz + _decalNorm.z * offset);
+          return;
+        }
+      }
+      mesh.quaternion.copy(_decalQYaw);
+      mesh.position.set(wx, wy + offset, wz);
+    }
+
+    function spawnSkidmark(wx, wy, wz, yaw, surface, widthScale, normal) {
       const d = decals[decalCursor];
       decalCursor = (decalCursor + 1) % MAX_DECALS;
       d.active = true;
       d.mesh.material = surface === 'dirt' ? skidDirtMat : skidAsphaltMat;
-      d.mesh.position.set(wx, wy + 0.10, wz);
-      d.mesh.rotation.set(0, yaw, 0);
+      placeDecal(d.mesh, wx, wy, wz, yaw, 0.018, normal);
       const ws = widthScale || 1.0;
       d.mesh.scale.set(ws, 1, 1.0);
       d.mesh.visible = true;
     }
 
-    function spawnFluidPuddle(wx, wy, wz, kind) {
+    function spawnFluidPuddle(wx, wy, wz, kind, normal) {
       const d = decals[decalCursor];
       decalCursor = (decalCursor + 1) % MAX_DECALS;
       d.active = true;
       d.mesh.material = kind === 'fuel' ? puddleFuelMat : puddleOilMat;
-      d.mesh.position.set(wx, wy + 0.108, wz);
-      d.mesh.rotation.set(0, Math.random() * Math.PI * 2, 0);
+      placeDecal(d.mesh, wx, wy, wz, Math.random() * Math.PI * 2, 0.024, normal);
       const sc = 1.4 + Math.random() * 1.1;
       d.mesh.scale.set(sc, 1, sc * 0.75);
       d.mesh.visible = true;
@@ -222,7 +242,8 @@ import { clamp } from '../shared/math.js';
             if (tel.wheelSkid[w] > 0.25 && !(tel.wheelDetached && tel.wheelDetached[w])) {
               const wp = tel.wheelWorldPos[w];
               if (wp && Number.isFinite(wp.x)) {
-                spawnSkidmark(wp.x, wp.y, wp.z, sim.yaw || 0, tel.surface, tel.tireBlown && tel.tireBlown[w] ? 0.55 : 1.0);
+                const gi = track && track.getGroundInfo ? track.getGroundInfo(wp.x, wp.z) : null;
+                spawnSkidmark(wp.x, wp.y, wp.z, sim.yaw || 0, tel.surface, tel.tireBlown && tel.tireBlown[w] ? 0.55 : 1.0, gi ? gi.normal : null);
               }
             }
           }
@@ -236,14 +257,14 @@ import { clamp } from '../shared/math.js';
           if (tel.oilLeak > 0.25) {
             const ox = sim.pos.x + fwdX * 1.1;
             const oz = sim.pos.z + fwdZ * 1.1;
-            const oy = track && track.getGroundInfo ? (track.getGroundInfo(ox, oz).height || 0) : 0;
-            spawnFluidPuddle(ox, oy, oz, 'oil');
+            const ogi = track && track.getGroundInfo ? track.getGroundInfo(ox, oz) : null;
+            spawnFluidPuddle(ox, ogi ? (ogi.height || 0) : 0, oz, 'oil', ogi ? ogi.normal : null);
           }
           if (tel.fuelLeak > 0.25) {
             const fx = sim.pos.x - fwdX * 1.3;
             const fz = sim.pos.z - fwdZ * 1.3;
-            const fy = track && track.getGroundInfo ? (track.getGroundInfo(fx, fz).height || 0) : 0;
-            spawnFluidPuddle(fx, fy, fz, 'fuel');
+            const fgi = track && track.getGroundInfo ? track.getGroundInfo(fx, fz) : null;
+            spawnFluidPuddle(fx, fgi ? (fgi.height || 0) : 0, fz, 'fuel', fgi ? fgi.normal : null);
           }
         }
 

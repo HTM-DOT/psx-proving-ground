@@ -17,10 +17,11 @@ const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a
 // Cars appear at least SPAWN_MIN m away in front of the camera, but as close as SPAWN_BEHIND
 // behind it (out of view), and SPAWN_FILL out of view while the pool is refilling after a
 // load or a teleport, so the streets around the player are busy without popping in front of the camera.
-export const SPAWN_MIN = 120, SPAWN_BEHIND = 40, SPAWN_FILL = 25, SPAWN_MAX = 300, DESPAWN = 360;
+export const SPAWN_MIN = 120, SPAWN_BEHIND = 40, SPAWN_FILL = 25, SPAWN_MAX = 460, DESPAWN = 540;
 const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40, LANE_SPACING = 70;
-const GAP = 12, MIN_GAP = 8.5, ENTRY_CLEAR = 14, STOP_SEC = 1.5;
-const IDM_ACCEL = 3.2, IDM_COMF_DECEL = 4.5, IDM_MAX_DECEL = 14.0, IDM_HEADWAY = 1.2, IDM_JAM = 3.2;
+const GAP = 12, ENTRY_CLEAR = 14, YIELD_SEC = 0.55;
+const NEAR_DEFAULT_COUNT = 14, NEAR_LOW_COUNT = 6, NEAR_DEFAULT_RADIUS = 150, NEAR_HYSTERESIS = 25;
+const IDM_ACCEL = 3.2, IDM_COMF_DECEL = 4.5, IDM_MAX_DECEL = 14.0, IDM_HEADWAY = 1.2, IDM_JAM = 3.8;
 
 function isMultiLane(edge) {
   return edge.kind === 'highway' || edge.kind === 'ring';
@@ -51,50 +52,164 @@ export function laneOffsetPoint(edge, i, t, dir, customOff) {
   return { x: a.x + dx * t - fz * off, z: a.z + dz * t + fx * off };
 }
 
+/** Tapered 3D frustum aligned with car axes (-Z front, +Z rear, +Y up) for sloped hoods/cabins/trunks. */
+function addFrustum(b, bx, bzF, bzR, y0, tx, tzF, tzR, y1, colTop, colFront, colRear, colSides) {
+  const bFL = [-bx, y0, bzF], bFR = [bx, y0, bzF], bRR = [bx, y0, bzR], bRL = [-bx, y0, bzR];
+  const tFL = [-tx, y1, tzF], tFR = [tx, y1, tzF], tRR = [tx, y1, tzR], tRL = [-tx, y1, tzR];
+  const dy = y1 - y0;
+  // Front face (-Z)
+  b.face(bFL, bFR, tFR, tFL, [0, tzF - bzF, -dy], colFront);
+  // Rear face (+Z)
+  b.face(bRR, bRL, tRL, tRR, [0, bzR - tzR, dy], colRear);
+  // Left face (-X)
+  b.face(bRL, bFL, tFL, tRL, [-dy, bx - tx, 0], colSides);
+  // Right face (+X)
+  b.face(bFR, bRR, tRR, tFR, [dy, bx - tx, 0], colSides);
+  // Top face (+Y)
+  b.face(tFL, tFR, tRR, tRL, [0, 1, 0], colTop);
+}
+
+/** Octagonal cylindrical wheel (axle along X, 8-sided circular tread in YZ plane + recessed hubcap). */
+function addOctWheel(b, cx, cy, cz, radius, halfWidth, tireCol, hubCol) {
+  const sides = 8;
+  const xIn = cx - halfWidth, xOut = cx + halfWidth;
+  const ringIn = [], ringOut = [];
+  for (let k = 0; k < sides; k++) {
+    const a = (k / sides) * Math.PI * 2;
+    const py = cy + Math.cos(a) * radius;
+    const pz = cz + Math.sin(a) * radius;
+    ringIn.push(b.v(xIn, py, pz, k / sides, 0, tireCol));
+    ringOut.push(b.v(xOut, py, pz, k / sides, 1, tireCol));
+  }
+  for (let k = 0; k < sides; k++) {
+    const kn = (k + 1) % sides;
+    const aMid = ((k + 0.5) / sides) * Math.PI * 2;
+    b.quad(ringIn[k], ringIn[kn], ringOut[kn], ringOut[k], 0, Math.cos(aMid), Math.sin(aMid));
+  }
+  const cIn = b.v(xIn, cy, cz, 0.5, 0.5, tireCol);
+  const cOut = b.v(xOut, cy, cz, 0.5, 0.5, tireCol);
+  for (let k = 0; k < sides; k++) {
+    const kn = (k + 1) % sides;
+    b.tri(ringIn[k], ringIn[kn], cIn, -1, 0, 0);
+    b.tri(ringOut[k], ringOut[kn], cOut, 1, 0, 0);
+  }
+  // Outer hubcap octagon slightly proud of the outward-facing sidewall
+  const outSign = cx >= 0 ? 1 : -1;
+  const hubX = cx + outSign * (halfWidth + 0.012);
+  const hubR = radius * 0.52;
+  const hubCenter = b.v(hubX, cy, cz, 0.5, 0.5, hubCol);
+  const hubRing = [];
+  for (let k = 0; k < sides; k++) {
+    const a = (k / sides) * Math.PI * 2;
+    hubRing.push(b.v(hubX, cy + Math.cos(a) * hubR, cz + Math.sin(a) * hubR, 0.5, 0.5, hubCol));
+  }
+  for (let k = 0; k < sides; k++) {
+    b.tri(hubRing[k], hubRing[(k + 1) % sides], hubCenter, outSign, 0, 0);
+  }
+}
+
+/** Sculpted mid/far LOD traffic mesh (no duplicate headlights/taillights — those live only in lightsGeometry). */
 function shapeGeometry(sh) {
   const b = new Bucket();
-  const body = [1, 1, 1], glass = [0.25, 0.3, 0.38], tire = [0.12, 0.12, 0.13];
-  const bed = [0.18, 0.18, 0.2];
-  const head = [1.4, 1.35, 1.05], tail = [1.35, 0.2, 0.16];
+  const body = [1, 1, 1];
+  const bodyShade = [0.88, 0.88, 0.9];
+  const roof = [0.95, 0.95, 0.96];
+  const glass = [0.22, 0.28, 0.36];
+  const trim = [0.18, 0.19, 0.21];
+  const grille = [0.13, 0.14, 0.16];
+  const bed = [0.17, 0.18, 0.2];
+  const tire = [0.11, 0.11, 0.12];
+  const hub = [0.58, 0.6, 0.63];
   const { hx, hz } = sh;
+
   if (sh.name === 'truck') {
-    b.box(0, -hz + 1.1, 0.5, 2.9, hx, 1.1, 0, body);             // cab at the front (-Z)
-    b.box(0, -hz + 1.75, 1.9, 2.6, hx * 0.92, 0.4, 0, glass);
-    b.box(0, 1.1, 0.7, 3.4, hx, hz - 1.1, 0, [0.85, 0.85, 0.85]); // box body
+    // Dark chassis frame & bumpers
+    b.box(0, 0, 0.38, 0.66, hx * 0.86, hz * 0.98, 0, trim);
+    b.box(0, -hz + 0.08, 0.42, 0.66, hx * 0.98, 0.10, 0, trim);
+    b.box(0, hz - 0.08, 0.50, 0.86, hx * 0.96, 0.10, 0, trim);
+    // Forward cab lower section (-Z)
+    addFrustum(b, hx * 0.96, -hz, -hz + 2.15, 0.54, hx * 0.94, -hz + 0.06, -hz + 2.15, 1.62, body, bodyShade, bodyShade, body);
+    // Dark radiator grille
+    b.box(0, -hz + 0.02, 0.72, 1.38, hx * 0.46, 0.05, 0, grille);
+    // Sculpted cab upper greenhouse with raked windshield
+    addFrustum(b, hx * 0.92, -hz + 0.08, -hz + 2.12, 1.62, hx * 0.84, -hz + 0.48, -hz + 2.08, 2.74, roof, glass, bodyShade, glass);
+    // Tall rear cargo box (neutral bright grey with subtle roof taper)
+    const cargoCol = [0.86, 0.86, 0.88];
+    addFrustum(b, hx, -hz + 2.26, hz, 0.86, hx * 0.98, -hz + 2.28, hz - 0.04, 3.36, [0.92, 0.92, 0.94], cargoCol, cargoCol, cargoCol);
+    // 6 heavy octagonal cylindrical wheels (front steer + rear tandem axles)
+    const wr = 0.46;
     for (const sx of [-1, 1]) {
-      b.box(sx * (hx * 0.68), -hz - 0.015, 0.78, 1.02, 0.2, 0.02, 0, head);
-      b.box(sx * (hx * 0.72), hz + 0.015, 0.78, 1.02, 0.18, 0.02, 0, tail);
+      addOctWheel(b, sx * (hx - 0.10), wr, -hz + 1.15, wr, 0.16, tire, hub);
+      addOctWheel(b, sx * (hx - 0.10), wr, hz - 1.15, wr, 0.17, tire, hub);
+      addOctWheel(b, sx * (hx - 0.10), wr, hz - 2.20, wr, 0.17, tire, hub);
+    }
+  } else if (sh.name === 'van') {
+    // Sculpted sloped-nose van
+    b.box(0, 0, 0.28, 0.48, hx * 0.92, hz * 0.98, 0, trim);
+    addFrustum(b, hx, -hz, hz, 0.40, hx * 0.96, -hz + 0.12, hz - 0.06, 1.12, body, bodyShade, bodyShade, body);
+    b.box(0, -hz + 0.02, 0.58, 0.92, hx * 0.46, 0.04, 0, grille);
+    // Raked windshield & full-length tapered van cabin
+    addFrustum(b, hx * 0.94, -hz + 0.32, hz - 0.08, 1.12, hx * 0.84, -hz + 0.96, hz - 0.24, 1.94, roof, glass, glass, glass);
+    const wr = 0.37;
+    for (const sx of [-1, 1]) {
+      addOctWheel(b, sx * (hx - 0.08), wr, -hz + 0.85, wr, 0.14, tire, hub);
+      addOctWheel(b, sx * (hx - 0.08), wr, hz - 0.85, wr, 0.14, tire, hub);
     }
   } else if (sh.name === 'pickup') {
-    // Coherent pickup4x4 silhouette: lower body + forward cab + open rear cargo bed
-    b.box(0, 0, 0.42, 1.12, hx, hz, 0, body);
-    b.box(0, -0.35, 1.12, 1.82, hx * 0.88, hz * 0.34, 0, glass);
-    b.box(0, -0.35, 1.74, 1.86, hx * 0.86, hz * 0.32, 0, body);  // cab roof
-    b.box(0, hz * 0.46, 0.88, 1.13, hx * 0.84, hz * 0.46, 0, bed); // open bed liner
+    // Coherent sculpted pickup4x4: undercarriage + tapered body + sloped hood + raked cab + open bed
+    b.box(0, 0, 0.32, 0.50, hx * 0.90, hz * 0.97, 0, trim);
+    b.box(0, -hz + 0.06, 0.40, 0.58, hx * 0.98, 0.08, 0, trim);
+    b.box(0, hz - 0.06, 0.42, 0.60, hx * 0.96, 0.08, 0, trim);
+    // Lower body tub
+    addFrustum(b, hx, -hz, hz, 0.44, hx * 0.95, -hz + 0.09, hz - 0.05, 1.08, body, bodyShade, bodyShade, body);
+    // Dark front grille
+    b.box(0, -hz + 0.02, 0.64, 0.94, hx * 0.46, 0.04, 0, grille);
+    // Gently sloped hood
+    addFrustum(b, hx * 0.93, -hz + 0.10, -0.88, 1.06, hx * 0.88, -hz + 0.22, -0.86, 1.15, body, bodyShade, body, body);
+    // Sculpted forward cab with raked windshield & upright rear glass
+    addFrustum(b, hx * 0.92, -0.92, 0.44, 1.08, hx * 0.80, -0.46, 0.34, 1.82, roof, glass, glass, glass);
+    // Recessed dark cargo bed liner
+    b.box(0, hz * 0.52, 0.96, 1.09, hx * 0.84, hz * 0.44, 0, bed);
+    // 4 rugged octagonal cylindrical wheels
+    const wr = 0.40;
     for (const sx of [-1, 1]) {
-      b.box(sx * (hx * 0.68), -hz - 0.015, 0.78, 0.98, 0.2, 0.02, 0, head);
-      b.box(sx * (hx * 0.72), hz + 0.015, 0.78, 0.98, 0.18, 0.02, 0, tail);
+      addOctWheel(b, sx * (hx - 0.08), wr, -hz + 0.92, wr, 0.15, tire, hub);
+      addOctWheel(b, sx * (hx - 0.08), wr, hz - 0.92, wr, 0.15, tire, hub);
     }
   } else {
-    b.box(0, 0, 0.35, 1.0, hx, hz, 0, body);
-    b.box(0, 0.2, 1.0, 1.45, hx * 0.88, hz * 0.55, 0, glass);
+    // Sculpted sedan: low bumper/rockers, sloped hood, raked windshield & rear glass, tapered trunk
+    b.box(0, 0, 0.24, 0.40, hx * 0.92, hz * 0.97, 0, trim);
+    b.box(0, -hz + 0.05, 0.30, 0.50, hx * 0.98, 0.07, 0, trim);
+    b.box(0, hz - 0.05, 0.32, 0.52, hx * 0.96, 0.07, 0, trim);
+    // Lower body with subtle nose & tail taper
+    addFrustum(b, hx, -hz, hz, 0.36, hx * 0.94, -hz + 0.08, hz - 0.06, 0.93, body, bodyShade, bodyShade, body);
+    // Front grille
+    b.box(0, -hz + 0.02, 0.54, 0.78, hx * 0.44, 0.04, 0, grille);
+    // Sloped hood rising toward cowl
+    addFrustum(b, hx * 0.92, -hz + 0.10, -0.76, 0.91, hx * 0.86, -hz + 0.24, -0.74, 0.99, body, bodyShade, body, body);
+    // Sloped rear trunk deck
+    addFrustum(b, hx * 0.90, 1.16, hz - 0.08, 0.92, hx * 0.84, 1.18, hz - 0.18, 0.98, body, body, bodyShade, body);
+    // Sculpted greenhouse (raked windshield + tapered pillars + sloped rear window)
+    addFrustum(b, hx * 0.88, -0.78, 1.20, 0.94, hx * 0.74, -0.22, 0.76, 1.46, roof, glass, glass, glass);
+    // 4 octagonal cylindrical wheels
+    const wr = 0.34;
     for (const sx of [-1, 1]) {
-      b.box(sx * (hx * 0.66), -hz - 0.015, 0.64, 0.82, 0.18, 0.02, 0, head);
-      b.box(sx * (hx * 0.7), hz + 0.015, 0.64, 0.82, 0.16, 0.02, 0, tail);
+      addOctWheel(b, sx * (hx - 0.07), wr, -hz + 0.82, wr, 0.13, tire, hub);
+      addOctWheel(b, sx * (hx - 0.07), wr, hz - 0.82, wr, 0.13, tire, hub);
     }
   }
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.box(sx * (hx - 0.05), sz * (hz - 0.75), 0, 0.7, 0.14, 0.35, 0, tire);
   return b.geometry();
 }
 
-/** Emissive headlight + taillight unit mesh scaled per car shape (unaffected by paint instanceColor). */
+/** Single-source emissive headlight + taillight unit mesh scaled by (hx, 1, hz), cleanly offset from body fascia. */
 function lightsGeometry() {
   const b = new Bucket();
   const head = [1.0, 0.95, 0.76];
   const tail = [1.0, 0.15, 0.12];
   for (const sx of [-1, 1]) {
-    b.box(sx * 0.68, -1.015, 0.68, 0.86, 0.18, 0.025, 0, head);
-    b.box(sx * 0.72, 1.015, 0.68, 0.86, 0.17, 0.025, 0, tail);
+    // Positioned at ±1.024 ± 0.008 so inner face sits cleanly proud of ±1.000 (zero Z-fighting on all shapes)
+    b.box(sx * 0.66, -1.024, 0.66, 0.82, 0.17, 0.008, 0, head);
+    b.box(sx * 0.70, 1.024, 0.68, 0.84, 0.16, 0.008, 0, tail);
   }
   return b.geometry();
 }
@@ -117,8 +232,8 @@ function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
 
 /**
  * @param {any} region @param {any} scene THREE.Scene or null
- * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,speed:number,specKey:string,color:number}) => boolean,
- *   near?: {count: number, radius: number, build: (specKey: string) => any}}} opts
+ * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,pitch:number,roll:number,speed:number,specKey:string,color:number}) => boolean,
+ *   near?: {count?: number, radius?: number, detail?: 'high'|'low', build: (specKey: string) => any}}} opts
  *   near: the closest `count` cars within `radius` m are drawn with full vehicle models from a fixed pool
  */
 export function createTraffic(region, scene, opts) {
@@ -183,17 +298,46 @@ export function createTraffic(region, scene, opts) {
     const [a, b] = c.dir > 0 ? [p[p.length - 2], p[p.length - 1]] : [p[1], p[0]];
     return [b.x - a.x, b.z - a.z];
   }
+  function departDir(edge, dir) {
+    const p = edge.pts;
+    const [a, b] = dir > 0 ? [p[0], p[1]] : [p[p.length - 1], p[p.length - 2]];
+    const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+    return [dx / l, dz / l];
+  }
+
+  /** True if car `o` currently occupies `laneIdx` (including its previous lane during lateral transitions). */
+  function occupiesLane(o, laneIdx) {
+    return o.laneIndex === laneIdx || (o.laneBlend < 1 && o.prevLaneIndex === laneIdx);
+  }
+
+  const _slopeRes = { gy: 0, pitch: 0, roll: 0 };
+  function sampleSlope(c, out) {
+    const sh = SHAPES[c.shape];
+    const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
+    const rx = Math.cos(c.yaw), rz = -Math.sin(c.yaw);
+    const hl = sh.hz * 0.78, hw = sh.hx * 0.85;
+    const hF = H(c.x + fx * hl, c.z + fz * hl);
+    const hB = H(c.x - fx * hl, c.z - fz * hl);
+    const hR = H(c.x + rx * hw, c.z + rz * hw);
+    const hL = H(c.x - rx * hw, c.z - rz * hw);
+    out.gy = (hF + hB + hR + hL) * 0.25;
+    out.pitch = Math.max(-0.45, Math.min(0.45, Math.atan2(hF - hB, hl * 2)));
+    out.roll = Math.max(-0.45, Math.min(0.45, Math.atan2(hR - hL, hw * 2)));
+  }
 
   // edges with a point near the player, refreshed as they move; spawning picks from these
-  let cand = [], candLen = 0, candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
+  let cand = [], candNear = [], candLen = 0, candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
   function refreshCandidates(px, pz) {
     if (Math.hypot(px - candX, pz - candZ) < CAND_REFRESH) return;
-    candX = px; candZ = pz; cand = []; candLen = 0;
+    candX = px; candZ = pz; cand = []; candNear = []; candLen = 0;
     const r2 = CAND_RADIUS * CAND_RADIUS;
+    const midR2 = 280 * 280;
     const inR = (q) => (q.x - px) * (q.x - px) + (q.z - pz) * (q.z - pz) < r2;
+    const inMid = (q) => (q.x - px) * (q.x - px) + (q.z - pz) * (q.z - pz) < midR2;
     for (const e of edges) {
       if (e.kind === 'dirt' || !e.pts.some(inR)) continue;
       cand.push(e.id);
+      if (e.pts.some(inMid)) candNear.push(e.id);
       for (let i = 1; i < e.pts.length; i++) if (inR(e.pts[i]) || inR(e.pts[i - 1])) candLen += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
     }
   }
@@ -201,7 +345,7 @@ export function createTraffic(region, scene, opts) {
   function hasLaneCarNear(edgeId, dir, laneIndex, sVal, minDist) {
     for (let i = 0; i < cars.length; i++) {
       const o = cars[i];
-      if (!o.turning && o.edgeId === edgeId && o.dir === dir && o.laneIndex === laneIndex && Math.abs(o.s - sVal) < minDist) return true;
+      if (!o.turning && o.edgeId === edgeId && o.dir === dir && occupiesLane(o, laneIndex) && Math.abs(o.s - sVal) < minDist) return true;
     }
     return false;
   }
@@ -209,16 +353,20 @@ export function createTraffic(region, scene, opts) {
   function trySpawn(px, pz, vx, vz, filling) {
     if (!cand.length) return;
     for (let attempt = 0; attempt < 12; attempt++) {
-      const id = cand[Math.floor(rng() * cand.length)];
+      // Keep inner urban streets lively while still populating long avenues out to SPAWN_MAX (460 m)
+      const useNear = candNear.length > 0 && (filling || rng() < 0.6);
+      const src = useNear ? candNear : cand;
+      const id = src[Math.floor(rng() * src.length)];
       const e = edges[id];
       const lIdx = isMultiLane(e) ? (rng() < 0.5 ? 0 : 1) : 0;
       const lOff = laneOffset(e, lIdx);
       const c = {
-        id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1, laneIndex: lIdx, laneOffsetCur: lOff,
-        laneChangeCooldown: 0, s: 0, speed: 0, prevSpeed: 0, stop: 0, waited: false,
-        x: 0, z: 0, yaw: 0, prevYaw: 0, steerAngle: 0, wheelSpin: 0, braking: false,
+        id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1,
+        laneIndex: lIdx, prevLaneIndex: lIdx, laneBlend: 1, laneOffsetCur: lOff,
+        laneChangeCooldown: 0, s: 0, speed: 0, prevSpeed: 0, stop: 0, waited: false, committedSig: false,
+        x: 0, z: 0, gy: 0, yaw: 0, prevYaw: 0, pitch: 0, roll: 0, steerAngle: 0, wheelSpin: 0, braking: false,
         shape: 0, color: 0,
-        turning: false, turnT: 0, turnLen: 1, turnNode: -1,
+        turning: false, turnT: 0, turnLen: 1, turnNode: -1, turnIsStraight: false,
         p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0,
         nextEdgeId: id, nextDir: 1, nextLane: 0, nextS: 0,
       };
@@ -242,6 +390,10 @@ export function createTraffic(region, scene, opts) {
       c.color = COLORS[Math.floor(rng() * COLORS.length)];
       c.speed = SPEED[e.kind] * (lIdx === 1 ? 0.95 : 0.78);
       c.prevSpeed = c.speed;
+      sampleSlope(c, _slopeRes);
+      c.gy = _slopeRes.gy;
+      c.pitch = _slopeRes.pitch;
+      c.roll = _slopeRes.roll;
       nextId++;
       cars.push(c);
       return;
@@ -281,22 +433,75 @@ export function createTraffic(region, scene, opts) {
     return _ogRes;
   }
 
-  function isNodeBusy(nodeId, c) {
+  /**
+   * Check whether another traffic car occupies or conflicts with `nodeId` for `c`.
+   * Opposing straight-through cars on the same edge (or collinear opposite leg) NEVER block each other;
+   * only cross-traffic on different edges or oncoming traffic when making a left turn yields.
+   */
+  function isNodeBusy(nodeId, c, isLeftTurn) {
     const np = nodes[nodeId];
     if (!np) return false;
+    const [adx, adz] = approachDir(c);
+    const al = Math.hypot(adx, adz) || 1;
+    const cFx = adx / al, cFz = adz / al;
+
     for (let i = 0; i < cars.length; i++) {
       const o = cars[i];
       if (o === c) continue;
-      // Any car currently executing a curve through this node occupies it
-      if (o.turning && o.turnNode === nodeId) return true;
-      // Car from another edge (or opposing direction) within 10 m of the node center
-      if (o.edgeId !== c.edgeId || o.dir !== c.dir) {
-        const d = Math.hypot(o.x - np.x, o.z - np.z);
-        if (d < 10.0) {
-          // Tie-break two waiting cars by id so intersections never deadlock
-          if (o.speed > 0.8 || o.id < c.id) return true;
+      // Car currently executing a curve through this node
+      if (o.turning && o.turnNode === nodeId) {
+        if (!isLeftTurn && o.turnIsStraight) {
+          const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
+          // Parallel opposing straight-through traffic in opposite lane does not conflict
+          if (cFx * oFx + cFz * oFz < -0.82) continue;
         }
+        return true;
       }
+      if (o.turning) continue;
+      // Same edge, same direction is handled by lane following
+      if (o.edgeId === c.edgeId && o.dir === c.dir) continue;
+      // Same edge, opposite direction: NEVER block straight/right; only yield on left turn if approaching
+      if (o.edgeId === c.edgeId && o.dir !== c.dir) {
+        if (!isLeftTurn) continue;
+        if (endNode(o) === nodeId) {
+          const d = Math.hypot(o.x - np.x, o.z - np.z);
+          if (d < 14.0 && (o.speed > 0.8 || o.id < c.id)) return true;
+        }
+        continue;
+      }
+      // Different edge: check if opposing straight-through vs cross-traffic
+      const d = Math.hypot(o.x - np.x, o.z - np.z);
+      if (d >= 14.0) continue;
+      const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
+      const dot = cFx * oFx + cFz * oFz;
+      if (dot < -0.82) {
+        // Collinear oncoming leg: only yield when making a left turn
+        if (isLeftTurn && endNode(o) === nodeId && (o.speed > 0.8 || o.id < c.id)) return true;
+        continue;
+      }
+      // Cross-traffic on another edge within the intersection conflict zone
+      if (d < 10.5 && (o.speed > 0.8 || o.id < c.id)) return true;
+    }
+    return false;
+  }
+
+  /** True if another vehicle is actually occupying or approaching the conflict zone of unsignalized `nodeId`. */
+  function hasConflictNearNode(nodeId, c) {
+    const np = nodes[nodeId];
+    if (!np) return false;
+    const [adx, adz] = approachDir(c);
+    const al = Math.hypot(adx, adz) || 1;
+    const cFx = adx / al, cFz = adz / al;
+    for (let i = 0; i < cars.length; i++) {
+      const o = cars[i];
+      if (o === c) continue;
+      if (o.turning && o.turnNode === nodeId) return true;
+      if (!o.turning && o.edgeId === c.edgeId) continue;
+      const d = Math.hypot(o.x - np.x, o.z - np.z);
+      if (d > 18.0) continue;
+      const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
+      if (cFx * oFx + cFz * oFz < -0.82) continue; // opposing straight lane doesn't conflict
+      if (d < 11.0 || (!o.turning && endNode(o) === nodeId && o.speed > 1.2)) return true;
     }
     return false;
   }
@@ -329,13 +534,16 @@ export function createTraffic(region, scene, opts) {
     const p2x = _ptScratch.x, p2z = _ptScratch.z;
     const t2x = _ptScratch.fx, t2z = _ptScratch.fz;
 
-    // Control point p1: tangent intersection clamped near node center (smooth arc for 90 deg, straight for collinear)
+    // Control point p1: tangent intersection clamped cleanly inside the intersection asphalt footprint
     const np = nodes[node];
+    const maxHalfW = Math.max(e.width || 10, next.width || 10) * 0.5;
     let p1x = (p0x + p2x) * 0.5, p1z = (p0z + p2z) * 0.5;
     const det = t0x * t2z - t0z * t2x;
+    const isStraight = Math.abs(det) <= 0.25 && (t0x * t2x + t0z * t2z) > 0.7;
     if (Math.abs(det) > 0.15) {
       const alpha = ((p2x - p0x) * t2z - (p2z - p0z) * t2x) / det;
-      if (alpha > 0.5 && alpha < 16) {
+      const maxAlpha = Math.min(maxHalfW + 2.5, 10.0);
+      if (alpha > 0.5 && alpha < maxAlpha) {
         p1x = p0x + t0x * alpha;
         p1z = p0z + t0z * alpha;
       } else if (np) {
@@ -343,12 +551,25 @@ export function createTraffic(region, scene, opts) {
         p1z = (p1z + np.z) * 0.5;
       }
     }
+    // Clamp p1 inside the junction asphalt footprint so turns never sweep across sidewalks or parked cars
+    if (np) {
+      const dx1 = p1x - np.x, dz1 = p1z - np.z;
+      const d1 = Math.hypot(dx1, dz1);
+      const maxRad = maxHalfW * 0.85;
+      if (d1 > maxRad) {
+        const k = maxRad / d1;
+        p1x = np.x + dx1 * k;
+        p1z = np.z + dz1 * k;
+      }
+    }
+
     const chord = Math.hypot(p2x - p0x, p2z - p0z);
     const poly = Math.hypot(p1x - p0x, p1z - p0z) + Math.hypot(p2x - p1x, p2z - p1z);
     c.turning = true;
     c.turnT = 0;
     c.turnLen = Math.max(2.0, 0.5 * (chord + poly));
     c.turnNode = node;
+    c.turnIsStraight = isStraight;
     c.p0x = p0x; c.p0z = p0z;
     c.p1x = p1x; c.p1z = p1z;
     c.p2x = p2x; c.p2z = p2z;
@@ -362,15 +583,40 @@ export function createTraffic(region, scene, opts) {
     c.prevSpeed = c.speed;
     c.prevYaw = c.yaw;
     if (c.laneChangeCooldown > 0) c.laneChangeCooldown -= dt;
+    const cSh = SHAPES[c.shape];
 
-    // Smooth curve traversal across a junction
+    // Smooth curve traversal across a junction with conflict-zone checks against other traffic cars
     if (c.turning) {
       const eNext = edges[c.nextEdgeId];
-      const turnCruise = Math.min(SPEED[eNext.kind], 11.5);
+      const turnCruise = Math.min(SPEED[eNext.kind], c.turnIsStraight ? SPEED[eNext.kind] : 11.5);
       let gap = Infinity, leadSpd = 0;
       if (obstacles.length) {
         const og = obstacleGap(c);
         gap = og.gap; leadSpd = og.speed;
+      }
+      // Yield to other traffic cars (turning or straight) ahead in the intersection conflict zone
+      const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
+      for (let i = 0; i < cars.length; i++) {
+        const o = cars[i];
+        if (o === c) continue;
+        const dx = o.x - c.x, dz = o.z - c.z;
+        if (dx * dx + dz * dz > 24 * 24) continue;
+        const along = dx * fx + dz * fz;
+        if (along <= 0) continue;
+        const lat = Math.abs(dx * fz - dz * fx);
+        const oSh = SHAPES[o.shape];
+        if (lat < cSh.hx + oSh.hx + 0.85) {
+          // Avoid deadlocks between two mutually facing stopped turning cars via id tie-break
+          if (c.speed < 0.6 && o.speed < 0.6 && o.turning && c.id < o.id) continue;
+          const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
+          const align = Math.abs(oFx * fx + oFz * fz);
+          const oProj = oSh.hz * align + oSh.hx * (1 - align);
+          const g = along - cSh.hz - oProj;
+          if (g < gap) {
+            gap = g;
+            leadSpd = Math.max(0, (oFx * fx + oFz * fz) * o.speed);
+          }
+        }
       }
       const acc = idmAccel(c.speed, turnCruise, gap, leadSpd);
       c.speed = Math.max(0, c.speed + acc * dt);
@@ -379,12 +625,16 @@ export function createTraffic(region, scene, opts) {
       if (c.turnT >= 1) {
         c.turning = false;
         c.turnNode = -1;
+        c.turnIsStraight = false;
         c.edgeId = c.nextEdgeId;
         c.dir = c.nextDir;
         c.laneIndex = c.nextLane;
+        c.prevLaneIndex = c.laneIndex;
+        c.laneBlend = 1;
         c.laneOffsetCur = laneOffset(edges[c.edgeId], c.laneIndex);
         c.s = c.nextS;
         c.waited = false;
+        c.committedSig = false;
       }
       return;
     }
@@ -394,12 +644,20 @@ export function createTraffic(region, scene, opts) {
     const cruise = SPEED[e.kind] * (multi && c.laneIndex === 1 ? 1.12 : 1.0);
     let target = cruise;
 
-    // Smooth lateral lane-offset convergence (for highway/ring lane changes)
+    // Smooth lateral lane-offset convergence (dual-lane occupancy stays active until laneBlend === 1)
     const desiredOff = laneOffset(e, c.laneIndex);
     const offDiff = desiredOff - c.laneOffsetCur;
     const maxLatStep = 3.2 * dt;
-    if (Math.abs(offDiff) <= maxLatStep) c.laneOffsetCur = desiredOff;
-    else c.laneOffsetCur += Math.sign(offDiff) * maxLatStep;
+    if (Math.abs(offDiff) <= maxLatStep) {
+      c.laneOffsetCur = desiredOff;
+      c.laneBlend = 1;
+      c.prevLaneIndex = c.laneIndex;
+    } else {
+      c.laneOffsetCur += Math.sign(offDiff) * maxLatStep;
+      const prevOff = laneOffset(e, c.prevLaneIndex);
+      const totalSpan = Math.abs(desiredOff - prevOff);
+      c.laneBlend = totalSpan > 0.01 ? Math.max(0, Math.min(1, 1 - Math.abs(desiredOff - c.laneOffsetCur) / totalSpan)) : 1;
+    }
 
     const enterBack = Math.min(6.5, L * 0.25);
     const toEnd = L - c.s;
@@ -409,45 +667,62 @@ export function createTraffic(region, scene, opts) {
 
     // Closest constraint gap for IDM
     let bestGap = Infinity, bestLeadSpd = 0;
+    let sigPhase = 'green';
 
     if (isSig) {
       const [adx, adz] = approachDir(c);
-      const phase = signalPhase(node, simTime, adx, adz);
-      // stop before the crosswalk (~10 m before node centre) on red/yellow; clear if already inside
-      if (phase !== 'green' && toEnd > 6.5 && toEnd < 44) {
-        const stopDist = toEnd - 10;
-        if (stopDist < bestGap) { bestGap = Math.max(0.1, stopDist); bestLeadSpd = 0; }
+      sigPhase = signalPhase(node, simTime, adx, adz);
+      const stopLineBack = Math.min(L * 0.35, Math.max(enterBack + 2.5, (e.width || 12) * 0.5 + 3.5));
+      const distToStopLine = toEnd - stopLineBack - cSh.hz;
+      if (sigPhase === 'green') {
+        c.committedSig = distToStopLine < 0;
+      } else if (sigPhase === 'yellow') {
+        const comfBrakeDist = (c.speed * c.speed) / (2 * IDM_COMF_DECEL) + 1.5;
+        if (!c.committedSig && distToStopLine > 0 && distToStopLine >= comfBrakeDist * 0.75 && toEnd < 52) {
+          if (distToStopLine < bestGap) { bestGap = Math.max(0.1, distToStopLine); bestLeadSpd = 0; }
+        } else if (distToStopLine <= comfBrakeDist * 0.75) {
+          // Already past stop line or inside the yellow dilemma zone: commit cleanly instead of slamming on crosswalk
+          c.committedSig = true;
+        }
+      } else if (!c.committedSig && distToStopLine >= -1.0 && toEnd < 52) {
+        // Red phase before stop line: stop smoothly at the stop line
+        const g = Math.max(0.1, distToStopLine);
+        if (g < bestGap) { bestGap = g; bestLeadSpd = 0; }
       }
     } else if (junction && !c.waited) {
       const stopDist = toEnd - (enterBack + 1.0);
-      if (stopDist > 0 && stopDist < 32) {
-        target = Math.min(target, Math.max(1.5, Math.sqrt(2 * 4 * stopDist)));
+      if (stopDist > 0 && stopDist < 28 && hasConflictNearNode(node, c)) {
+        target = Math.min(target, Math.max(2.0, Math.sqrt(2 * 4 * stopDist)));
       }
     }
 
-    // Follow the car ahead in the same lane
+    // Follow the car ahead occupying our current lane (or old lane during a lane transition)
     let leader = null;
     for (let i = 0; i < cars.length; i++) {
       const o = cars[i];
-      if (o !== c && !o.turning && o.edgeId === c.edgeId && o.dir === c.dir && o.laneIndex === c.laneIndex && o.s > c.s) {
-        if (!leader || o.s < leader.s) leader = o;
+      if (o !== c && !o.turning && o.edgeId === c.edgeId && o.dir === c.dir && o.s > c.s) {
+        if (occupiesLane(o, c.laneIndex) || (c.laneBlend < 1 && occupiesLane(o, c.prevLaneIndex))) {
+          if (!leader || o.s < leader.s) leader = o;
+        }
       }
     }
     if (leader) {
-      const lGap = leader.s - c.s - (SHAPES[c.shape].hz + SHAPES[leader.shape].hz);
+      const lGap = leader.s - c.s - (cSh.hz + SHAPES[leader.shape].hz);
       // Highway / ring overtaking when leader is slow and adjacent lane is clear
-      if (multi && c.laneChangeCooldown <= 0 && lGap < 28 && leader.speed < cruise * 0.78 && toEnd > 35) {
+      if (multi && c.laneBlend >= 1 && c.laneChangeCooldown <= 0 && lGap < 28 && leader.speed < cruise * 0.78 && toEnd > 35) {
         const altLane = c.laneIndex === 0 ? 1 : 0;
         let altClear = true;
         for (let i = 0; i < cars.length; i++) {
           const o = cars[i];
-          if (o !== c && !o.turning && o.edgeId === c.edgeId && o.dir === c.dir && o.laneIndex === altLane) {
+          if (o !== c && !o.turning && o.edgeId === c.edgeId && o.dir === c.dir && occupiesLane(o, altLane)) {
             const ds = o.s - c.s;
             if (ds > -14 && ds < 28) { altClear = false; break; }
           }
         }
         if (altClear) {
+          c.prevLaneIndex = c.laneIndex;
           c.laneIndex = altLane;
+          c.laneBlend = 0;
           c.laneChangeCooldown = 4.0;
           leader = null;
         }
@@ -471,17 +746,36 @@ export function createTraffic(region, scene, opts) {
       c.speed = Math.max(0, c.speed + acc * dt);
     }
 
-    c.s += c.speed * dt;
-    c.wheelSpin += c.speed * dt;
-
-    if (leader && c.s > leader.s - MIN_GAP) {
-      c.s = leader.s - MIN_GAP;
-      c.speed = Math.min(c.speed, leader.speed);
+    const prevS = c.s;
+    if (leader) {
+      // Proportional minimum center-to-center spacing (no backward teleportation)
+      const minGap = cSh.hz + SHAPES[leader.shape].hz + 2.8;
+      const maxS = Math.max(prevS, leader.s - minGap);
+      if (c.s + c.speed * dt > maxS) {
+        c.s = maxS;
+        c.speed = Math.min(c.speed, leader.speed, Math.max(0, (maxS - prevS) / Math.max(dt, 1e-4)));
+      } else {
+        c.s += c.speed * dt;
+      }
+    } else {
+      c.s += c.speed * dt;
     }
+    c.wheelSpin += Math.max(0, c.s - prevS);
 
     if (c.s >= L - enterBack) {
       c.s = L - enterBack;
-      if (junction && !c.waited && c.stop <= 0) { c.stop = STOP_SEC; c.waited = true; return; }
+      // Do not enter a red-light intersection unless already legally committed past the stop line
+      if (isSig && sigPhase === 'red' && !c.committedSig) {
+        c.speed = Math.max(0, c.speed - IDM_MAX_DECEL * dt);
+        return;
+      }
+      if (junction && !c.waited && c.stop <= 0) {
+        c.waited = true;
+        if (hasConflictNearNode(node, c)) {
+          c.stop = YIELD_SEC;
+          return;
+        }
+      }
       if (c.stop > 0) return;
       // Pick the next road at this node; U-turn only at dead ends (zero-alloc)
       outScratch.length = 0;
@@ -491,12 +785,19 @@ export function createTraffic(region, scene, opts) {
       const nextDir = next.a === node ? 1 : -1;
       const nextLane = isMultiLane(next) ? (c.laneIndex & 1) : 0;
 
+      // Determine whether this maneuver is a left turn (requires yielding to oncoming traffic)
+      const [adx, adz] = approachDir(c);
+      const al = Math.hypot(adx, adz) || 1;
+      const [nFx, nFz] = departDir(next, nextDir);
+      const turnCross = (adx / al) * nFz - (adz / al) * nFx;
+      const isLeftTurn = turnCross < -0.35;
+
       // Check node occupancy & next-edge entry clearance before entering the junction
-      let blocked = isNodeBusy(node, c);
+      let blocked = isNodeBusy(node, c, isLeftTurn);
       if (!blocked) {
         for (let i = 0; i < cars.length; i++) {
           const o = cars[i];
-          if (!o.turning && o.edgeId === next.id && o.dir === nextDir && o.laneIndex === nextLane && o.s < ENTRY_CLEAR) {
+          if (!o.turning && o.edgeId === next.id && o.dir === nextDir && occupiesLane(o, nextLane) && o.s < ENTRY_CLEAR) {
             blocked = true;
             break;
           }
@@ -506,6 +807,7 @@ export function createTraffic(region, scene, opts) {
         c.speed = Math.max(0, c.speed - IDM_MAX_DECEL * dt);
         return;
       }
+      c.committedSig = false;
       startTurn(c, e, node, next, nextDir, nextLane);
     }
   }
@@ -534,10 +836,16 @@ export function createTraffic(region, scene, opts) {
     scene.add(lightsMesh);
   }
 
-  // full models for the nearest cars: a pool per shape, built on first use and reused
-  const near = scene && opts.near ? opts.near : null;
+  // full models for the nearest cars: a pool per shape, built on first use and reused, with ±25 m hysteresis
+  const near = scene && opts.near ? {
+    count: opts.near.count != null ? opts.near.count : (opts.near.detail === 'low' ? NEAR_LOW_COUNT : NEAR_DEFAULT_COUNT),
+    radius: opts.near.radius != null ? opts.near.radius : NEAR_DEFAULT_RADIUS,
+    build: opts.near.build,
+  } : null;
   const pool = SHAPES.map(() => []); // {vis, car}
   const nearSet = new Set();
+  const prevNearSet = new Set();
+  let prevNearPx = Infinity, prevNearPz = Infinity;
   const outScratch = [];
   const candPool = [];
   const shapeCounts = [0, 0, 0];
@@ -564,31 +872,32 @@ export function createTraffic(region, scene, opts) {
     }
   }
 
-  const _slopeRes = { gy: 0, pitch: 0, roll: 0 };
-  function sampleSlope(c, out) {
-    const sh = SHAPES[c.shape];
-    const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
-    const rx = Math.cos(c.yaw), rz = -Math.sin(c.yaw);
-    const hl = sh.hz * 0.78, hw = sh.hx * 0.85;
-    const hF = H(c.x + fx * hl, c.z + fz * hl);
-    const hB = H(c.x - fx * hl, c.z - fz * hl);
-    const hR = H(c.x + rx * hw, c.z + rz * hw);
-    const hL = H(c.x - rx * hw, c.z - rz * hw);
-    out.gy = (hF + hB + hR + hL) * 0.25;
-    out.pitch = Math.max(-0.45, Math.min(0.45, Math.atan2(hF - hB, hl * 2)));
-    out.roll = Math.max(-0.45, Math.min(0.45, Math.atan2(hR - hL, hw * 2)));
-  }
-
   function pickNear(px, pz) {
+    // Reset hysteresis cleanly if the camera/player teleported
+    if (Math.hypot(px - prevNearPx, pz - prevNearPz) > NEAR_HYSTERESIS) {
+      prevNearSet.clear();
+    } else {
+      prevNearSet.clear();
+      for (const c of nearSet) prevNearSet.add(c);
+    }
+    prevNearPx = px;
+    prevNearPz = pz;
     nearSet.clear();
     if (!near) return;
+
+    const enterR = near.radius;
+    const exitR = enterR + NEAR_HYSTERESIS;
     let candCount = 0;
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i], d = Math.hypot(c.x - px, c.z - pz);
-      if (d <= near.radius) {
+      const wasNear = prevNearSet.has(c);
+      if (d <= (wasNear ? exitR : enterR)) {
         let slot = candPool[candCount];
-        if (!slot) { slot = { d: 0, c: null }; candPool[candCount] = slot; }
-        slot.d = d; slot.c = c;
+        if (!slot) { slot = { d: 0, effD: 0, c: null }; candPool[candCount] = slot; }
+        slot.d = d;
+        // ±25 m hysteresis bias keeps already-promoted models from popping back and forth at the boundary
+        slot.effD = wasNear ? d - NEAR_HYSTERESIS : d;
+        slot.c = c;
         candCount++;
       }
     }
@@ -596,7 +905,7 @@ export function createTraffic(region, scene, opts) {
     const take = Math.min(near.count, candCount);
     for (let i = 0; i < take; i++) {
       let best = i;
-      for (let j = i + 1; j < candCount; j++) if (candPool[j].d < candPool[best].d) best = j;
+      for (let j = i + 1; j < candCount; j++) if (candPool[j].effD < candPool[best].effD) best = j;
       if (best !== i) { const t = candPool[i]; candPool[i] = candPool[best]; candPool[best] = t; }
       nearSet.add(candPool[i].c);
     }
@@ -628,15 +937,14 @@ export function createTraffic(region, scene, opts) {
         if (sh) sh.visible = !!c;
         if (!c) continue;
         const s = p.vis.spec || {};
-        sampleSlope(c, _slopeRes);
         // a physics car at rest sits with its body centre halfHeight above the visual road surface
-        r.position.set(c.x, _slopeRes.gy + ROAD_LIFT + (s.halfHeight || 0.6), c.z);
+        r.position.set(c.x, c.gy + ROAD_LIFT + (s.halfHeight || 0.6), c.z);
         r.rotation.order = 'YXZ';
-        r.rotation.set(_slopeRes.pitch, c.yaw, _slopeRes.roll);
+        r.rotation.set(c.pitch, c.yaw, c.roll);
         if (sh) {
-          sh.position.set(c.x, _slopeRes.gy + ROAD_LIFT + 0.04, c.z);
+          sh.position.set(c.x, c.gy + ROAD_LIFT + 0.04, c.z);
           sh.rotation.order = 'YXZ';
-          sh.rotation.set(_slopeRes.pitch, c.yaw, _slopeRes.roll);
+          sh.rotation.set(c.pitch, c.yaw, c.roll);
         }
         if (typeof p.vis.updateDynamicParts === 'function') {
           const wr = s.wheelRadius || 0.36;
@@ -664,10 +972,9 @@ export function createTraffic(region, scene, opts) {
       if (nearSet.has(c)) continue;
       const sh = SHAPES[c.shape];
       const m = meshes[c.shape];
-      sampleSlope(c, _slopeRes);
-      _euler.set(_slopeRes.pitch, c.yaw, _slopeRes.roll, 'YXZ');
+      _euler.set(c.pitch, c.yaw, c.roll, 'YXZ');
       _q.setFromEuler(_euler);
-      _p.set(c.x, _slopeRes.gy + ROAD_LIFT, c.z);
+      _p.set(c.x, c.gy + ROAD_LIFT, c.z);
       _m.compose(_p, _q, _s);
       m.setMatrixAt(n[c.shape], _m);
       m.setColorAt(n[c.shape], _c.setHex(c.color));
@@ -754,10 +1061,16 @@ export function createTraffic(region, scene, opts) {
     // leaders first so followers see where they are now
     cars.sort((a, b) => (a.edgeId - b.edgeId) || (a.dir - b.dir) || (a.laneIndex - b.laneIndex) || (b.s - a.s));
     const invDt = 1 / Math.max(dt, 1e-4);
+    const slopeAlpha = Math.min(1, dt * 8);
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
       advance(c, dt);
       place(c);
+      // Spring-damped suspension smoothing over terrain facets
+      sampleSlope(c, _slopeRes);
+      c.gy = _slopeRes.gy;
+      c.pitch += (_slopeRes.pitch - c.pitch) * slopeAlpha;
+      c.roll += (_slopeRes.roll - c.roll) * slopeAlpha;
       const yawRate = wrapAngle(c.yaw - c.prevYaw) * invDt;
       const targetSteer = Math.max(-0.55, Math.min(0.55, yawRate * 0.45));
       c.steerAngle += (targetSteer - c.steerAngle) * Math.min(1, dt * 10);
@@ -767,7 +1080,10 @@ export function createTraffic(region, scene, opts) {
       const c = cars[i];
       if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) { cars.splice(i, 1); continue; }
       if (touching(c, simsScratch)) {
-        const ok = opts.onPromote({ x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, specKey: SHAPES[c.shape].specKey, color: c.color });
+        const ok = opts.onPromote({
+          x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
+          speed: c.speed, specKey: SHAPES[c.shape].specKey, color: c.color,
+        });
         if (ok) cars.splice(i, 1);
       }
     }
@@ -779,9 +1095,15 @@ export function createTraffic(region, scene, opts) {
     update,
     setHeadlights,
     getSimTime: () => simTime,
-    cars: () => cars.map((c) => ({ id: c.id, x: c.x, z: c.z, yaw: c.yaw, speed: c.speed, edgeId: c.edgeId, dir: c.dir, laneIndex: c.laneIndex, s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz })),
+    cars: () => cars.map((c) => ({
+      id: c.id, x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
+      speed: c.speed, edgeId: c.edgeId, dir: c.dir, laneIndex: c.laneIndex,
+      s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz,
+    })),
     dispose() {
       cars.length = 0;
+      nearSet.clear();
+      prevNearSet.clear();
       if (meshes) for (const m of meshes) { if (scene) scene.remove(m); m.geometry.dispose(); }
       if (meshes) meshes[0].material.dispose();
       if (lightsMesh) { if (scene) scene.remove(lightsMesh); lightsMesh.geometry.dispose(); lightsMat.dispose(); lightsMesh = null; lightsMat = null; }

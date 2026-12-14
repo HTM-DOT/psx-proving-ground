@@ -18,8 +18,20 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
   const DEFAULT_WIDTH = 480;
   const DEFAULT_HEIGHT = 360;
-  const DEFAULT_SNAP_X = 160.0;
-  const DEFAULT_SNAP_Y = 120.0;
+  const DEFAULT_SNAP_X = 240.0;
+  const DEFAULT_SNAP_Y = 180.0;
+
+  let maxAnisotropy = 8;
+  const sharedSnapRes = new THREE.Vector2(DEFAULT_SNAP_X, DEFAULT_SNAP_Y);
+
+  function setMaxAnisotropy(n) {
+    maxAnisotropy = Math.max(1, Math.min(8, Math.floor(n || 8)));
+    return maxAnisotropy;
+  }
+
+  function getMaxAnisotropy() {
+    return maxAnisotropy;
+  }
 
   const PALETTE = {
     skyFog: 0x9fb3c4,
@@ -55,12 +67,13 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
   function finalizeTexture(canvas, tiled) {
     const tex = new THREE.CanvasTexture(canvas);
     tex.magFilter = THREE.NearestFilter;
-    // Tiled surfaces get mipmaps: texels stay chunky up close, distant ground stops shimmering
-    tex.minFilter = tiled ? THREE.NearestMipmapNearestFilter : THREE.NearestFilter;
+    // Tiled surfaces get trilinear mipmaps + anisotropic filtering so grazing roads stay crisp
+    tex.minFilter = tiled ? THREE.LinearMipmapLinearFilter : THREE.NearestFilter;
     tex.generateMipmaps = !!tiled;
     if (tiled) {
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(8, maxAnisotropy);
     } else {
       tex.wrapS = THREE.ClampToEdgeWrapping;
       tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -90,6 +103,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       antialias: false,
       powerPreference: 'high-performance'
     });
+    if (renderer.capabilities && typeof renderer.capabilities.getMaxAnisotropy === 'function') {
+      setMaxAnisotropy(renderer.capabilities.getMaxAnisotropy());
+    }
     renderer.setPixelRatio(1);
     renderer.setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT, false);
     renderer.shadowMap.enabled = true;
@@ -157,10 +173,22 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     function setResolution(w, h) {
       const rw = Math.max(160, Math.round(w || DEFAULT_WIDTH));
       const rh = Math.max(120, Math.round(h || DEFAULT_HEIGHT));
+      if (canvas) {
+        canvas.width = rw;
+        canvas.height = rh;
+      }
       renderer.setPixelRatio(1);
       renderer.setSize(rw, rh, false);
       camera.aspect = rw / rh;
       camera.updateProjectionMatrix();
+      sharedSnapRes.set(Math.max(160, Math.round(rw * 0.5)), Math.max(120, Math.round(rh * 0.5)));
+    }
+
+    function syncViewportAspect(vw, vh, targetH = DEFAULT_HEIGHT) {
+      const th = Math.max(120, Math.round(targetH || DEFAULT_HEIGHT));
+      const w = Math.max(320, Math.round(th * ((vw || DEFAULT_WIDTH) / Math.max(1, vh || DEFAULT_HEIGHT))));
+      setResolution(w, th);
+      return { width: w, height: th };
     }
 
     return {
@@ -169,6 +197,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       camera: camera,
       lights: { sun: sunLight, hemi: hemiLight, rim: rimLight },
       setResolution: setResolution,
+      syncViewportAspect: syncViewportAspect,
       updateSunShadow: updateSunShadow,
       setViewDistance: function (far, fogNear, fogFar) { applyViewDistance(camera, scene, far, fogNear, fogFar); }
     };
@@ -959,8 +988,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       t.wrapS = THREE.RepeatWrapping;
       t.wrapT = THREE.RepeatWrapping;
       t.magFilter = THREE.NearestFilter;
-      t.minFilter = THREE.NearestMipmapNearestFilter;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
       t.generateMipmaps = true;
+      t.anisotropy = Math.min(8, maxAnisotropy);
       t.repeat.set(rx, ry);
       t.needsUpdate = true;
       return t;
@@ -1062,15 +1092,16 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       ? new THREE.MeshPhongMaterial(params)
       : new THREE.MeshLambertMaterial(params);
 
+    const hasCustomSnap = typeof o.snapX === 'number' || typeof o.snapY === 'number';
     const snapX = typeof o.snapX === 'number' ? o.snapX : DEFAULT_SNAP_X;
     const snapY = typeof o.snapY === 'number' ? o.snapY : DEFAULT_SNAP_Y;
 
     mat.customProgramCacheKey = function () {
-      return 'psx_snap_' + snapX + '_' + snapY + '_bayer5';
+      return hasCustomSnap ? ('psx_snap_' + snapX + '_' + snapY + '_bayer5') : 'psx_snap_shared_bayer5';
     };
 
     mat.onBeforeCompile = function (shader) {
-      shader.uniforms.uPsxSnap = { value: new THREE.Vector2(snapX, snapY) };
+      shader.uniforms.uPsxSnap = { value: hasCustomSnap ? new THREE.Vector2(snapX, snapY) : sharedSnapRes };
 
       shader.vertexShader = 'uniform vec2 uPsxSnap;\n' + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace(
@@ -1106,6 +1137,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     DEFAULT_WIDTH: DEFAULT_WIDTH,
     DEFAULT_HEIGHT: DEFAULT_HEIGHT,
     PALETTE: PALETTE,
+    setMaxAnisotropy: setMaxAnisotropy,
+    getMaxAnisotropy: getMaxAnisotropy,
     setupRenderer: setupRenderer,
     applyViewDistance: applyViewDistance,
     createTextureFactory: createTextureFactory,
