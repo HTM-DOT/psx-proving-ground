@@ -634,16 +634,6 @@ import { clamp, lerp } from '../shared/math.js';
       const CLOUD_SPAN = 1920;
       if (cloudInstMesh && _cMat) {
         if (camera && camera.quaternion) _cQuat.copy(camera.quaternion);
-        if (!cloudInstMesh._sortedPuffs) {
-          const flat = [];
-          for (let i = 0; i < cloudClusters.length; i++) {
-            const cl = cloudClusters[i];
-            for (let p = 0; p < cl.puffs.length; p++) {
-              flat.push({ cl: cl, pf: cl.puffs[p], distSq: 0 });
-            }
-          }
-          cloudInstMesh._sortedPuffs = flat;
-        }
         for (let i = 0; i < cloudClusters.length; i++) {
           const cl = cloudClusters[i];
           cl.x += cl.speedX * windBoost * stepDt;
@@ -654,34 +644,11 @@ import { clamp, lerp } from '../shared/math.js';
           const dz = cl.z - camZ;
           if (dz > CLOUD_R) cl.z -= Math.ceil((dz - CLOUD_R) / CLOUD_SPAN) * CLOUD_SPAN;
           else if (dz < -CLOUD_R) cl.z += Math.ceil((-CLOUD_R - dz) / CLOUD_SPAN) * CLOUD_SPAN;
-        }
-        // A37: Sort transparent cloud puffs back-to-front by camera distance (zero-alloc insertion sort)
-        const sortedPuffs = cloudInstMesh._sortedPuffs;
-        for (let i = 0; i < sortedPuffs.length; i++) {
-          const it = sortedPuffs[i];
-          const px = it.cl.x + it.pf.ox - camX;
-          const py = it.cl.y + it.pf.oy - camY;
-          const pz = it.cl.z + it.pf.oz - camZ;
-          it.distSq = px * px + py * py + pz * pz;
-        }
-        for (let i = 1; i < sortedPuffs.length; i++) {
-          const key = sortedPuffs[i];
-          const kd = key.distSq;
-          let j = i - 1;
-          while (j >= 0 && sortedPuffs[j].distSq < kd) {
-            sortedPuffs[j + 1] = sortedPuffs[j];
-            j--;
+          for (let p = 0; p < cl.puffs.length; p++) {
+            const pf = cl.puffs[p];
+            _cMat.compose(_cPos.set(cl.x + pf.ox, cl.y + pf.oy, cl.z + pf.oz), _cQuat, _cScale.set(pf.w, pf.h, 1));
+            cloudInstMesh.setMatrixAt(pf.instIdx, _cMat);
           }
-          sortedPuffs[j + 1] = key;
-        }
-        for (let i = 0; i < sortedPuffs.length; i++) {
-          const it = sortedPuffs[i];
-          _cMat.compose(
-            _cPos.set(it.cl.x + it.pf.ox, it.cl.y + it.pf.oy, it.cl.z + it.pf.oz),
-            _cQuat,
-            _cScale.set(it.pf.w, it.pf.h, 1)
-          );
-          cloudInstMesh.setMatrixAt(i, _cMat);
         }
         cloudInstMesh.instanceMatrix.needsUpdate = true;
       }

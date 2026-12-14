@@ -102,8 +102,37 @@ import { registry } from '../registry.js';
     return { near: p.fogNear * scale, far: p.fogFar * scale };
   }
 
-  function createWeatherSystem(scene, lights, _hudRoot) {
-    // A37: Duplicate 2D rain overlay canvas removed (3D volumetric rain curtains in volumetric_atmosphere.js handle precipitation).
+  function createWeatherSystem(scene, lights, hudRoot) {
+    // Low-res pixelated rain streak overlay canvas
+    const RW = 320;
+    const RH = 240;
+    const rainCanvas = document.createElement('canvas');
+    rainCanvas.id = 'psx-rain-canvas';
+    rainCanvas.width = RW;
+    rainCanvas.height = RH;
+    rainCanvas.style.position = 'fixed';
+    rainCanvas.style.inset = '0';
+    rainCanvas.style.width = '100%';
+    rainCanvas.style.height = '100%';
+    rainCanvas.style.pointerEvents = 'none';
+    rainCanvas.style.zIndex = '5';
+    rainCanvas.style.imageRendering = 'pixelated';
+    rainCanvas.style.display = 'none';
+    hudRoot.parentNode.insertBefore(rainCanvas, hudRoot);
+
+    const rctx = rainCanvas.getContext('2d');
+    rctx.imageSmoothingEnabled = false;
+
+    const drops = [];
+    for (let i = 0; i < 110; i++) {
+      drops.push({
+        x: Math.random() * RW,
+        y: Math.random() * RH,
+        len: 7 + Math.random() * 9,
+        spd: 170 + Math.random() * 110
+      });
+    }
+
     let current = WEATHER_PRESETS.day;
     let rainActive = false;
     const effective = Object.assign({}, WEATHER_PRESETS.day);
@@ -121,6 +150,7 @@ import { registry } from '../registry.js';
     function setRainActive(on) {
       rainActive = Boolean(on);
       syncEffective();
+      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
       return effective;
     }
 
@@ -130,6 +160,7 @@ import { registry } from '../registry.js';
       syncEffective();
       if (indoorMode) {
         if (scene) scene.userData.weatherPreset = p.id;
+        rainCanvas.style.display = 'none';
         return effective;
       }
       if (scene) {
@@ -165,6 +196,7 @@ import { registry } from '../registry.js';
         lights.hemi.groundColor.setHex(p.hemiGround);
         lights.hemi.intensity = p.hemiIntensity;
       }
+      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
       return effective;
     }
 
@@ -172,11 +204,32 @@ import { registry } from '../registry.js';
     function setIndoorMode(on) {
       const wasIndoor = indoorMode;
       indoorMode = !!on;
+      rainCanvas.style.display = (effective.rain && !indoorMode) ? 'block' : 'none';
       if (wasIndoor && !indoorMode && current) apply(current.id);
     }
 
-    function update(_dt, _speedKmh) {
-      // No-op: 3D volumetric rain handles precipitation without duplicate 2D canvas draws.
+    function update(dt, speedKmh) {
+      if (!effective.rain || indoorMode) return;
+      rctx.clearRect(0, 0, RW, RH);
+      rctx.strokeStyle = 'rgba(195, 218, 238, 0.52)';
+      rctx.lineWidth = 1;
+      const windX = -32 - Math.min(80, (speedKmh || 0) * 0.4);
+      rctx.beginPath();
+      for (let i = 0; i < drops.length; i++) {
+        const d = drops[i];
+        d.x += windX * dt;
+        d.y += d.spd * dt;
+        if (d.y > RH + 10) {
+          d.y = -10;
+          d.x = Math.random() * (RW + 60);
+        }
+        if (d.x < -10) d.x += RW + 20;
+        const x0 = Math.round(d.x);
+        const y0 = Math.round(d.y);
+        rctx.moveTo(x0, y0);
+        rctx.lineTo(x0 - 2, y0 + Math.round(d.len));
+      }
+      rctx.stroke();
     }
 
     return {

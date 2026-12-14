@@ -342,9 +342,6 @@ import { clamp, lerp } from '../shared/math.js';
     const _instQuat = new THREE.Quaternion();
     const _instScale = new THREE.Vector3();
     const _idQuat = new THREE.Quaternion();
-    const _sparkFwdZ = new THREE.Vector3(0, 0, 1);
-    const _sparkDir = new THREE.Vector3();
-    const _sparkQuat = new THREE.Quaternion();
     const _sortIdx = new Int16Array(MAX_NORMAL_PUFFS);
 
     function spawnPuff(kind, x, y, z, vx, vy, vz, startSize, endSize, maxLife, peakAlpha, buoyancy, drag, curlAmp, additive) {
@@ -859,11 +856,8 @@ import { clamp, lerp } from '../shared/math.js';
         additivePool.mesh.visible = false;
       }
 
-      // A37: Step & pack velocity-aligned metallic sparks
+      // Step & pack metallic sparks
       let activeSparks = 0;
-      const _spFwdZ = _sparkFwdZ;
-      const _spDir = _sparkDir;
-      const _spQuat = _sparkQuat;
       for (let i = 0; i < MAX_SPARKS; i++) {
         const sp = sparks[i];
         if (!sp.active) continue;
@@ -881,15 +875,7 @@ import { clamp, lerp } from '../shared/math.js';
           sp.vz *= 0.72;
         }
         const sc = Math.max(0.2, 1.0 - sp.life / sp.maxLife);
-        const spd = Math.hypot(sp.vx, sp.vy, sp.vz);
-        if (spd > 0.15) {
-          _spDir.set(sp.vx / spd, sp.vy / spd, sp.vz / spd);
-          _spQuat.setFromUnitVectors(_spFwdZ, _spDir);
-        } else {
-          _spQuat.copy(_idQuat);
-        }
-        const streakLen = sc * (1.2 + Math.min(2.8, spd * 0.15));
-        _instMat.compose(_instPos.set(sp.x, sp.y, sp.z), _spQuat, _instScale.set(sc * 0.85, sc * 0.85, streakLen));
+        _instMat.compose(_instPos.set(sp.x, sp.y, sp.z), _idQuat, _instScale.set(sc, sc, sc * 1.4));
         sparkMesh.setMatrixAt(activeSparks++, _instMat);
       }
       if (activeSparks > 0) {

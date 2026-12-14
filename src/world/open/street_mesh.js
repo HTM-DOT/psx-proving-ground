@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { Bucket, ROAD_LIFT } from './bucket.js';
-import { ROAD_LAYER_LIFT, sampleSurfaceNormal } from './ground.js';
+import { ROAD_LAYER_LIFT } from './ground.js';
 import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
-import { propGeometry, parkedCarGeometry, urbanTreeGeometry, streetlightGeometry, PROP_BASE } from './street_kit.js';
+import { propGeometry, parkedCarGeometry, urbanTreeGeometry, PROP_BASE } from './street_kit.js';
 import { STOREFRONT_SLOTS } from './materials.js';
 import { hash2i } from './rng.js';
 
@@ -16,7 +16,6 @@ const SIZE = 256;
 const SLAB = 3.0; // sidewalk 2x2 slab texture repeat (m)
 const inChunk = (x, z, cx, cz) => Math.floor(x / SIZE) === cx && Math.floor(z / SIZE) === cz;
 const WHITE = [1, 1, 1];
-const _snTmp = [0, 1, 0];
 const PARK_COLORS = [0x8a2a22, 0x2a4f8a, 0xc8c4b8, 0x26282c, 0x3a6a42, 0xb8902e, 0x7a7f86, 0x5a2a4e, 0x9a6a3a, 0x40586a];
 const GREENS = [new THREE.Color(1, 1, 1), new THREE.Color(0.85, 0.95, 0.8), new THREE.Color(1.1, 1.05, 0.8)];
 
@@ -83,8 +82,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
             oi: B.v(qo.x, yo + CURB, qo.z, v, 0.25, lip), ob: B.v(qo.x, yo - 0.4, qo.z, v, 0, lip),
           };
           if (prev) {
-            sampleSurfaceNormal(region.ground, (qi.x + qo.x) * 0.5, (qi.z + qo.z) * 0.5, _snTmp);
-            B.quad(prev.ti, prev.to, row.to, row.ti, _snTmp[0], _snTmp[1], _snTmp[2]);
+            B.quad(prev.ti, prev.to, row.to, row.ti, 0, 1, 0);
             const fr = fRoad(row.q), fo = fOut(row.q);
             B.quad(prev.cb, row.cb, row.ci, prev.ci, fr[0], 0, fr[2]);
             B.quad(prev.ob, row.ob, row.oi, prev.oi, fo[0], 0, fo[2]);
@@ -112,8 +110,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
           return [q.x, H(q.x, q.z) + ROAD_LAYER_LIFT.crossings, q.z];
         });
         const k = 0.9 + 0.1 * Math.sin(lat * 7 + ca);
-        sampleSurfaceNormal(region.ground, (pts[0][0] + pts[2][0]) * 0.5, (pts[0][2] + pts[2][2]) * 0.5, _snTmp);
-        paint.face(pts[0], pts[1], pts[2], pts[3], _snTmp, [k, k, k], 2, 0.4);
+        paint.face(pts[0], pts[1], pts[2], pts[3], [0, 1, 0], [k, k, k], 2, 0.4);
       }
     }
   }
@@ -152,8 +149,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
         const vo1 = B.v(qo1.x, yo1, qo1.z, qo1.x / SLAB, qo1.z / SLAB, top);
         const vi2 = B.v(qi2.x, yi2, qi2.z, qi2.x / SLAB, qi2.z / SLAB, top);
         const vo2 = B.v(qo2.x, yo2, qo2.z, qo2.x / SLAB, qo2.z / SLAB, top);
-        sampleSurfaceNormal(region.ground, (qi1.x + qo2.x) * 0.5, (qi1.z + qo2.z) * 0.5, _snTmp);
-        B.quad(vi1, vo1, vo2, vi2, _snTmp[0], _snTmp[1], _snTmp[2]);
+        B.quad(vi1, vo1, vo2, vi2, 0, 1, 0);
         addSkirt(qi1.x, yi1, qi1.z, qi2.x, yi2, qi2.z, CURB + 0.04, curbCol, -cp.n1x, -cp.n1z);
         addSkirt(qo1.x, yo1, qo1.z, qo2.x, yo2, qo2.z, CURB + 0.42, lip, cp.n1x, cp.n1z);
       } else {
@@ -170,13 +166,12 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
           aYs.push(ay);
           aVerts.push(B.v(arc[k].x, ay, arc[k].z, arc[k].x / SLAB, arc[k].z / SLAB, top));
         }
-        // Fan triangles from pOut to outer endpoints and curved inner curb arc (A34 terrain normal)
-        sampleSurfaceNormal(region.ground, pOut.x, pOut.z, _snTmp);
-        B.tri(vOut, vo1, aVerts[0], _snTmp[0], _snTmp[1], _snTmp[2]);
+        // Fan triangles from pOut to outer endpoints and curved inner curb arc
+        B.tri(vOut, vo1, aVerts[0], 0, 1, 0);
         for (let k = 0; k < aVerts.length - 1; k++) {
-          B.tri(vOut, aVerts[k], aVerts[k + 1], _snTmp[0], _snTmp[1], _snTmp[2]);
+          B.tri(vOut, aVerts[k], aVerts[k + 1], 0, 1, 0);
         }
-        B.tri(vOut, aVerts[aVerts.length - 1], vo2, _snTmp[0], _snTmp[1], _snTmp[2]);
+        B.tri(vOut, aVerts[aVerts.length - 1], vo2, 0, 1, 0);
         // 3-segment curved inner curb skirt
         for (let k = 0; k < arc.length - 1; k++) {
           const a = arc[k], b = arc[k + 1];
@@ -285,10 +280,7 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
           const qL = at(-0.55, out, 0), qR = at(0.55, out, 0);
           const vL = walk.v(qL[0], H(qL[0], qL[2]) + lift, qL[2], 0, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
           const vR = walk.v(qR[0], H(qR[0], qR[2]) + lift, qR[2], 0.7, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
-          if (prevL !== null) {
-            sampleSurfaceNormal(region.ground, (qL[0] + qR[0]) * 0.5, (qL[2] + qR[2]) * 0.5, _snTmp);
-            walk.quad(prevL, prevR, vR, vL, _snTmp[0], _snTmp[1], _snTmp[2]);
-          }
+          if (prevL !== null) walk.quad(prevL, prevR, vR, vL, 0, 1, 0);
           prevL = vL; prevR = vR;
         }
       }
@@ -495,8 +487,6 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   const MT = new Merge();
   const MTB = new Merge();
   const MC = new Merge();
-  const MCG = new Merge();
-  const MCT = new Merge();
   const MM = new Merge();
   if (lod === 0 && sharedBuckets) {
     mergeBucketInto(M, sharedBuckets.trim);
@@ -534,11 +524,6 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
       if (gTrunk) MTB.add(gTrunk, _m, GREENS[0]);
       if (gGrate) M.add(gGrate, _m, GREENS[0]);
       if (gCanopy) MT.add(gCanopy, _m, GREENS[p.g || 0]);
-    } else if (kind === 'streetlight' && lod === 0) {
-      // A36: Non-emissive streetlight pole metal -> M (mats.street), emissive lamp bulb -> ML (mats.lamp)
-      const [gPole, gBulb] = streetlightGeometry();
-      if (gPole) M.add(gPole, _m, GREENS[0]);
-      if (gBulb) ML.add(gBulb, _m, GREENS[0]);
     } else {
       const target = tree ? MT : kind === 'streetlight' ? ML : kind === 'manhole' ? MM : M;
       const geo = lod >= 1 ? lod1Geo : propGeometry(kind, p.v || 0);
@@ -546,22 +531,12 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     }
   }
   if (lod === 0) {
-    if (region.roads && !region.roads._edgeKindById) {
-      const ek = new Map();
-      for (const re of (region.roads.edges || [])) ek.set(re.id, re.kind);
-      region.roads._edgeKindById = ek;
-    }
-    const edgeKindById = region.roads && region.roads._edgeKindById;
     for (const c of ch.parked) {
-      const [gPaint, gTrim, gGlass] = parkedCarGeometry(c.shape);
+      const [gPaint, gTrim] = parkedCarGeometry(c.shape);
       alignToSlope(H, c.x, c.z, c.yaw, 1.6, _q);
-      // A35: Align parked car elevation to ROAD_LAYER_LIFT[edge.kind] so tires never sink on avenues/rings
-      const rKind = c.roadKind || (c.edge != null && edgeKindById ? edgeKindById.get(c.edge) : null);
-      const carLift = (rKind && ROAD_LAYER_LIFT[rKind] != null) ? ROAD_LAYER_LIFT[rKind] : ROAD_LAYER_LIFT.street;
-      _m.compose(_p.set(c.x, H(c.x, c.z) + carLift, c.z), _q, _s.set(1, 1, 1));
+      _m.compose(_p.set(c.x, H(c.x, c.z) + ROAD_LIFT, c.z), _q, _s.set(1, 1, 1));
       MC.add(gPaint, _m, _c.setHex(PARK_COLORS[c.color % PARK_COLORS.length]));
-      if (gTrim) MCT.add(gTrim, _m, GREENS[0]);
-      if (gGlass) MCG.add(gGlass, _m, GREENS[0]);
+      M.add(gTrim, _m, GREENS[0]);
     }
   }
   if (!MT.empty()) {
@@ -579,18 +554,6 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   if (!MC.empty()) {
     const m = new THREE.Mesh(MC.geometry(), mats.parkedCar || mats.street);
     m.name = 'parked-cars';
-    m.castShadow = true; m.receiveShadow = true;
-    group.add(m);
-  }
-  if (!MCG.empty()) {
-    const m = new THREE.Mesh(MCG.geometry(), mats.parkedCarGlass || mats.glass || mats.street);
-    m.name = 'parked-cars-glass';
-    m.castShadow = false; m.receiveShadow = true;
-    group.add(m);
-  }
-  if (!MCT.empty()) {
-    const m = new THREE.Mesh(MCT.geometry(), mats.parkedCarTrim || mats.street);
-    m.name = 'parked-cars-trim';
     m.castShadow = true; m.receiveShadow = true;
     group.add(m);
   }

@@ -6,37 +6,6 @@ import { makeRng } from './rng.js';
 // Proportioned against real vehicle widths (sedan 1.80 m, truck/bus 2.36 m × 8.70 m):
 // avenues carry two driving lanes + two curb parking lanes; highways carry four lanes + shoulders.
 const WIDTH = { highway: 22, ring: 18, avenue: 16, street: 9.5, rural: 8.5, dirt: 6.5 };
-export const ROAD_SPEED_LIMIT = { highway: 30, ring: 18, avenue: 16, street: 11, rural: 20, dirt: 9 };
-
-export function roadSpeedLimit(kind) {
-  return ROAD_SPEED_LIMIT[kind] || 14;
-}
-
-export function isMultiLaneRoad(edgeKind, roadWidth) {
-  const w = Number.isFinite(roadWidth) && roadWidth > 0 ? roadWidth : (WIDTH[edgeKind] || 9.5);
-  return edgeKind === 'highway' || edgeKind === 'ring' || (edgeKind === 'avenue' && w >= 14);
-}
-
-/**
- * Canonical right-hand lane lateral offset from road centerline (meters).
- * laneIndex 0 = outer/curb driving lane, laneIndex 1 = inner/fast driving lane.
- */
-export function getLaneOffset(edgeKind, roadWidth, laneIndex = 0) {
-  const w = Number.isFinite(roadWidth) && roadWidth > 0 ? roadWidth : (WIDTH[edgeKind] || 9.5);
-  const idx = laneIndex === 1 ? 1 : 0;
-  let off;
-  if (edgeKind === 'avenue') {
-    off = w >= 14 ? (idx === 1 ? 1.85 : 4.25) : Math.min(3.2, w * 0.25);
-  } else if (edgeKind === 'highway') {
-    off = idx === 1 ? 2.8 : 6.8;
-  } else if (edgeKind === 'ring') {
-    off = idx === 1 ? 2.2 : 5.8;
-  } else {
-    off = w * 0.25;
-  }
-  const maxSafe = Math.max(1.2, w * 0.5 - 1.35);
-  return off < 1.2 ? 1.2 : (off > maxSafe ? maxSafe : off);
-}
 const MAX_GRADE = { highway: 0.08, ring: 0.08, avenue: 0.1, street: 0.12, rural: 0.12, dirt: 0.16 };
 const RING_R = 1400;
 const PREFIX = ['Ash', 'Bram', 'Cedar', 'Elm', 'Fair', 'Glen', 'Hart', 'Iron', 'Kings', 'Lark', 'Mill', 'North',

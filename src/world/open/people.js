@@ -309,31 +309,14 @@ function pick(C, kind, x, z, maxD, rng, notThis) {
 
 // ---- residents ------------------------------------------------------------------------------
 
-const ROLES = ['worker', 'worker', 'commuter', 'commuter', 'retiree', 'retiree', 'student', 'shopper', 'shopper', 'runner', 'night_owl', 'idle'];
-
-/** A05: Map resident role to canonical Big-Five Lite archetype. */
-export function roleToArchetype(role) {
-  if (role === 'retiree' || role === 'elder') return 'elder';
-  if (role === 'runner' || role === 'jogger') return 'jogger';
-  if (role === 'commuter') return 'commuter';
-  if (role === 'shopper') return 'shopper';
-  if (role === 'night_owl') return 'night_owl';
-  if (role === 'worker') return 'worker';
-  return 'commuter';
-}
+const ROLES = ['worker', 'worker', 'worker', 'worker', 'retiree', 'retiree', 'student', 'student', 'shopper', 'runner', 'idle'];
 
 /** PROP-020: Role-coupled gait speed and carry-prop selection. */
 function roleBiomechanics(role, hurry, propR) {
-  if (role === 'retiree' || role === 'elder') {
+  if (role === 'retiree') {
     return {
-      speed: 0.76 + hurry * 0.26,
+      speed: 0.78 + hurry * 0.28,
       carryProp: propR < 0.28 ? 'bag' : (propR < 0.36 ? 'coffee' : 'none'),
-    };
-  }
-  if (role === 'night_owl') {
-    return {
-      speed: 0.96 + hurry * 0.42,
-      carryProp: propR < 0.28 ? 'coffee' : (propR < 0.45 ? 'bag' : 'none'),
     };
   }
   if (role === 'worker' || role === 'commuter') {
@@ -378,30 +361,22 @@ export function residentsOf(door, seed) {
     const role = ROLES[Math.floor(rng() * ROLES.length)];
     const propR = rng();
     const hasUmbrella = role === 'runner' ? (rng() < 0.15) : (rng() < 0.58);
-    // A05 / PROP-11: Deterministic Big-Five Lite personality traits
-    const archetype = roleToArchetype(role);
-    const sociability = 0.15 + rng() * 0.80;
-    const courage = Math.max(0.05, Math.min(0.98, rng() + (archetype === 'worker' ? 0.08 : archetype === 'elder' ? -0.10 : 0)));
-    const temper = Math.max(0.05, Math.min(0.98, rng() + (archetype === 'commuter' ? 0.10 : archetype === 'elder' ? -0.12 : 0)));
-    const hurry = Math.max(0.05, Math.min(0.98, rng() + (archetype === 'commuter' || archetype === 'jogger' ? 0.18 : archetype === 'elder' ? -0.20 : 0)));
-    const personality = { courage, temper, hurry, sociability, archetype };
+    // PROP-11: Active Big-3 behavioral personality traits
+    const sociable = 0.15 + rng() * 0.80;
+    const bravery = rng();
+    const hurry = rng();
     const bio = roleBiomechanics(role, hurry, propR);
     out.push({
       id,
       home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door },
       role,
-      archetype,
-      personality,
       speed: bio.speed,
       off: (rng() - 0.5) * 0.36,
       look: id,
       carryProp: bio.carryProp,
       hasUmbrella,
-      // Backward-compatible trait aliases
-      sociable: sociability,
-      bravery: courage,
-      courage,
-      temper,
+      sociable,
+      bravery,
       hurry,
       pairGroupId: null,
       pairPartnerId: null,
@@ -470,7 +445,7 @@ export function daySchedule(region, res, day) {
     else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80);
     else go(near('busStop', 260), 6 + rng() * 10);
   };
-  const wakeHour = { worker: 6.6, commuter: 6.8, retiree: 8.4, elder: 8.4, idle: 8.6, student: 7.2, runner: 6.3, jogger: 6.3, shopper: 9.0, night_owl: 11.5 }[res.role] || 8.0;
+  const wakeHour = { worker: 6.6, commuter: 6.8, retiree: 8.4, idle: 8.6, student: 7.2, runner: 6.3, shopper: 9.0 }[res.role] || 8.0;
   const wake = wakeHour * 60 + rng() * 100;
   acts.push({ place: H, until: (t = wake), stay: 'inside' });
   if (res.role === 'worker' || res.role === 'commuter' || res.role === 'student') {
@@ -499,9 +474,8 @@ export function daySchedule(region, res, day) {
     }
   }
   go(H, 0, Math.max(t, (res.role === 'retiree' ? 16.5 : 17.5) * 60 + rng() * 120));
-  const nightProb = res.role === 'night_owl' ? 0.88 : (res.role === 'retiree' ? 0.15 : 0.35);
-  if (rng() < nightProb && t < (res.role === 'night_owl' ? 23 * 60 : 21 * 60)) {
-    go(near('night'), 60 + rng() * 80, (res.role === 'night_owl' ? 20.5 : 19.2) * 60 + rng() * 90);
+  if (rng() < (res.role === 'retiree' ? 0.15 : 0.35) && t < 21 * 60) {
+    go(near('night'), 60 + rng() * 80, 19.2 * 60 + rng() * 90);
     if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
     go(H, 0);
   }
@@ -658,37 +632,6 @@ export function obstacleGrid(region) {
 }
 
 /** Everyone whose home is within r metres of (x, z), in a stable order. */
-/**
- * A05: Find the closest rain shelter (bus stop canopy, shop/cafe doorway, or home doorway)
- * within `maxD` metres so umbrella-less pedestrians can seek cover during rain.
- */
-export function nearestShelter(region, x, z, maxD = 70) {
-  const C = city(region);
-  const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size);
-  const n = Math.ceil(maxD / C.size) + 1;
-  let best = null, bestD2 = maxD * maxD;
-  const kinds = ['busStop', 'eat', 'errand', 'homes'];
-  for (let i = -n; i <= n; i++) {
-    for (let j = -n; j <= n; j++) {
-      const ch = C.chunk(cx + i, cz + j);
-      for (let k = 0; k < kinds.length; k++) {
-        const list = ch[kinds[k]];
-        if (!list) continue;
-        for (let m = 0; m < list.length; m++) {
-          const p = list[m];
-          const dx = p.x - x, dz = p.z - z;
-          const d2 = dx * dx + dz * dz;
-          if (d2 < bestD2 && d2 > 4.0) {
-            bestD2 = d2;
-            best = p;
-          }
-        }
-      }
-    }
-  }
-  return best;
-}
-
 export function residentsNear(region, x, z, r, cache) {
   const C = city(region), size = C.size, n = Math.ceil(r / size), out = [];
   const cx = Math.floor(x / size), cz = Math.floor(z / size);

@@ -1,17 +1,36 @@
 // Minimap and full-screen map of the open world, rasterized at 512x512 in time-sliced chunks,
-// with 2-layer compositing (static tile cache + 15 Hz dynamic entity overlay) and automatic
-// interior floorplan mode when inside a building (PROP-098, PROP-107, PROP-108, A44).
-
-import { getStrings } from './i18n.js';
+// plus automatic interior floorplan mode when inside a building (PROP-098, PROP-107, PROP-108).
 
 const HALF = 4500;
 const DEFAULT_MAP_PX = 512;
-const STATIC_THROTTLE_MS = 33;   // <= 30 Hz static tile re-projection when moving
-const ENTITY_INTERVAL_MS = 66;   // ~15 Hz dynamic entity overlay even when stationary
 const ROAD_STYLE = {
   highway: ['#f2c14e', 5], ring: ['#e8e2cf', 4], avenue: ['#d9d4c4', 3],
   street: ['#bdb8aa', 2], rural: ['#cfc39a', 2], dirt: ['#8f7a55', 1],
 };
+
+const I18N = {
+  en: {
+    closeBtn: '[X] CLOSE',
+    closeAria: 'Close map',
+    hintTouch: 'TAP TO CLOSE',
+    hintDesktop: 'MAP — ESC OR [X] TO CLOSE',
+    indoorTag: 'INDOOR',
+    exitTag: 'EXIT',
+  },
+  pt: {
+    closeBtn: '[X] FECHAR',
+    closeAria: 'Fechar mapa',
+    hintTouch: 'TOQUE PARA FECHAR',
+    hintDesktop: 'MAPA — ESC OU [X] PARA FECHAR',
+    indoorTag: 'INTERIOR',
+    exitTag: 'SAIDA',
+  },
+};
+
+function getLangStrings() {
+  const raw = (typeof window !== 'undefined' && window.__PSX_LANG__) || 'en';
+  return String(raw).toLowerCase().startsWith('pt') ? I18N.pt : I18N.en;
+}
 
 /** World metres (±4500) to canvas pixels [0, sizePx]; +x right, +z down. */
 export function worldToMap(x, z, sizePx) {
@@ -145,14 +164,13 @@ function drawSettlementNames(ctx, region, sizePx) {
 }
 
 /**
- * Round HUD minimap with 2-layer compositing (cached static terrain/road tile canvas +
- * 15 Hz dynamic entity overlay so traffic, police, and EMS update even when stationary),
- * plus automatic interior floorplan mode and full-screen map.
+ * Round HUD minimap that turns with the car (or switches to interior floorplan indoors),
+ * plus a full-screen map. Uses 512x512 time-sliced rasterization (PROP-098, PROP-107).
  * @param {any} region @param {HTMLElement} hudRoot @param {{touch?: boolean}} [opts]
  */
 export function createMinimap(region, hudRoot, opts = {}) {
   const MAP_PX = DEFAULT_MAP_PX; // PROP-098: 512x512 (4x fewer terrain samples than 1024x1024)
-  const strings = getStrings('minimap');
+  const strings = getLangStrings();
 
   const art = document.createElement('canvas');
   art.width = art.height = MAP_PX;
@@ -172,7 +190,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
   let disposed = false;
   let sliceTimer = 0;
   let sliceIdleId = 0;
-  let artDirty = true;
+  let artDirty = false;
   const hiImg = artCtx.createImageData(MAP_PX, MAP_PX);
   const hiData = hiImg.data;
   const invSize = (2 * HALF) / MAP_PX;
@@ -235,11 +253,6 @@ export function createMinimap(region, hudRoot, opts = {}) {
   hudRoot.appendChild(mini);
   const mctx = mini.getContext('2d');
 
-  // A44: Layer 1 — Static rotated terrain/road tile cache canvas
-  const tileCanvas = document.createElement('canvas');
-  tileCanvas.width = tileCanvas.height = mini.width;
-  const tileCtx = tileCanvas.getContext('2d');
-
   // Elevate #psx-fullmap to document.body with pointer-events: auto & explicit close button
   const full = document.createElement('div');
   full.id = 'psx-fullmap';
@@ -261,18 +274,12 @@ export function createMinimap(region, hudRoot, opts = {}) {
   fullHost.appendChild(full);
   const fctx = fcanvas.getContext('2d');
 
-  const last = {
-    x: 0, z: 0, yaw: 0,
-    onFoot: false, carX: 0, carZ: 0, hasCar: false,
-    doors: null, interior: null,
-    traffic: null, police: null, ems: null, entities: null,
-  };
+  const last = { x: 0, z: 0, yaw: 0, onFoot: false, carX: 0, carZ: 0, hasCar: false, doors: null, interior: null };
   const _ptScratch = { u: 0, v: 0 };
-  let lastStaticMs = -1;
-  let lastEntityMs = -1;
+  let lastDrawMs = -1;
   let lastDrawnX = 1e9, lastDrawnZ = 1e9, lastDrawnYaw = 1e9;
+  let lastDrawnOnFoot = false;
   let lastDrawnIndoor = false;
-  let tilePu = 0, tilePv = 0;
 
   function resolveInterior(extra) {
     if (extra && extra.interior !== undefined) return extra.interior;
@@ -309,114 +316,10 @@ export function createMinimap(region, hudRoot, opts = {}) {
     ctx.restore();
   }
 
-  function entityPos(ent) {
-    if (!ent) return null;
-    if (typeof ent.x === 'number' && typeof ent.z === 'number') return ent;
-    if (ent.pos && typeof ent.pos.x === 'number' && typeof ent.pos.z === 'number') return ent.pos;
-    if (ent.position && typeof ent.position.x === 'number' && typeof ent.position.z === 'number') return ent.position;
-    return null;
-  }
-
-  /**
-   * A44: Draw dynamic world entities (traffic, police, EMS, generic AI/targets, doors, parked car)
-   * in MAP_PX coordinate space (works inside both rotated minimap transform and full-screen map).
-   */
-  function drawDynamicEntities(ctx, invScale, nowMs) {
-    const flash = ((nowMs / 220) | 0) & 1;
-
-    // On-foot doors & parked car
-    if (last.onFoot) {
-      if (last.doors && last.doors.length) {
-        const doorSz = Math.max(1.0, 4.5 * invScale);
-        ctx.fillStyle = '#5ee8b7';
-        ctx.strokeStyle = '#111';
-        ctx.lineWidth = Math.max(0.4, 1.2 * invScale);
-        for (let i = 0; i < last.doors.length; i++) {
-          const d = last.doors[i];
-          if (!d) continue;
-          worldToMapInto(d.x, d.z, MAP_PX, _ptScratch);
-          ctx.fillRect(_ptScratch.u - doorSz * 0.5, _ptScratch.v - doorSz * 0.5, doorSz, doorSz);
-          ctx.strokeRect(_ptScratch.u - doorSz * 0.5, _ptScratch.v - doorSz * 0.5, doorSz, doorSz);
-        }
-      }
-      if (last.hasCar) {
-        worldToMapInto(last.carX, last.carZ, MAP_PX, _ptScratch);
-        carMarker(ctx, _ptScratch.u, _ptScratch.v, Math.max(1.4, 7.0 * invScale));
-      }
-    }
-
-    // Traffic / civilian cars
-    if (last.traffic && last.traffic.length) {
-      const r = Math.max(0.8, 3.2 * invScale);
-      ctx.fillStyle = '#d4dce4';
-      ctx.strokeStyle = '#101216';
-      ctx.lineWidth = Math.max(0.35, 1.0 * invScale);
-      for (let i = 0; i < last.traffic.length; i++) {
-        const p = entityPos(last.traffic[i]);
-        if (!p) continue;
-        worldToMapInto(p.x, p.z, MAP_PX, _ptScratch);
-        ctx.fillRect(_ptScratch.u - r, _ptScratch.v - r, r * 2, r * 2);
-        ctx.strokeRect(_ptScratch.u - r, _ptScratch.v - r, r * 2, r * 2);
-      }
-    }
-
-    // Police units (flashing red / blue)
-    if (last.police && last.police.length) {
-      const r = Math.max(1.1, 4.4 * invScale);
-      ctx.fillStyle = flash ? '#ff3a30' : '#3a86ff';
-      ctx.strokeStyle = '#090b0d';
-      ctx.lineWidth = Math.max(0.45, 1.3 * invScale);
-      for (let i = 0; i < last.police.length; i++) {
-        const p = entityPos(last.police[i]);
-        if (!p) continue;
-        worldToMapInto(p.x, p.z, MAP_PX, _ptScratch);
-        ctx.beginPath();
-        ctx.arc(_ptScratch.u, _ptScratch.v, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-
-    // EMS / Ambulance units (flashing white / crimson)
-    if (last.ems && last.ems.length) {
-      const r = Math.max(1.1, 4.4 * invScale);
-      ctx.fillStyle = flash ? '#ffffff' : '#e63946';
-      ctx.strokeStyle = '#090b0d';
-      ctx.lineWidth = Math.max(0.45, 1.3 * invScale);
-      for (let i = 0; i < last.ems.length; i++) {
-        const p = entityPos(last.ems[i]);
-        if (!p) continue;
-        worldToMapInto(p.x, p.z, MAP_PX, _ptScratch);
-        ctx.fillRect(_ptScratch.u - r, _ptScratch.v - r, r * 2, r * 2);
-        ctx.strokeRect(_ptScratch.u - r, _ptScratch.v - r, r * 2, r * 2);
-      }
-    }
-
-    // Generic entities array ({ x, z, kind?: 'police'|'ems'|'traffic'|'ai' })
-    if (last.entities && last.entities.length) {
-      ctx.strokeStyle = '#090b0d';
-      ctx.lineWidth = Math.max(0.4, 1.1 * invScale);
-      for (let i = 0; i < last.entities.length; i++) {
-        const ent = last.entities[i];
-        const p = entityPos(ent);
-        if (!p) continue;
-        const kind = ent.kind || ent.type || 'ai';
-        const r = Math.max(0.9, (kind === 'police' || kind === 'ems' ? 4.4 : 3.4) * invScale);
-        if (kind === 'police') ctx.fillStyle = flash ? '#ff3a30' : '#3a86ff';
-        else if (kind === 'ems') ctx.fillStyle = flash ? '#ffffff' : '#e63946';
-        else if (kind === 'traffic') ctx.fillStyle = '#d4dce4';
-        else ctx.fillStyle = '#f2b824';
-        worldToMapInto(p.x, p.z, MAP_PX, _ptScratch);
-        ctx.beginPath();
-        ctx.arc(_ptScratch.u, _ptScratch.v, r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-    }
-  }
-
   /**
    * PROP-107: Interior floorplan renderer for both the circular minimap and full-screen map.
+   * Transforms world coordinates into room-local space so walls, furniture, exit door,
+   * keeper, patrons, and the player arrow render cleanly without city-map bleed.
    */
   function drawInteriorFloorplan(ctx, W, interior, px, pz, pyaw, circularClip) {
     const R = Math.round(W / 2);
@@ -428,6 +331,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     const cosY = Math.cos(roomYaw);
     const sinY = Math.sin(roomYaw);
 
+    // Map world (wx, wz) into room-local (lx, lz)
     function toLocalX(wx, wz) {
       const dx = wx - cx;
       const dz = wz - cz;
@@ -450,9 +354,11 @@ export function createMinimap(region, hudRoot, opts = {}) {
       ctx.clip();
     }
 
+    // Blueprint slate backdrop
     ctx.fillStyle = '#11161d';
     ctx.fillRect(0, 0, W, W);
 
+    // Subtle 2m grid
     const gridStep = Math.max(8, Math.round(scale * 2));
     ctx.strokeStyle = 'rgba(84, 114, 140, 0.16)';
     ctx.lineWidth = 1;
@@ -465,6 +371,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     }
     ctx.stroke();
 
+    // Room floor & walls
     const rw = roomW * scale;
     const rd = roomD * scale;
     const rx0 = Math.round(R - rw * 0.5);
@@ -475,6 +382,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     ctx.lineWidth = Math.max(2, Math.round(W / 96));
     ctx.strokeRect(rx0, ry0, Math.round(rw), Math.round(rd));
 
+    // Interior furniture / props / partition walls
     const blocks = interior.placedAABBs || interior.colliders;
     if (blocks && blocks.length) {
       ctx.fillStyle = '#2d3a48';
@@ -483,11 +391,13 @@ export function createMinimap(region, hudRoot, opts = {}) {
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         if (!b) continue;
+        // Support both { minX, maxX, minZ, maxZ } and { x, z, hx, hz }
         const bx = b.x !== undefined ? b.x : (b.minX !== undefined ? (b.minX + b.maxX) * 0.5 : null);
         const bz = b.z !== undefined ? b.z : (b.minZ !== undefined ? (b.minZ + b.maxZ) * 0.5 : null);
         const bhx = b.hx !== undefined ? b.hx : (b.minX !== undefined ? (b.maxX - b.minX) * 0.5 : 0.4);
         const bhz = b.hz !== undefined ? b.hz : (b.minZ !== undefined ? (b.maxZ - b.minZ) * 0.5 : 0.4);
         if (bx === null || bz === null) continue;
+        // Skip outer boundary wall colliders larger than the room itself
         if (bhx * 2 >= roomW * 0.96 && bhz * 2 >= roomD * 0.96) continue;
         const lx = toLocalX(bx, bz);
         const lz = toLocalZ(bx, bz);
@@ -500,6 +410,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
       }
     }
 
+    // Exit door marker
     if (interior.exit) {
       const ex = R + toLocalX(interior.exit.x, interior.exit.z) * scale;
       const ez = R + toLocalZ(interior.exit.x, interior.exit.z) * scale;
@@ -511,6 +422,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
       ctx.strokeRect(Math.round(ex - ds), Math.round(ez - ds * 0.5), ds * 2, ds);
     }
 
+    // Elevators (cyan markers)
     if (interior.elevators && interior.elevators.length) {
       const es = Math.max(5, Math.round(W * 0.036));
       ctx.fillStyle = '#58d8e8';
@@ -526,6 +438,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
       }
     }
 
+    // Patrons (light-blue dots)
     if (interior.patrons && interior.patrons.length) {
       const pr = Math.max(3, Math.round(W * 0.02));
       ctx.fillStyle = '#8ad2ff';
@@ -543,6 +456,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
       }
     }
 
+    // Shopkeeper / host (bright green diamond)
     if (interior.keeper) {
       const kx = R + toLocalX(interior.keeper.x, interior.keeper.z) * scale;
       const kz = R + toLocalZ(interior.keeper.x, interior.keeper.z) * scale;
@@ -560,6 +474,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
       ctx.stroke();
     }
 
+    // Player arrow in room-local space
     const plx = R + toLocalX(px, pz) * scale;
     const plz = R + toLocalZ(px, pz) * scale;
     ctx.save();
@@ -568,6 +483,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     arrow(ctx, 0, 0, Math.max(7, Math.round(W * 0.055)));
     ctx.restore();
 
+    // Compact crisp room tag (>= 9px integer)
     const tagFont = Math.max(10, Math.round(W * 0.075));
     const roomTag = (interior.label ? String(interior.label).split('—')[0].trim().slice(0, 14) : strings.indoorTag).toUpperCase();
     ctx.font = `bold ${tagFont}px "Courier New", monospace`;
@@ -591,78 +507,22 @@ export function createMinimap(region, hudRoot, opts = {}) {
     }
   }
 
-  function drawFull(nowMs) {
+  function drawFull() {
     if (last.interior) {
       drawInteriorFloorplan(fctx, MAP_PX, last.interior, last.x, last.z, last.yaw, false);
       return;
     }
     fctx.drawImage(fullArt, 0, 0);
-    drawDynamicEntities(fctx, 1.0, nowMs || (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+    if (last.onFoot && last.hasCar) {
+      worldToMapInto(last.carX, last.carZ, MAP_PX, _ptScratch);
+      carMarker(fctx, _ptScratch.u, _ptScratch.v, 6);
+    }
     worldToMapInto(last.x, last.z, MAP_PX, _ptScratch);
     fctx.save();
     fctx.translate(_ptScratch.u, _ptScratch.v);
     fctx.rotate(-last.yaw);
     arrow(fctx, 0, 0, 10);
     fctx.restore();
-  }
-
-  function redrawStaticTileLayer(x, z, yaw, W) {
-    const R = Math.round(W / 2);
-    const k = W / view;
-    worldToMapInto(x, z, MAP_PX, _ptScratch);
-    tilePu = Math.round(_ptScratch.u * 2) * 0.5;
-    tilePv = Math.round(_ptScratch.v * 2) * 0.5;
-    const sx = Math.max(0, Math.floor(tilePu - subHalfPx));
-    const sy = Math.max(0, Math.floor(tilePv - subHalfPx));
-    const ex = Math.min(MAP_PX, Math.ceil(tilePu + subHalfPx));
-    const ey = Math.min(MAP_PX, Math.ceil(tilePv + subHalfPx));
-    const sw = ex - sx;
-    const sh = ey - sy;
-
-    tileCtx.save();
-    tileCtx.clearRect(0, 0, W, W);
-    tileCtx.beginPath();
-    tileCtx.arc(R, R, R - 2, 0, Math.PI * 2);
-    tileCtx.clip();
-    tileCtx.fillStyle = '#20384a';
-    tileCtx.fillRect(0, 0, W, W);
-    tileCtx.translate(R, R);
-    tileCtx.rotate(yaw);
-    tileCtx.scale(k / artPerM, k / artPerM);
-    tileCtx.translate(-tilePu, -tilePv);
-    tileCtx.imageSmoothingEnabled = false;
-    if (sw > 0 && sh > 0) {
-      tileCtx.drawImage(art, sx, sy, sw, sh, sx, sy, sw, sh);
-    }
-    tileCtx.restore();
-  }
-
-  function compositeMinimap(yaw, W, nowMs) {
-    const R = Math.round(W / 2);
-    const k = W / view;
-    const invScale = artPerM / k;
-
-    mctx.clearRect(0, 0, W, W);
-    mctx.drawImage(tileCanvas, 0, 0);
-
-    // Layer 2: Dynamic entities in rotated world space clipped to circular bezel
-    mctx.save();
-    mctx.beginPath();
-    mctx.arc(R, R, R - 2, 0, Math.PI * 2);
-    mctx.clip();
-    mctx.translate(R, R);
-    mctx.rotate(yaw);
-    mctx.scale(k / artPerM, k / artPerM);
-    mctx.translate(-tilePu, -tilePv);
-    drawDynamicEntities(mctx, invScale, nowMs);
-    mctx.restore();
-
-    arrow(mctx, R, R, Math.round(W * 0.065));
-    mctx.lineWidth = 4;
-    mctx.strokeStyle = 'rgba(10,12,16,0.9)';
-    mctx.beginPath();
-    mctx.arc(R, R, R - 2, 0, Math.PI * 2);
-    mctx.stroke();
   }
 
   function isHudHidden() {
@@ -673,7 +533,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
 
   /**
    * @param {number} x @param {number} z @param {number} yaw
-   * @param {{ onFoot?: boolean, carX?: number, carZ?: number, hasCar?: boolean, doors?: any[], interior?: any, traffic?: any[], cars?: any[], police?: any[], ems?: any[], entities?: any[] }} [extra]
+   * @param {{ onFoot?: boolean, carX?: number, carZ?: number, hasCar?: boolean, doors?: any[], interior?: any }} [extra]
    */
   function update(x, z, yaw, extra) {
     last.x = x; last.z = z; last.yaw = yaw;
@@ -685,10 +545,6 @@ export function createMinimap(region, hudRoot, opts = {}) {
     last.carZ = extra && extra.carZ !== undefined ? extra.carZ : 0;
     last.doors = extra && extra.doors ? extra.doors : null;
     last.interior = activeInterior;
-    last.traffic = extra ? (extra.traffic || extra.cars || null) : null;
-    last.police = extra ? (extra.police || null) : null;
-    last.ems = extra ? (extra.ems || extra.ambulance || null) : null;
-    last.entities = extra ? (extra.entities || extra.targets || extra.ai || null) : null;
 
     const fullOpen = !full.classList.contains('fm-hidden');
     if (isHudHidden() && !fullOpen) return;
@@ -700,44 +556,71 @@ export function createMinimap(region, hudRoot, opts = {}) {
       isIndoor !== lastDrawnIndoor ||
       Math.abs(x - lastDrawnX) > 0.05 ||
       Math.abs(z - lastDrawnZ) > 0.05 ||
-      Math.abs(yaw - lastDrawnYaw) > 0.002;
+      Math.abs(yaw - lastDrawnYaw) > 0.002 ||
+      onFoot !== lastDrawnOnFoot;
+    if (lastDrawMs >= 0 && !moved) return;
+    if (lastDrawMs >= 0 && !artDirty && isIndoor === lastDrawnIndoor && (now - lastDrawMs < 33)) return;
 
-    const entityDue = lastEntityMs < 0 || (now - lastEntityMs >= ENTITY_INTERVAL_MS);
+    artDirty = false;
+    lastDrawMs = now;
+    lastDrawnX = x; lastDrawnZ = z; lastDrawnYaw = yaw;
+    lastDrawnOnFoot = onFoot;
+    lastDrawnIndoor = isIndoor;
+
     const W = mini.width;
-
     if (activeInterior) {
-      if (!moved && !entityDue) return;
-      if (moved && lastStaticMs >= 0 && !artDirty && isIndoor === lastDrawnIndoor && (now - lastStaticMs < STATIC_THROTTLE_MS)) {
-        if (!entityDue) return;
-      }
-      artDirty = false;
-      lastStaticMs = now;
-      lastEntityMs = now;
-      lastDrawnX = x; lastDrawnZ = z; lastDrawnYaw = yaw;
-      lastDrawnIndoor = true;
       drawInteriorFloorplan(mctx, W, activeInterior, x, z, yaw, true);
-      if (fullOpen) drawFull(now);
+      if (fullOpen) drawFull();
       return;
     }
 
-    // Outdoor 2-layer update:
-    // 1. Static tile cache redrawn only on move/rotate/artDirty (throttled <= 30 Hz)
-    let staticUpdated = false;
-    if (moved && (lastStaticMs < 0 || artDirty || isIndoor !== lastDrawnIndoor || (now - lastStaticMs >= STATIC_THROTTLE_MS))) {
-      artDirty = false;
-      lastStaticMs = now;
-      lastDrawnX = x; lastDrawnZ = z; lastDrawnYaw = yaw;
-      lastDrawnIndoor = false;
-      redrawStaticTileLayer(x, z, yaw, W);
-      staticUpdated = true;
-    }
+    const R = Math.round(W / 2);
+    const k = W / view; // canvas px per metre
+    worldToMapInto(x, z, MAP_PX, _ptScratch);
+    const pu = Math.round(_ptScratch.u * 2) * 0.5;
+    const pv = Math.round(_ptScratch.v * 2) * 0.5;
+    const sx = Math.max(0, Math.floor(pu - subHalfPx));
+    const sy = Math.max(0, Math.floor(pv - subHalfPx));
+    const ex = Math.min(MAP_PX, Math.ceil(pu + subHalfPx));
+    const ey = Math.min(MAP_PX, Math.ceil(pv + subHalfPx));
+    const sw = ex - sx;
+    const sh = ey - sy;
 
-    // 2. Dynamic entity overlay composites at 15 Hz even when player is stationary
-    if (staticUpdated || entityDue) {
-      lastEntityMs = now;
-      compositeMinimap(lastDrawnYaw, W, now);
-      if (fullOpen) drawFull(now);
+    mctx.save();
+    mctx.clearRect(0, 0, W, W);
+    mctx.beginPath(); mctx.arc(R, R, R - 2, 0, Math.PI * 2); mctx.clip();
+    mctx.fillStyle = '#20384a'; mctx.fillRect(0, 0, W, W);
+    // heading up: rotate the world by the player/car yaw around the integer centre
+    mctx.translate(R, R); mctx.rotate(yaw); mctx.scale(k / artPerM, k / artPerM); mctx.translate(-pu, -pv);
+    mctx.imageSmoothingEnabled = false;
+    if (sw > 0 && sh > 0) {
+      mctx.drawImage(art, sx, sy, sw, sh, sx, sy, sw, sh);
     }
+    if (onFoot) {
+      const invScale = artPerM / k;
+      if (last.doors && last.doors.length) {
+        const doorSz = Math.max(1.0, 4.5 * invScale);
+        mctx.fillStyle = '#5ee8b7';
+        mctx.strokeStyle = '#111';
+        mctx.lineWidth = Math.max(0.4, 1.2 * invScale);
+        for (let i = 0; i < last.doors.length; i++) {
+          const d = last.doors[i];
+          if (!d) continue;
+          worldToMapInto(d.x, d.z, MAP_PX, _ptScratch);
+          mctx.fillRect(_ptScratch.u - doorSz * 0.5, _ptScratch.v - doorSz * 0.5, doorSz, doorSz);
+          mctx.strokeRect(_ptScratch.u - doorSz * 0.5, _ptScratch.v - doorSz * 0.5, doorSz, doorSz);
+        }
+      }
+      if (last.hasCar) {
+        worldToMapInto(last.carX, last.carZ, MAP_PX, _ptScratch);
+        carMarker(mctx, _ptScratch.u, _ptScratch.v, Math.max(1.4, 7.0 * invScale));
+      }
+    }
+    mctx.restore();
+    arrow(mctx, R, R, Math.round(W * 0.065));
+    mctx.lineWidth = 4; mctx.strokeStyle = 'rgba(10,12,16,0.9)';
+    mctx.beginPath(); mctx.arc(R, R, R - 2, 0, Math.PI * 2); mctx.stroke();
+    if (fullOpen) drawFull();
   }
 
   function openFullMap() { full.classList.remove('fm-hidden'); drawFull(); }

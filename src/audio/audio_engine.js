@@ -2,12 +2,11 @@ import { registry } from '../registry.js';
 import { clamp } from '../shared/math.js';
 
 /**
- * Procedural Web Audio Synthesizer for PSX Proving Ground (A45)
- * - Safe lazy AudioContext unlock & master DynamicsCompressorNode limiter
- * - Unified outdoorBus -> indoorLPF (22 kHz outdoor -> 650 Hz indoor) -> outdoorGain -> compressor -> master
- * - Multi-layer RPM/exhaust engine synth, surface-aware tire screech/gravel, metallic impacts,
- *   spatial panning & Doppler helper, traffic horns, interior jukebox tracks, organic urban/night
- *   ambience (harsh 4150 Hz cricket beep removed), and full dispose() cleanup.
+ * Procedural Web Audio Synthesizer for PSX Proving Ground
+ * Safe lazy AudioContext unlock, master DynamicsCompressorNode limiter,
+ * multi-layer RPM/exhaust engine synth, surface-aware tire screech/gravel,
+ * metallic crash impact resonators, suspension bottom-out thuds, coolant steam hiss,
+ * and subtle speed-linked wind ambience.
  */
 (function (root, factory) {
   const api = factory();
@@ -16,10 +15,6 @@ import { clamp } from '../shared/math.js';
   }
 })(registry, function () {
   'use strict';
-
-  const OUTDOOR_LPF_HZ = 22000;
-  const INDOOR_LPF_HZ = 650;
-  const SPEED_OF_SOUND = 343.0;
 
   const ENGINE_PROFILES = {
     sedan90: {
@@ -72,31 +67,6 @@ import { clamp } from '../shared/math.js';
     }
   };
 
-  // A45: Procedural lo-fi PSX jukebox tracks (notes in Hz, step duration in ms)
-  const JUKEBOX_TRACKS = [
-    {
-      name: 'Diner Rhodes',
-      stepMs: 360,
-      wave: 'triangle',
-      bass: [110.0, 110.0, 146.83, 130.81, 98.0, 98.0, 130.81, 123.47],
-      lead: [329.63, 0, 392.0, 440.0, 392.0, 0, 293.66, 329.63],
-    },
-    {
-      name: 'Midnight Drive',
-      stepMs: 280,
-      wave: 'sawtooth',
-      bass: [82.41, 82.41, 98.0, 98.0, 110.0, 110.0, 98.0, 87.31],
-      lead: [329.63, 392.0, 493.88, 392.0, 440.0, 392.0, 329.63, 0],
-    },
-    {
-      name: 'Harbor Lounge',
-      stepMs: 420,
-      wave: 'sine',
-      bass: [130.81, 0, 110.0, 0, 87.31, 0, 98.0, 0],
-      lead: [261.63, 329.63, 392.0, 0, 349.23, 329.63, 293.66, 0],
-    },
-  ];
-
   class AudioEngine {
     constructor() {
       this.ctx = null;
@@ -115,15 +85,6 @@ import { clamp } from '../shared/math.js';
       this.profileKey = 'sedan90';
       this.prevThrottle = 0;
       this.prevRpmNorm = 0;
-
-      // Tracked continuous sources for clean dispose()
-      this._trackedSources = [];
-
-      // Unified outdoor bus -> indoorLPF -> outdoorGain -> compressor -> master
-      this.outdoorBus = null;
-      this.indoorLPF = null;
-      this.indoorFilter = null; // alias for backward compatibility
-      this.outdoorGain = null;
 
       // Continuous voice nodes
       this.engOsc1 = null;
@@ -161,81 +122,29 @@ import { clamp } from '../shared/math.js';
       this.fireRumbleGain = null;
       this.fireCrackleFilter = null;
       this.fireCrackleGain = null;
-      this.nosFilter = null;
-      this.nosGain = null;
-
-      // Spatialized siren
       this.sirenOsc = null;
       this.sirenGain = null;
-      this.sirenPanner = null;
-
-      this.tornadoSrc = null;
-      this.tornadoFilt = null;
-      this.tornadoGain = null;
-
       this.lastBrickMs = 0;
       this.lastSplashMs = 0;
       this.lastHornMs = 0;
-      this.lastTrafficHornMs = 0;
       this.lastFootstepMs = 0;
       this.lastDoorMs = 0;
       this.lastBodyHitMs = 0;
       this.lastNpcVoiceMs = 0;
       this.lastAlertMs = 0;
-
-      // Ambience nodes
+      this.indoorFilter = null;
+      this.outdoorGain = null;
+      this.ambIndoorFilter = null;
       this._ambInit = false;
       this.ambUrbanGain = null;
       this.ambUrbanFilter = null;
-      this.ambUrbanMidGain = null;
-      this.ambUrbanMidFilter = null;
       this.ambRainGain = null;
       this.ambRainFilter = null;
       this.ambCoastGain = null;
       this.ambNightGain = null;
-      this.ambNightFilter = null;
-
-      // Interior jukebox state
-      this._jukeboxTimer = 0;
-      this._jukeboxGain = null;
-      this._jukeboxTrackIdx = -1;
-      this._jukeboxStep = 0;
-
+      this.ambNightOsc = null;
       this.indoorState = false;
       this.spatialAtten = 1.0;
-    }
-
-    _trackSource(src) {
-      if (src) this._trackedSources.push(src);
-      return src;
-    }
-
-    /**
-     * A45: Spatial panning & Doppler pitch helper.
-     * @param {number} dist Distance in metres
-     * @param {number} [pan] Stereo pan [-1, 1]
-     * @param {number} [relSpeed] Closing speed in m/s (+ approaching, - receding)
-     */
-    _computeSpatial(dist, pan, relSpeed) {
-      const d = Math.max(0, dist || 0);
-      const atten = clamp(1.0 / (1.0 + Math.max(0, d - 6) * 0.045), 0.04, 1.0);
-      const stereoPan = clamp(pan || 0, -1, 1);
-      const doppler = clamp(1.0 + (relSpeed || 0) / SPEED_OF_SOUND, 0.78, 1.28);
-      return { atten, pan: stereoPan, doppler };
-    }
-
-    /** Connects a node through an optional StereoPannerNode into destination (default: outdoorBus). */
-    _connectSpatial(node, pan, dest) {
-      const target = dest || this.outdoorBus || this.compressor;
-      if (this.ctx && typeof this.ctx.createStereoPanner === 'function' && pan !== undefined && pan !== 0) {
-        const panner = this.ctx.createStereoPanner();
-        panner.pan.value = clamp(pan, -1, 1);
-        node.connect(panner);
-        panner.connect(target);
-        return panner;
-      }
-      node.connect(target);
-      return null;
     }
 
     unlock() {
@@ -268,21 +177,14 @@ import { clamp } from '../shared/math.js';
       this.compressor.connect(this.master);
       this.master.connect(this.ctx.destination);
 
-      // A45: Unified outdoorBus -> indoorLPF (22 kHz outdoor -> 650 Hz indoor) -> outdoorGain -> compressor -> master
-      this.outdoorBus = this.ctx.createGain();
-      this.outdoorBus.gain.value = 1.0;
-
-      this.indoorLPF = this.ctx.createBiquadFilter();
-      this.indoorLPF.type = 'lowpass';
-      this.indoorLPF.frequency.value = OUTDOOR_LPF_HZ;
-      this.indoorLPF.Q.value = 0.7;
-      this.indoorFilter = this.indoorLPF; // backward-compatible alias
-
+      // PROP-90: Outdoor/vehicle bus with indoor low-pass muffling (420 Hz, 0.15 gain indoors)
+      this.indoorFilter = this.ctx.createBiquadFilter();
+      this.indoorFilter.type = 'lowpass';
+      this.indoorFilter.frequency.value = 18000;
+      this.indoorFilter.Q.value = 0.7;
       this.outdoorGain = this.ctx.createGain();
       this.outdoorGain.gain.value = 1.0;
-
-      this.outdoorBus.connect(this.indoorLPF);
-      this.indoorLPF.connect(this.outdoorGain);
+      this.indoorFilter.connect(this.outdoorGain);
       this.outdoorGain.connect(this.compressor);
 
       this._createNoiseBuffer();
@@ -292,15 +194,6 @@ import { clamp } from '../shared/math.js';
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(function () {});
       }
-    }
-
-    setIndoor(indoor) {
-      const next = Boolean(indoor);
-      this.indoorState = next;
-      if (!this.unlocked || !this.ctx || !this.indoorLPF || !this.outdoorGain) return;
-      const t = this.ctx.currentTime;
-      this.indoorLPF.frequency.setTargetAtTime(next ? INDOOR_LPF_HZ : OUTDOOR_LPF_HZ, t, 0.08);
-      this.outdoorGain.gain.setTargetAtTime(next ? 0.22 : 1.0, t, 0.08);
     }
 
     _createNoiseBuffer() {
@@ -321,13 +214,13 @@ import { clamp } from '../shared/math.js';
       src.buffer = this.noiseBuffer;
       src.loop = true;
       src.start();
-      return this._trackSource(src);
+      return src;
     }
 
     _initContinuousLayers() {
       const ctx = this.ctx;
 
-      // 1. Engine oscillators -> resonant lowpass -> gain -> outdoorBus
+      // 1. Engine oscillators -> resonant lowpass -> gain
       this.engFilter = ctx.createBiquadFilter();
       this.engFilter.type = 'lowpass';
       this.engFilter.frequency.value = 280;
@@ -336,15 +229,15 @@ import { clamp } from '../shared/math.js';
       this.engGain = ctx.createGain();
       this.engGain.gain.value = 0.0001;
 
-      this.engOsc1 = this._trackSource(ctx.createOscillator());
+      this.engOsc1 = ctx.createOscillator();
       this.engOsc1.type = 'sawtooth';
       this.engOsc1.frequency.value = 46;
 
-      this.engOscSub = this._trackSource(ctx.createOscillator());
+      this.engOscSub = ctx.createOscillator();
       this.engOscSub.type = 'triangle';
       this.engOscSub.frequency.value = 23;
 
-      this.engOscOver = this._trackSource(ctx.createOscillator());
+      this.engOscOver = ctx.createOscillator();
       this.engOscOver.type = 'sawtooth';
       this.engOscOver.frequency.value = 69;
 
@@ -360,7 +253,7 @@ import { clamp } from '../shared/math.js';
       overGain.connect(this.engFilter);
 
       this.engFilter.connect(this.engGain);
-      this.engGain.connect(this.outdoorBus);
+      this.engGain.connect(this.indoorFilter);
 
       this.engOsc1.start();
       this.engOscSub.start();
@@ -376,7 +269,7 @@ import { clamp } from '../shared/math.js';
       this.exGain.gain.value = 0.0001;
       exNoise.connect(this.exFilter);
       this.exFilter.connect(this.exGain);
-      this.exGain.connect(this.outdoorBus);
+      this.exGain.connect(this.indoorFilter);
 
       // 3. Tire screech / dirt gravel layer
       const tireNoise = this._makeNoiseLoop();
@@ -388,7 +281,7 @@ import { clamp } from '../shared/math.js';
       this.tireGain.gain.value = 0.0001;
       tireNoise.connect(this.tireFilter);
       this.tireFilter.connect(this.tireGain);
-      this.tireGain.connect(this.outdoorBus);
+      this.tireGain.connect(this.indoorFilter);
 
       // 4. Coolant boil steam hiss layer
       const steamNoise = this._makeNoiseLoop();
@@ -399,7 +292,7 @@ import { clamp } from '../shared/math.js';
       this.steamGain.gain.value = 0.0001;
       steamNoise.connect(this.steamFilter);
       this.steamFilter.connect(this.steamGain);
-      this.steamGain.connect(this.outdoorBus);
+      this.steamGain.connect(this.indoorFilter);
 
       // 5. Subtle arena wind ambience layer
       const windNoise = this._makeNoiseLoop();
@@ -411,20 +304,20 @@ import { clamp } from '../shared/math.js';
       this.windGain.gain.value = 0.014;
       windNoise.connect(this.windFilter);
       this.windFilter.connect(this.windGain);
-      this.windGain.connect(this.outdoorBus);
+      this.windGain.connect(this.indoorFilter);
 
-      // 6. Turbocharger spool whistle layer
-      this.turboOsc = this._trackSource(ctx.createOscillator());
+      // 6. Turbocharger spool whistle layer (rally96 & diesel truckT65)
+      this.turboOsc = ctx.createOscillator();
       this.turboOsc.type = 'sine';
       this.turboOsc.frequency.value = 1100;
       this.turboGain = ctx.createGain();
       this.turboGain.gain.value = 0.0001;
       this.turboOsc.connect(this.turboGain);
-      this.turboGain.connect(this.outdoorBus);
+      this.turboGain.connect(this.indoorFilter);
       this.turboOsc.start();
 
       // 7. Diesel / heavy mechanical valve-train clatter pulse
-      this.clatterOsc = this._trackSource(ctx.createOscillator());
+      this.clatterOsc = ctx.createOscillator();
       this.clatterOsc.type = 'square';
       this.clatterOsc.frequency.value = 26;
       const clatterFilt = ctx.createBiquadFilter();
@@ -435,7 +328,7 @@ import { clamp } from '../shared/math.js';
       this.clatterGain.gain.value = 0.0001;
       this.clatterOsc.connect(clatterFilt);
       clatterFilt.connect(this.clatterGain);
-      this.clatterGain.connect(this.outdoorBus);
+      this.clatterGain.connect(this.indoorFilter);
       this.clatterOsc.start();
 
       this._applyProfileToNodes();
@@ -482,6 +375,7 @@ import { clamp } from '../shared/math.js';
 
       const prof = this._getProfile();
 
+      // Engine harmonic voice tailored by active vehicle profile
       const baseFreq = prof.baseFreq + rpmNorm * prof.freqSpan;
       this.engOsc1.frequency.setTargetAtTime(baseFreq, t, 0.03);
       this.engOscSub.frequency.setTargetAtTime(baseFreq * prof.subMult, t, 0.03);
@@ -491,24 +385,28 @@ import { clamp } from '../shared/math.js';
       const cutoff = prof.cutoffBase + rpmNorm * prof.cutoffSpan + throttle * 1050 + raspyBoost;
       this.engFilter.frequency.setTargetAtTime(cutoff, t, 0.04);
 
-      // A45: 3D distance attenuation when on foot + unified indoor LPF (22 kHz -> 650 Hz)
+      // PROP-90: 3D distance attenuation when on foot + indoor low-pass (420 Hz, 0.15 gain)
       const isOnFoot = Boolean(telemetry.onFoot);
       const isIndoor = Boolean(telemetry.indoor);
       const distToCar = Math.max(0, telemetry.listenerDist || 0);
       const spatialAtten = isOnFoot ? (1.0 / (1.0 + distToCar * 0.14)) : 1.0;
+      this.indoorState = isIndoor;
       this.spatialAtten = spatialAtten;
-      if (isIndoor !== this.indoorState) {
-        this.setIndoor(isIndoor);
+      if (this.indoorFilter && this.outdoorGain) {
+        this.indoorFilter.frequency.setTargetAtTime(isIndoor ? 420 : 18000, t, 0.08);
+        this.outdoorGain.gain.setTargetAtTime(isIndoor ? 0.15 : 1.0, t, 0.08);
       }
 
       const engVol = seized ? 0.0001 : (0.08 + throttle * 0.11 + rpmNorm * 0.07 + (1.0 - exhaustHealth) * 0.05) * spatialAtten;
       this.engGain.gain.setTargetAtTime(Math.max(0.0001, engVol), t, 0.04);
 
+      // Exhaust rumble noise (louder & raspier when exhaust damaged)
       const exFreq = prof.exFreqBase + rpmNorm * prof.exFreqSpan + (1.0 - exhaustHealth) * 180;
       this.exFilter.frequency.setTargetAtTime(exFreq, t, 0.04);
       const exVol = seized ? 0.0001 : (0.025 + throttle * 0.055 + (1.0 - exhaustHealth) * 0.12 + prof.clatter * 0.04) * spatialAtten;
       this.exGain.gain.setTargetAtTime(Math.max(0.0001, exVol), t, 0.04);
 
+      // Turbo spool whistle & blow-off valve chirp on throttle lift (rally96 & truckT65/bus88)
       if (this.turboOsc && this.turboGain) {
         if (prof.turbo && !seized) {
           const boost = clamp((rpmNorm - 0.28) * (0.45 + throttle * 0.75), 0, 1);
@@ -523,6 +421,7 @@ import { clamp } from '../shared/math.js';
         }
       }
 
+      // Diesel / utility mechanical clatter layer
       if (this.clatterOsc && this.clatterGain) {
         if (prof.clatter > 0.01 && !seized) {
           this.clatterOsc.frequency.setTargetAtTime(14 + rpmNorm * 38, t, 0.04);
@@ -534,6 +433,7 @@ import { clamp } from '../shared/math.js';
       this.prevThrottle = throttle;
       this.prevRpmNorm = rpmNorm;
 
+      // Tire screech / dirt gravel rumble
       const slip = clamp(telemetry.tireSlip || 0, 0, 1);
       const speedKmh = telemetry.speedKmh || 0;
       const isDirt = telemetry.surface === 'dirt';
@@ -549,20 +449,23 @@ import { clamp } from '../shared/math.js';
         this.tireGain.gain.setTargetAtTime(screechVol, t, 0.03);
       }
 
+      // Coolant steam hiss (>105°C)
       const steamRate = clamp(telemetry.steamRate || 0, 0, 1);
       this.steamGain.gain.setTargetAtTime(steamRate > 0.01 ? 0.03 + steamRate * 0.16 : 0.0001, t, 0.08);
 
+      // Subtle cabin/arena wind bed (attenuated when on foot or indoors)
       const windFreq = 260 + clamp(speedKmh / 160, 0, 1) * 480;
       this.windFilter.frequency.setTargetAtTime(windFreq, t, 0.08);
       const windVol = isIndoor ? 0.0001 : (isOnFoot ? 0.006 : (0.012 + clamp(speedKmh / 180, 0, 1) * 0.055));
       this.windGain.gain.setTargetAtTime(windVol, t, 0.08);
 
+      // Suspension bottom-out / creak trigger
       if (telemetry.suspensionImpulse && telemetry.suspensionImpulse > 1.8) {
         this.triggerSuspensionThud(telemetry.suspensionImpulse);
       }
     }
 
-    triggerImpact(impulse, isCarToCar, pan) {
+    triggerImpact(impulse, isCarToCar) {
       if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted) return;
       const nowMs = performance.now();
       if (nowMs - this.lastImpactMs < 75) return;
@@ -571,6 +474,7 @@ import { clamp } from '../shared/math.js';
       const t = this.ctx.currentTime;
       const intensity = clamp((impulse || 8000) / 36000, 0.12, 1.0);
 
+      // 1. Metallic crunch noise burst
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const filt = this.ctx.createBiquadFilter();
@@ -585,10 +489,11 @@ import { clamp } from '../shared/math.js';
 
       src.connect(filt);
       filt.connect(gain);
-      this._connectSpatial(gain, pan, this.outdoorBus);
+      gain.connect(this.compressor);
       src.start(t);
       src.stop(t + dur + 0.02);
 
+      // 2. Three damped inharmonic sheet-metal resonator oscillators
       const freqs = isCarToCar ? [168, 294, 512] : [192, 336, 585];
       for (let i = 0; i < freqs.length; i++) {
         const osc = this.ctx.createOscillator();
@@ -603,7 +508,7 @@ import { clamp } from '../shared/math.js';
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.16 + intensity * 0.14);
 
         osc.connect(og);
-        this._connectSpatial(og, pan, this.outdoorBus);
+        og.connect(this.compressor);
         osc.start(t);
         osc.stop(t + 0.34);
       }
@@ -627,7 +532,7 @@ import { clamp } from '../shared/math.js';
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.105);
 
       osc.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
       osc.start(t);
       osc.stop(t + 0.12);
     }
@@ -640,6 +545,7 @@ import { clamp } from '../shared/math.js';
 
       const t = this.ctx.currentTime;
       const strength = clamp(rpmNorm || 0.7, 0.35, 1.0);
+      // 3-pulse rally turbo flutter chirp
       for (let i = 0; i < 3; i++) {
         const dt0 = i * 0.055;
         const src = this.ctx.createBufferSource();
@@ -656,13 +562,13 @@ import { clamp } from '../shared/math.js';
         g.gain.exponentialRampToValueAtTime(0.0001, t + dt0 + 0.052);
         src.connect(filt);
         filt.connect(g);
-        g.connect(this.outdoorBus);
+        g.connect(this.compressor);
         src.start(t + dt0);
         src.stop(t + dt0 + 0.06);
       }
     }
 
-    playExplosion(intensity, pan) {
+    playExplosion(intensity) {
       if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted) return;
       const nowMs = performance.now();
       if (nowMs - this.lastExplosionMs < 90) return;
@@ -671,6 +577,7 @@ import { clamp } from '../shared/math.js';
       const t = this.ctx.currentTime;
       const k = clamp(intensity !== undefined ? intensity : 1.0, 0.25, 1.5);
 
+      // 1. Sub-bass shockwave boom
       const sub = this.ctx.createOscillator();
       sub.type = 'sine';
       sub.frequency.setValueAtTime(96, t);
@@ -679,10 +586,11 @@ import { clamp } from '../shared/math.js';
       subG.gain.setValueAtTime(0.42 * Math.min(k, 1.2), t);
       subG.gain.exponentialRampToValueAtTime(0.0001, t + 0.58);
       sub.connect(subG);
-      this._connectSpatial(subG, pan, this.outdoorBus);
+      subG.connect(this.compressor);
       sub.start(t);
       sub.stop(t + 0.62);
 
+      // 2. Low-passed explosion roar
       const roar = this.ctx.createBufferSource();
       roar.buffer = this.noiseBuffer;
       const lp = this.ctx.createBiquadFilter();
@@ -695,10 +603,11 @@ import { clamp } from '../shared/math.js';
       roarG.gain.exponentialRampToValueAtTime(0.0001, t + 0.78);
       roar.connect(lp);
       lp.connect(roarG);
-      this._connectSpatial(roarG, pan, this.outdoorBus);
+      roarG.connect(this.compressor);
       roar.start(t);
       roar.stop(t + 0.82);
 
+      // 3. Sharp shrapnel crackle
       const crack = this.ctx.createBufferSource();
       crack.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
@@ -710,7 +619,7 @@ import { clamp } from '../shared/math.js';
       cG.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
       crack.connect(bp);
       bp.connect(cG);
-      this._connectSpatial(cG, pan, this.outdoorBus);
+      cG.connect(this.compressor);
       crack.start(t);
       crack.stop(t + 0.25);
     }
@@ -724,6 +633,7 @@ import { clamp } from '../shared/math.js';
       const t = this.ctx.currentTime;
       const k = clamp(intensity !== undefined ? intensity : 0.85, 0.2, 1.4);
 
+      // Heavy hydraulic/pendulum low thud
       const thud = this.ctx.createOscillator();
       thud.type = 'triangle';
       thud.frequency.setValueAtTime(138, t);
@@ -732,10 +642,11 @@ import { clamp } from '../shared/math.js';
       tg.gain.setValueAtTime(0.34 * Math.min(k, 1.2), t);
       tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
       thud.connect(tg);
-      tg.connect(this.outdoorBus);
+      tg.connect(this.compressor);
       thud.start(t);
       thud.stop(t + 0.24);
 
+      // Industrial steel ring harmonics
       const steelFreqs = [395, 675];
       for (let i = 0; i < steelFreqs.length; i++) {
         const osc = this.ctx.createOscillator();
@@ -746,7 +657,7 @@ import { clamp } from '../shared/math.js';
         og.gain.setValueAtTime((i === 0 ? 0.14 : 0.08) * Math.min(k, 1.2), t);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
         osc.connect(og);
-        og.connect(this.outdoorBus);
+        og.connect(this.compressor);
         osc.start(t);
         osc.stop(t + 0.30);
       }
@@ -761,6 +672,7 @@ import { clamp } from '../shared/math.js';
       const t = this.ctx.currentTime;
       const k = clamp(intensity !== undefined ? intensity : 0.9, 0.25, 1.3);
 
+      // 1. Sharp low-mid pneumatic blowout thump
       const thump = this.ctx.createOscillator();
       thump.type = 'triangle';
       thump.frequency.setValueAtTime(165, t);
@@ -769,10 +681,11 @@ import { clamp } from '../shared/math.js';
       tg.gain.setValueAtTime(0.32 * k, t);
       tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       thump.connect(tg);
-      tg.connect(this.outdoorBus);
+      tg.connect(this.compressor);
       thump.start(t);
       thump.stop(t + 0.13);
 
+      // 2. Brief escaping pressurized air hiss (1800 Hz bandpass decaying over 0.22s)
       const hiss = this.ctx.createBufferSource();
       hiss.buffer = this.noiseBuffer;
       const filt = this.ctx.createBiquadFilter();
@@ -786,7 +699,7 @@ import { clamp } from '../shared/math.js';
       hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
       hiss.connect(filt);
       filt.connect(hg);
-      hg.connect(this.outdoorBus);
+      hg.connect(this.compressor);
       hiss.start(t);
       hiss.stop(t + 0.25);
     }
@@ -799,6 +712,7 @@ import { clamp } from '../shared/math.js';
 
       const t = this.ctx.currentTime;
 
+      // 1. Heavy metallic snap pitch drop (420 -> 95 Hz)
       const osc = this.ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(420, t);
@@ -807,10 +721,11 @@ import { clamp } from '../shared/math.js';
       og.gain.setValueAtTime(0.32, t);
       og.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
       osc.connect(og);
-      og.connect(this.outdoorBus);
+      og.connect(this.compressor);
       osc.start(t);
       osc.stop(t + 0.15);
 
+      // 2. Metallic bandpass shear crunch
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
@@ -822,7 +737,7 @@ import { clamp } from '../shared/math.js';
       ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       src.connect(bp);
       bp.connect(ng);
-      ng.connect(this.outdoorBus);
+      ng.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.14);
     }
@@ -832,14 +747,14 @@ import { clamp } from '../shared/math.js';
       this._realismInit = true;
       const ctx = this.ctx;
 
-      // Layer A: Metallic scraping / bare-rim grinding -> outdoorBus
+      // Layer A: Metallic scraping / bare-rim grinding (1600-2800 Hz bandpass + gritty LFO)
       const scrapeNoise = this._makeNoiseLoop();
       this.scrapeFilter = ctx.createBiquadFilter();
       this.scrapeFilter.type = 'bandpass';
       this.scrapeFilter.frequency.value = 2100;
       this.scrapeFilter.Q.value = 4.2;
 
-      this.scrapeLfo = this._trackSource(ctx.createOscillator());
+      this.scrapeLfo = ctx.createOscillator();
       this.scrapeLfo.type = 'sawtooth';
       this.scrapeLfo.frequency.value = 34;
       const scrapeLfoGain = ctx.createGain();
@@ -852,9 +767,9 @@ import { clamp } from '../shared/math.js';
       this.scrapeGain.gain.value = 0.0001;
       scrapeNoise.connect(this.scrapeFilter);
       this.scrapeFilter.connect(this.scrapeGain);
-      this.scrapeGain.connect(this.outdoorBus);
+      this.scrapeGain.connect(this.compressor);
 
-      // Layer B: Crackling engine fire -> outdoorBus
+      // Layer B: Crackling engine fire (low-mid rumble 280 Hz + rapid crackle bandpass)
       const fireNoise1 = this._makeNoiseLoop();
       this.fireRumbleFilter = ctx.createBiquadFilter();
       this.fireRumbleFilter.type = 'bandpass';
@@ -864,7 +779,7 @@ import { clamp } from '../shared/math.js';
       this.fireRumbleGain.gain.value = 0.0001;
       fireNoise1.connect(this.fireRumbleFilter);
       this.fireRumbleFilter.connect(this.fireRumbleGain);
-      this.fireRumbleGain.connect(this.outdoorBus);
+      this.fireRumbleGain.connect(this.compressor);
 
       const fireNoise2 = this._makeNoiseLoop();
       this.fireCrackleFilter = ctx.createBiquadFilter();
@@ -875,9 +790,9 @@ import { clamp } from '../shared/math.js';
       this.fireCrackleGain.gain.value = 0.0001;
       fireNoise2.connect(this.fireCrackleFilter);
       this.fireCrackleFilter.connect(this.fireCrackleGain);
-      this.fireCrackleGain.connect(this.outdoorBus);
+      this.fireCrackleGain.connect(this.compressor);
 
-      // Layer C: Pressurized NOS (Nitro) jet hiss -> outdoorBus
+      // Layer C: Pressurized NOS (Nitro) jet hiss + high whine
       const nosNoise = this._makeNoiseLoop();
       this.nosFilter = ctx.createBiquadFilter();
       this.nosFilter.type = 'bandpass';
@@ -887,12 +802,13 @@ import { clamp } from '../shared/math.js';
       this.nosGain.gain.value = 0.0001;
       nosNoise.connect(this.nosFilter);
       this.nosFilter.connect(this.nosGain);
-      this.nosGain.connect(this.outdoorBus);
+      this.nosGain.connect(this.compressor);
     }
 
     playBackfire() {
       if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted) return;
       const t = this.ctx.currentTime;
+      // Sharp exhaust crack + low bass pop
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
@@ -905,7 +821,7 @@ import { clamp } from '../shared/math.js';
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
       src.connect(bp);
       bp.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.18);
 
@@ -917,7 +833,7 @@ import { clamp } from '../shared/math.js';
       og.gain.setValueAtTime(0.28, t);
       og.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
       osc.connect(og);
-      og.connect(this.outdoorBus);
+      og.connect(this.compressor);
       osc.start(t);
       osc.stop(t + 0.13);
     }
@@ -965,15 +881,11 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    /**
-     * A45: Spatialized & Doppler-shifted police/EMS siren routed through outdoorBus -> indoorLPF.
-     * Backward-compatible with 2-arg calls setPoliceSiren(active, distance).
-     */
-    setPoliceSiren(active, distance, pan, relSpeed) {
+    setPoliceSiren(active, distance) {
       if (!this.unlocked || !this.ctx) return;
       const t = this.ctx.currentTime;
       if (!this.sirenOsc && active) {
-        this.sirenOsc = this._trackSource(this.ctx.createOscillator());
+        this.sirenOsc = this.ctx.createOscillator();
         this.sirenOsc.type = 'sawtooth';
         const filt = this.ctx.createBiquadFilter();
         filt.type = 'bandpass';
@@ -983,14 +895,7 @@ import { clamp } from '../shared/math.js';
         this.sirenGain.gain.value = 0.0001;
         this.sirenOsc.connect(filt);
         filt.connect(this.sirenGain);
-        if (typeof this.ctx.createStereoPanner === 'function') {
-          this.sirenPanner = this.ctx.createStereoPanner();
-          this.sirenPanner.pan.value = 0;
-          this.sirenGain.connect(this.sirenPanner);
-          this.sirenPanner.connect(this.outdoorBus);
-        } else {
-          this.sirenGain.connect(this.outdoorBus);
-        }
+        this.sirenGain.connect(this.compressor);
         this.sirenOsc.start();
       }
       if (!this.sirenOsc || !this.sirenGain) return;
@@ -998,16 +903,15 @@ import { clamp } from '../shared/math.js';
         this.sirenGain.gain.setTargetAtTime(0.0001, t, 0.06);
         return;
       }
-      const sp = this._computeSpatial(distance !== undefined ? distance : 20, pan, relSpeed);
-      if (this.sirenPanner) {
-        this.sirenPanner.pan.setTargetAtTime(sp.pan, t, 0.04);
-      }
+      const d = Math.max(4, distance || 20);
+      const atten = clamp(1.0 - (d - 8) / 85, 0.05, 1.0);
+      // Alternating wail & yelp siren modulation
       const yelpMode = Math.floor(t / 4.2) % 2 === 1;
-      const baseFreq = yelpMode
+      const freq = yelpMode
         ? 720 + Math.sin(t * 14.5) * 320
         : 640 + Math.sin(t * 2.6) * 340;
-      this.sirenOsc.frequency.setTargetAtTime(baseFreq * sp.doppler, t, 0.025);
-      this.sirenGain.gain.setTargetAtTime(0.085 * sp.atten, t, 0.05);
+      this.sirenOsc.frequency.setTargetAtTime(freq, t, 0.025);
+      this.sirenGain.gain.setTargetAtTime(0.085 * atten, t, 0.05);
     }
 
     playBrickSmash(intensity) {
@@ -1029,7 +933,7 @@ import { clamp } from '../shared/math.js';
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
       src.connect(bp);
       bp.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.28);
     }
@@ -1050,7 +954,7 @@ import { clamp } from '../shared/math.js';
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
       src.connect(bp);
       bp.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.26);
     }
@@ -1068,7 +972,7 @@ import { clamp } from '../shared/math.js';
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
       src.connect(hp);
       hp.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.36);
     }
@@ -1077,7 +981,9 @@ import { clamp } from '../shared/math.js';
       if (!this.unlocked || !this.ctx || !this.noiseBuffer) return;
       const t = this.ctx.currentTime;
       if (!this.tornadoSrc && intensity > 0.02) {
-        this.tornadoSrc = this._makeNoiseLoop();
+        this.tornadoSrc = this.ctx.createBufferSource();
+        this.tornadoSrc.buffer = this.noiseBuffer;
+        this.tornadoSrc.loop = true;
         this.tornadoFilt = this.ctx.createBiquadFilter();
         this.tornadoFilt.type = 'bandpass';
         this.tornadoFilt.frequency.value = 260;
@@ -1086,7 +992,8 @@ import { clamp } from '../shared/math.js';
         this.tornadoGain.gain.value = 0.0001;
         this.tornadoSrc.connect(this.tornadoFilt);
         this.tornadoFilt.connect(this.tornadoGain);
-        this.tornadoGain.connect(this.outdoorBus);
+        this.tornadoGain.connect(this.compressor);
+        this.tornadoSrc.start();
       }
       if (!this.tornadoGain) return;
       if (this.muted || intensity <= 0.01) {
@@ -1117,7 +1024,7 @@ import { clamp } from '../shared/math.js';
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
       src.connect(lp);
       lp.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
       src.start(t);
       src.stop(t + 0.36);
     }
@@ -1154,150 +1061,12 @@ import { clamp } from '../shared/math.js';
       osc1.connect(filt);
       osc2.connect(filt);
       filt.connect(g);
-      g.connect(this.outdoorBus);
+      g.connect(this.compressor);
 
       osc1.start(t);
       osc2.start(t);
       osc1.stop(t + dur + 0.02);
       osc2.stop(t + dur + 0.02);
-    }
-
-    /**
-     * A45: Spatialized NPC traffic horn routed through outdoorBus -> indoorLPF.
-     * @param {number} dist Distance from listener in metres
-     * @param {number} [pan] Stereo pan [-1, 1]
-     * @param {number} [pitch] Pitch scale (default 1.0; or direct Hz if > 100)
-     */
-    playTrafficHorn(dist, pan, pitch) {
-      if (!this.unlocked || !this.ctx || this.muted) return;
-      const nowMs = performance.now ? performance.now() : Date.now();
-      if (nowMs - this.lastTrafficHornMs < 180) return;
-      this.lastTrafficHornMs = nowMs;
-
-      const sp = this._computeSpatial(dist !== undefined ? dist : 16, pan, 0);
-      if (sp.atten <= 0.05) return;
-
-      const t = this.ctx.currentTime;
-      const baseHz = (pitch && pitch > 100)
-        ? clamp(pitch, 160, 620)
-        : 410 * clamp(pitch || (0.86 + Math.random() * 0.28), 0.55, 1.45);
-      const dur = 0.22 + Math.random() * 0.14;
-
-      const osc1 = this.ctx.createOscillator();
-      const osc2 = this.ctx.createOscillator();
-      osc1.type = 'sawtooth';
-      osc2.type = 'square';
-      osc1.frequency.setValueAtTime(baseHz, t);
-      osc2.frequency.setValueAtTime(baseHz * 1.25, t);
-
-      const filt = this.ctx.createBiquadFilter();
-      filt.type = 'bandpass';
-      filt.frequency.setValueAtTime(baseHz * 2.6, t);
-      filt.Q.value = 1.5;
-
-      const g = this.ctx.createGain();
-      const peak = 0.17 * sp.atten;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(peak, t + 0.02);
-      g.gain.setValueAtTime(peak * 0.9, t + dur - 0.05);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-
-      osc1.connect(filt);
-      osc2.connect(filt);
-      filt.connect(g);
-      this._connectSpatial(g, sp.pan, this.outdoorBus);
-
-      osc1.start(t);
-      osc2.start(t);
-      osc1.stop(t + dur + 0.02);
-      osc2.stop(t + dur + 0.02);
-    }
-
-    /**
-     * A45: Interior jukebox procedural lo-fi track sequencer (routed cleanly to compressor,
-     * unaffected by outdoor indoorLPF muffling).
-     * @param {number} idx Track index (0..2)
-     * @param {boolean} [active=true] Start or stop playback
-     */
-    playJukeboxTrack(idx, active) {
-      const wantActive = active !== undefined ? Boolean(active) : true;
-      if (!wantActive) {
-        if (this._jukeboxTimer) {
-          clearInterval(this._jukeboxTimer);
-          this._jukeboxTimer = 0;
-        }
-        this._jukeboxTrackIdx = -1;
-        if (this._jukeboxGain && this.ctx) {
-          this._jukeboxGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.08);
-        }
-        return;
-      }
-
-      if (!this.unlocked || !this.ctx) return;
-      const trackIdx = Math.abs(idx | 0) % JUKEBOX_TRACKS.length;
-      if (this._jukeboxTimer && this._jukeboxTrackIdx === trackIdx) return;
-
-      if (this._jukeboxTimer) {
-        clearInterval(this._jukeboxTimer);
-        this._jukeboxTimer = 0;
-      }
-
-      if (!this._jukeboxGain) {
-        this._jukeboxGain = this.ctx.createGain();
-        this._jukeboxGain.gain.value = 0.09;
-        const warmLp = this.ctx.createBiquadFilter();
-        warmLp.type = 'lowpass';
-        warmLp.frequency.value = 2400;
-        this._jukeboxGain.connect(warmLp);
-        warmLp.connect(this.compressor);
-      } else {
-        this._jukeboxGain.gain.setTargetAtTime(0.09, this.ctx.currentTime, 0.08);
-      }
-
-      this._jukeboxTrackIdx = trackIdx;
-      this._jukeboxStep = 0;
-      const tr = JUKEBOX_TRACKS[trackIdx];
-
-      const playStep = () => {
-        if (!this.unlocked || !this.ctx || this.muted || this._jukeboxTrackIdx !== trackIdx) return;
-        const t = this.ctx.currentTime;
-        const step = this._jukeboxStep % tr.bass.length;
-        this._jukeboxStep++;
-        const dur = (tr.stepMs / 1000) * 0.85;
-
-        const bHz = tr.bass[step];
-        if (bHz > 0) {
-          const bo = this.ctx.createOscillator();
-          bo.type = 'triangle';
-          bo.frequency.setValueAtTime(bHz, t);
-          const bg = this.ctx.createGain();
-          bg.gain.setValueAtTime(0.001, t);
-          bg.gain.linearRampToValueAtTime(0.55, t + 0.015);
-          bg.gain.exponentialRampToValueAtTime(0.001, t + dur);
-          bo.connect(bg);
-          bg.connect(this._jukeboxGain);
-          bo.start(t);
-          bo.stop(t + dur + 0.02);
-        }
-
-        const lHz = tr.lead[step];
-        if (lHz > 0) {
-          const lo = this.ctx.createOscillator();
-          lo.type = tr.wave;
-          lo.frequency.setValueAtTime(lHz, t);
-          const lg = this.ctx.createGain();
-          lg.gain.setValueAtTime(0.001, t);
-          lg.gain.linearRampToValueAtTime(0.28, t + 0.02);
-          lg.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.9);
-          lo.connect(lg);
-          lg.connect(this._jukeboxGain);
-          lo.start(t);
-          lo.stop(t + dur + 0.02);
-        }
-      };
-
-      playStep();
-      this._jukeboxTimer = setInterval(playStep, tr.stepMs);
     }
 
     // PROP-91: Surface-aware procedural footsteps synced to on_foot stride phase
@@ -1312,7 +1081,6 @@ import { clamp } from '../shared/math.js';
       const surf = String(surface || 'asphalt').toLowerCase();
       const vel = running ? 1.25 : 0.82;
       const jitter = 0.9 + Math.random() * 0.2;
-      const dest = this.indoorState ? this.compressor : this.outdoorBus;
 
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -1348,7 +1116,7 @@ import { clamp } from '../shared/math.js';
 
       src.connect(filt);
       filt.connect(g);
-      g.connect(dest);
+      g.connect(this.compressor);
       src.start(t);
       src.stop(t + dur + 0.015);
 
@@ -1360,7 +1128,7 @@ import { clamp } from '../shared/math.js';
       og.gain.setValueAtTime((surf === 'wood' ? 0.11 : 0.055) * vel, t);
       og.gain.exponentialRampToValueAtTime(0.0001, t + 0.052);
       osc.connect(og);
-      og.connect(dest);
+      og.connect(this.compressor);
       osc.start(t);
       osc.stop(t + 0.06);
     }
@@ -1376,6 +1144,7 @@ import { clamp } from '../shared/math.js';
       const k = String(kind || 'car_close').toLowerCase();
 
       if (k === 'locked' || k === 'closed') {
+        // Double metallic latch rattle click (clearly signals locked/closed door)
         const clicks = [0, 0.065];
         for (let i = 0; i < clicks.length; i++) {
           const dt0 = clicks[i];
@@ -1399,6 +1168,7 @@ import { clamp } from '../shared/math.js';
       }
 
       if (k === 'elevator') {
+        // Warm metallic elevator ding + soft pneumatic slide
         const ding = this.ctx.createOscillator();
         ding.type = 'sine';
         ding.frequency.setValueAtTime(1046.5, t + 0.01);
@@ -1476,6 +1246,7 @@ import { clamp } from '../shared/math.js';
           bell.stop(t + dt0 + 0.45);
         }
       } else {
+        // enter / house_door / car_open hinge creak
         const creak = this.ctx.createOscillator();
         creak.type = 'sawtooth';
         creak.frequency.setValueAtTime(240, t + 0.02);
@@ -1496,7 +1267,7 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    // PROP-91: Dry damped body impact thud -> outdoorBus
+    // PROP-91: Dry damped body impact thud (replaces brick smash when colliding with pedestrians)
     playBodyImpact(intensity) {
       if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted) return;
       const nowMs = performance.now ? performance.now() : Date.now();
@@ -1514,7 +1285,7 @@ import { clamp } from '../shared/math.js';
       tg.gain.setValueAtTime(0.24 * amt, t);
       tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
       thud.connect(tg);
-      tg.connect(this.outdoorBus);
+      tg.connect(this.compressor);
       thud.start(t);
       thud.stop(t + 0.15);
 
@@ -1528,13 +1299,13 @@ import { clamp } from '../shared/math.js';
       cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
       cloth.connect(lp);
       lp.connect(cg);
-      cg.connect(this.outdoorBus);
+      cg.connect(this.compressor);
       cloth.start(t);
       cloth.stop(t + 0.11);
     }
 
-    // PROP-91: Formant-synthesized NPC startle / hit vocal reaction -> outdoorBus
-    playNpcReaction(kind, pitchScale, pan) {
+    // PROP-91: Formant-synthesized NPC startle / hit vocal reaction
+    playNpcReaction(kind, pitchScale) {
       if (!this.unlocked || !this.ctx || this.muted) return;
       const nowMs = performance.now ? performance.now() : Date.now();
       if (nowMs - this.lastNpcVoiceMs < 240) return;
@@ -1570,7 +1341,7 @@ import { clamp } from '../shared/math.js';
       glottal.connect(f2);
       f1.connect(env);
       f2.connect(env);
-      this._connectSpatial(env, pan, this.outdoorBus);
+      env.connect(this.compressor);
       glottal.start(t);
       glottal.stop(t + dur + 0.02);
     }
@@ -1605,6 +1376,7 @@ import { clamp } from '../shared/math.js';
         return;
       }
 
+      // Subtle two-tone PSX radio dispatch / emergency alert cue
       const notes = (k === 'emergency' || k === '911') ? [880, 1174.66] : [659.25, 880];
       for (let i = 0; i < notes.length; i++) {
         const dt0 = i * 0.085;
@@ -1627,13 +1399,19 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    // A45: Organic city/coastal/night/rain continuous ambience routed through unified outdoorBus
+    // PROP-91: Living city/coastal/night/rain continuous ambience layer
     _ensureAmbienceLoops() {
       if (this._ambInit || !this.unlocked || !this.ctx || !this.noiseBuffer) return;
       this._ambInit = true;
       const ctx = this.ctx;
 
-      // 1a. Deep urban low-rumble bed
+      // Dedicated indoor low-pass bus for all city/weather ambience layers
+      this.ambIndoorFilter = ctx.createBiquadFilter();
+      this.ambIndoorFilter.type = 'lowpass';
+      this.ambIndoorFilter.frequency.value = 16000;
+      this.ambIndoorFilter.Q.value = 0.7;
+      this.ambIndoorFilter.connect(this.compressor);
+
       const urbanSrc = this._makeNoiseLoop();
       this.ambUrbanFilter = ctx.createBiquadFilter();
       this.ambUrbanFilter.type = 'lowpass';
@@ -1642,21 +1420,8 @@ import { clamp } from '../shared/math.js';
       this.ambUrbanGain.gain.value = 0.0001;
       urbanSrc.connect(this.ambUrbanFilter);
       this.ambUrbanFilter.connect(this.ambUrbanGain);
-      this.ambUrbanGain.connect(this.outdoorBus);
+      this.ambUrbanGain.connect(this.ambIndoorFilter);
 
-      // 1b. Organic mid-band distant city air & traffic wash
-      const urbanMidSrc = this._makeNoiseLoop();
-      this.ambUrbanMidFilter = ctx.createBiquadFilter();
-      this.ambUrbanMidFilter.type = 'bandpass';
-      this.ambUrbanMidFilter.frequency.value = 480;
-      this.ambUrbanMidFilter.Q.value = 0.9;
-      this.ambUrbanMidGain = ctx.createGain();
-      this.ambUrbanMidGain.gain.value = 0.0001;
-      urbanMidSrc.connect(this.ambUrbanMidFilter);
-      this.ambUrbanMidFilter.connect(this.ambUrbanMidGain);
-      this.ambUrbanMidGain.connect(this.outdoorBus);
-
-      // 2. Rain hiss layer
       const rainSrc = this._makeNoiseLoop();
       this.ambRainFilter = ctx.createBiquadFilter();
       this.ambRainFilter.type = 'bandpass';
@@ -1666,9 +1431,8 @@ import { clamp } from '../shared/math.js';
       this.ambRainGain.gain.value = 0.0001;
       rainSrc.connect(this.ambRainFilter);
       this.ambRainFilter.connect(this.ambRainGain);
-      this.ambRainGain.connect(this.outdoorBus);
+      this.ambRainGain.connect(this.ambIndoorFilter);
 
-      // 3. Coastal surf swell
       const coastSrc = this._makeNoiseLoop();
       const coastFilt = ctx.createBiquadFilter();
       coastFilt.type = 'bandpass';
@@ -1678,19 +1442,16 @@ import { clamp } from '../shared/math.js';
       this.ambCoastGain.gain.value = 0.0001;
       coastSrc.connect(coastFilt);
       coastFilt.connect(this.ambCoastGain);
-      this.ambCoastGain.connect(this.outdoorBus);
+      this.ambCoastGain.connect(this.ambIndoorFilter);
 
-      // 4. A45: Soft filtered-noise night insect rustle (replaces harsh 4150 Hz synthetic sine beep)
-      const nightSrc = this._makeNoiseLoop();
-      this.ambNightFilter = ctx.createBiquadFilter();
-      this.ambNightFilter.type = 'bandpass';
-      this.ambNightFilter.frequency.value = 3150;
-      this.ambNightFilter.Q.value = 9.0;
+      this.ambNightOsc = ctx.createOscillator();
+      this.ambNightOsc.type = 'sine';
+      this.ambNightOsc.frequency.value = 4150;
       this.ambNightGain = ctx.createGain();
       this.ambNightGain.gain.value = 0.0001;
-      nightSrc.connect(this.ambNightFilter);
-      this.ambNightFilter.connect(this.ambNightGain);
-      this.ambNightGain.connect(this.outdoorBus);
+      this.ambNightOsc.connect(this.ambNightGain);
+      this.ambNightGain.connect(this.ambIndoorFilter);
+      this.ambNightOsc.start();
     }
 
     updateCityAmbience(opts) {
@@ -1707,90 +1468,32 @@ import { clamp } from '../shared/math.js';
 
       if (this.muted) {
         this.ambUrbanGain.gain.setTargetAtTime(0.0001, t, 0.1);
-        this.ambUrbanMidGain.gain.setTargetAtTime(0.0001, t, 0.1);
         this.ambRainGain.gain.setTargetAtTime(0.0001, t, 0.1);
         this.ambCoastGain.gain.setTargetAtTime(0.0001, t, 0.1);
         this.ambNightGain.gain.setTargetAtTime(0.0001, t, 0.1);
         return;
       }
 
-      if (indoor !== this.indoorState) {
-        this.setIndoor(indoor);
+      if (this.ambIndoorFilter) {
+        this.ambIndoorFilter.frequency.setTargetAtTime(indoor ? 380 : 16000, t, 0.12);
       }
+      if (this.indoorFilter && this.outdoorGain && indoor !== this.indoorState) {
+        this.indoorState = indoor;
+        this.indoorFilter.frequency.setTargetAtTime(indoor ? 420 : 18000, t, 0.08);
+        this.outdoorGain.gain.setTargetAtTime(indoor ? 0.15 : 1.0, t, 0.08);
+      }
+      this.ambUrbanFilter.frequency.setTargetAtTime(indoor ? 130 : 240, t, 0.15);
+      this.ambUrbanGain.gain.setTargetAtTime(0.0001 + urban * (indoor ? 0.008 : 0.028) * (1 - night * 0.35), t, 0.15);
 
-      // Organic slow-breathing urban bed
-      const breathe = 0.85 + 0.15 * Math.sin(t * 0.37);
-      this.ambUrbanFilter.frequency.setTargetAtTime(indoor ? 160 : 240 + Math.sin(t * 0.23) * 35, t, 0.15);
-      this.ambUrbanGain.gain.setTargetAtTime(0.0001 + urban * 0.026 * breathe * (1 - night * 0.35), t, 0.15);
-
-      this.ambUrbanMidFilter.frequency.setTargetAtTime(440 + Math.sin(t * 0.41) * 90, t, 0.2);
-      this.ambUrbanMidGain.gain.setTargetAtTime(0.0001 + urban * 0.012 * breathe * (1 - night * 0.45), t, 0.18);
-
-      this.ambRainFilter.frequency.setTargetAtTime((indoor || sheltered) ? 520 : 1550, t, 0.12);
-      this.ambRainGain.gain.setTargetAtTime(rain > 0.03 ? (rain * ((indoor || sheltered) ? 0.032 : 0.068)) : 0.0001, t, 0.12);
+      this.ambRainFilter.frequency.setTargetAtTime((indoor || sheltered) ? 480 : 1550, t, 0.12);
+      this.ambRainGain.gain.setTargetAtTime(rain > 0.03 ? (rain * ((indoor || sheltered) ? 0.022 : 0.068)) : 0.0001, t, 0.12);
 
       const swell = 0.65 + 0.35 * Math.sin(t * 0.55);
       this.ambCoastGain.gain.setTargetAtTime(coastal > 0.05 && !indoor ? (0.032 * coastal * swell) : 0.0001, t, 0.18);
 
-      // Gentle organic cricket cadence (filtered noise burst, never a piercing 4150 Hz sine tone)
-      const phrase = Math.max(0, Math.sin(t * 1.35) - 0.35) / 0.65;
-      const trill = 0.5 + 0.5 * Math.sin(t * 22.0);
-      const nightVol = (!indoor && night > 0.5 && rain < 0.25)
-        ? (0.0032 * (night - 0.5) * 2 * phrase * trill)
-        : 0.0001;
-      this.ambNightFilter.frequency.setTargetAtTime(3050 + Math.sin(t * 0.7) * 220, t, 0.12);
-      this.ambNightGain.gain.setTargetAtTime(Math.max(0.0001, nightVol), t, 0.06);
-    }
-
-    /**
-     * A45: Cleanly stop all continuous sources, intervals, and close the AudioContext.
-     */
-    dispose() {
-      this.playJukeboxTrack(0, false);
-
-      for (let i = 0; i < this._trackedSources.length; i++) {
-        const s = this._trackedSources[i];
-        try { s.stop(); } catch (_) {}
-        try { s.disconnect(); } catch (_) {}
-      }
-      this._trackedSources.length = 0;
-
-      const nodes = [
-        this.outdoorBus, this.indoorLPF, this.outdoorGain,
-        this.compressor, this.master, this._jukeboxGain, this.sirenPanner
-      ];
-      for (let i = 0; i < nodes.length; i++) {
-        if (nodes[i]) {
-          try { nodes[i].disconnect(); } catch (_) {}
-        }
-      }
-
-      if (this.ctx) {
-        try {
-          if (typeof this.ctx.close === 'function' && this.ctx.state !== 'closed') {
-            this.ctx.close().catch(function () {});
-          }
-        } catch (_) {}
-      }
-
-      this.ctx = null;
-      this.compressor = null;
-      this.master = null;
-      this.outdoorBus = null;
-      this.indoorLPF = null;
-      this.indoorFilter = null;
-      this.outdoorGain = null;
-      this.noiseBuffer = null;
-      this.sirenOsc = null;
-      this.sirenGain = null;
-      this.sirenPanner = null;
-      this.tornadoSrc = null;
-      this.tornadoFilt = null;
-      this.tornadoGain = null;
-      this._jukeboxGain = null;
-      this.unlocked = false;
-      this._realismInit = false;
-      this._ambInit = false;
+      const chirp = (Math.sin(t * 28) > 0.35 && Math.sin(t * 2.4) > 0.2) ? 1.0 : 0.0;
+      const nightVol = (!indoor && night > 0.5 && rain < 0.25) ? (0.0045 * (night - 0.5) * 2 * chirp) : 0.0001;
+      this.ambNightGain.gain.setTargetAtTime(Math.max(0.0001, nightVol), t, 0.04);
     }
   }
 

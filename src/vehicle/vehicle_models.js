@@ -2422,30 +2422,6 @@ import { clamp, lerp } from '../shared/math.js';
       reverseLightMeshes.push(revLens);
     }
 
-    // A19: Diegetic blinking amber turn signal lenses (FL, FR, RL, RR)
-    const turnSignalMats = [];
-    const turnSignalMeshes = [];
-    for (let side = -1; side <= 1; side += 2) {
-      const tsMat = trackExteriorMat(makePSX({
-        color: 0xb86812,
-        emissive: 0xff9d1a,
-        emissiveIntensity: 0.0,
-        usePhong: true,
-        shininess: 50
-      }), false);
-      const tsGeo = new THREE.BoxGeometry(0.11, 0.08, 0.035);
-      const tsFront = new THREE.Mesh(tsGeo, tsMat);
-      tsFront.position.set(side * hw * 0.84, lampYFront - 0.02, zNose - 0.026);
-      tsFront.name = side < 0 ? 'turnSignalFL' : 'turnSignalFR';
-      chassisGroup.add(tsFront);
-      const tsRear = new THREE.Mesh(tsGeo, tsMat);
-      tsRear.position.set(side * hw * 0.84, lampYRear - 0.02, zTail + 0.034);
-      tsRear.name = side < 0 ? 'turnSignalRL' : 'turnSignalRR';
-      chassisGroup.add(tsRear);
-      turnSignalMats.push(tsMat);
-      turnSignalMeshes.push(tsFront, tsRear);
-    }
-
     // Front Grille (zone 'FC')
     const grilleMat = trackExteriorMat(makePSX({
       map: tf.radiatorFin || null,
@@ -3330,11 +3306,6 @@ import { clamp, lerp } from '../shared/math.js';
             const revIntact = !lrRear || !lrRear.shattered;
             reverseLightMats[i].emissiveIntensity = (reverseOn && revIntact && rv > 0.05) ? (1.85 * rv) : 0.0;
           }
-          if (turnSignalMats[i]) {
-            const haz = (ls.hazard || 0) > 0.5;
-            const sideOn = i === 0 ? ((ls.turnL || 0) > 0.5 || haz) : ((ls.turnR || 0) > 0.5 || haz);
-            turnSignalMats[i].emissiveIntensity = sideOn ? 2.1 : 0.0;
-          }
         }
       }
     }
@@ -3670,28 +3641,6 @@ import { clamp, lerp } from '../shared/math.js';
 
     const shadow = makeContactShadow(spec, root);
 
-    let _lodLevel = 'high';
-    function setLodLevel(level) {
-      const next = (level === 'mid' || level === 1) ? 'mid' : 'high';
-      if (next === _lodLevel) return;
-      _lodLevel = next;
-      const showDetail = (_lodLevel === 'high');
-      if (interiorGroup) interiorGroup.visible = showDetail;
-      if (engineGroup) engineGroup.visible = showDetail && !engineEjectedVisual;
-      if (frameGroup) frameGroup.visible = showDetail;
-      if (radiatorGroup) radiatorGroup.visible = showDetail;
-      if (exhaustGroup) exhaustGroup.visible = showDetail;
-      if (fuelTankGroup) fuelTankGroup.visible = showDetail && !rearAxleDetachedVisual;
-      if (driveshaftGroup) driveshaftGroup.visible = showDetail;
-      if (diffGroup) diffGroup.visible = showDetail && !rearAxleDetachedVisual;
-      for (let i = 0; i < suspensionVisuals.length; i++) {
-        const sv = suspensionVisuals[i];
-        if (sv && sv.armGroup) sv.armGroup.visible = showDetail;
-        if (sv && sv.springMesh) sv.springMesh.visible = showDetail;
-      }
-    }
-    if (options.lod === 'mid') setLodLevel('mid');
-
     let _castShadowState = false;
     function setCastShadow(enabled) {
       const flag = Boolean(enabled);
@@ -3716,8 +3665,6 @@ import { clamp, lerp } from '../shared/math.js';
       shadow: shadow,
       chassisGroup: chassisGroup,
       setCastShadow: setCastShadow,
-      setLodLevel: setLodLevel,
-      getLodLevel: function () { return _lodLevel; },
       spec: spec,
       panels: panels,
       internals: internals,

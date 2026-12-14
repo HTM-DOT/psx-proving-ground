@@ -1582,96 +1582,6 @@ function mapsFromHeightfield(img, opts = {}) {
   };
 }
 
-/** A36: Dedicated cast-iron manhole/drain cover texture with concentric grip rings & waffle lugs. */
-function paintManhole(sz = 128) {
-  const img = newImg(sz, sz);
-  const hf = new Float32Array(sz * sz);
-  img.hf = hf;
-  const { data } = img;
-  const cx = sz * 0.5, cy = sz * 0.5, rad = sz * 0.46;
-  for (let y = 0; y < sz; y++) {
-    for (let x = 0; x < sz; x++) {
-      const dx = x - cx, dy = y - cy;
-      const r = Math.hypot(dx, dy) / rad;
-      const ang = Math.atan2(dy, dx);
-      const n = pnoise(x * 0.25, y * 0.25, sz, 913);
-      let lum = 0.26 + (n - 0.5) * 0.08;
-      let h = 0.5;
-      if (r > 1.0) {
-        // Outer asphalt/iron collar ring
-        lum = 0.16 + (n - 0.5) * 0.05;
-        h = 0.25;
-      } else if (r > 0.88) {
-        // Raised cast-iron rim flange with drain notch slots
-        const slot = Math.sin(ang * 12) > 0.65;
-        lum = slot ? 0.10 : 0.34;
-        h = slot ? 0.15 : 0.82;
-      } else {
-        // Concentric grip rings + waffle cross-hatch lugs
-        const ring = Math.abs(Math.sin(r * Math.PI * 5.0)) > 0.82;
-        const waffle = ((Math.floor(x / 6) + Math.floor(y / 6)) & 1) === 0 && (x % 6 > 1) && (y % 6 > 1);
-        const centerBolt = r < 0.14;
-        if (centerBolt || ring) { lum = 0.36; h = 0.86; }
-        else if (waffle) { lum = 0.30; h = 0.72; }
-        else { lum = 0.17; h = 0.32; }
-      }
-      // Subtle iron-oxide rust patina
-      const rust = pnoise(x * 0.09, y * 0.09, sz, 419);
-      const rr = Math.min(1, lum * (1.05 + rust * 0.22));
-      const rg = Math.min(1, lum * (0.98 + rust * 0.08));
-      const rb = Math.min(1, lum * 0.94);
-      const idx = y * sz + x;
-      const p = idx * 4;
-      data[p] = Math.round(rr * 255);
-      data[p + 1] = Math.round(rg * 255);
-      data[p + 2] = Math.round(rb * 255);
-      data[p + 3] = 255;
-      hf[idx] = h;
-    }
-  }
-  return img;
-}
-
-/** A30: Derive bumpMap & specularMap directly from the exact active diffuse canvas/image. */
-function buildCoupledMaps(diffuseTex, fallbackImg, opts = {}) {
-  if (typeof document !== 'undefined' && diffuseTex && diffuseTex.image) {
-    const srcImg = diffuseTex.image;
-    const w = srcImg.width || 0;
-    const h = srcImg.height || 0;
-    if (w > 0 && h > 0) {
-      let pixels = null;
-      if (srcImg.data && srcImg.data.length >= w * h * 4) {
-        pixels = srcImg.data;
-      } else if (typeof srcImg.getContext === 'function') {
-        const g = srcImg.getContext('2d');
-        if (g) pixels = g.getImageData(0, 0, w, h).data;
-      } else {
-        const cv = document.createElement('canvas');
-        cv.width = w; cv.height = h;
-        const g = cv.getContext('2d');
-        if (g) {
-          g.drawImage(srcImg, 0, 0, w, h);
-          pixels = g.getImageData(0, 0, w, h).data;
-        }
-      }
-      if (pixels) {
-        const hf = new Float32Array(w * h);
-        for (let i = 0; i < w * h; i++) {
-          const p = i * 4;
-          hf[i] = (0.299 * pixels[p] + 0.587 * pixels[p + 1] + 0.114 * pixels[p + 2]) / 255;
-        }
-        const maps = mapsFromHeightfield({ w, h, hf }, opts);
-        if (diffuseTex.repeat) {
-          if (maps.bumpMap) maps.bumpMap.repeat.copy(diffuseTex.repeat);
-          if (maps.specularMap) maps.specularMap.repeat.copy(diffuseTex.repeat);
-        }
-        return maps;
-      }
-    }
-  }
-  return mapsFromHeightfield(fallbackImg, opts);
-}
-
 /** PROP-056: 256×512 2×2 door atlas (128×256 native-aspect cells with 2 px edge-extruded gutter for clean mipmaps). */
 export function paintDoorAtlas() {
   const CW = 128, CH = 256, PAD = 2;
@@ -1760,12 +1670,9 @@ export function createOpenMaterials(tf) {
   const propsTex = texFromImg(propsImg, true);
   const biomeAtlasTex = texFromImg(biomeAtlasImg, false);
   if (biomeAtlasTex) {
-    const pPipe = registry.PSXPipeline;
-    const maxAniso = (pPipe && typeof pPipe.getMaxAnisotropy === 'function') ? pPipe.getMaxAnisotropy() : 4;
-    biomeAtlasTex.generateMipmaps = true;
-    biomeAtlasTex.minFilter = THREE.LinearMipmapLinearFilter;
+    biomeAtlasTex.minFilter = THREE.LinearFilter;
     biomeAtlasTex.magFilter = THREE.NearestFilter;
-    biomeAtlasTex.anisotropy = Math.min(8, maxAniso);
+    biomeAtlasTex.generateMipmaps = false;
   }
   const waterTex = texFromImg(waterImg, true);
   if (waterTex) waterTex.repeat.set(70, 70);
@@ -1799,7 +1706,7 @@ export function createOpenMaterials(tf) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-          vec2 bCell = fract(vUv) * 0.484 + 0.008;
+          vec2 bCell = fract(vUv) * 0.492 + 0.004;
           vec4 bw = max(vBiome, vec4(0.0));
           float bSum = bw.x + bw.y + bw.z + bw.w;
           bw = bSum > 0.001 ? (bw / bSum) : vec4(0.0, 0.0, 0.0, 1.0);
@@ -1818,18 +1725,14 @@ export function createOpenMaterials(tf) {
 
   const mats = {
     terrain: terrainMat,
-    road: (() => {
-      const roadMap = (tf && tf.asphalt) ? tf.asphalt : texFromImg(localRoadImg, true);
-      const coupled = buildCoupledMaps(roadMap, localRoadImg, { specBase: 0.22, specGain: 0.30 });
-      return makeMat({
-        map: roadMap,
-        color: 0xffffff,
-        usePhong: true, shininess: 24, specular: 0x3a4048,
-        bumpMap: coupled.bumpMap, bumpScale: 0.05, specularMap: coupled.specularMap,
-        wetResponsive: true, envReflect: 0.05, macroNoise: true,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-      });
-    })(),
+    road: makeMat({
+      map: (tf && tf.asphalt) ? tf.asphalt : texFromImg(localRoadImg, true),
+      color: 0xffffff,
+      usePhong: true, shininess: 24, specular: 0x3a4048,
+      bumpMap: localRoadMaps.bumpMap, bumpScale: 0.05, specularMap: localRoadMaps.specularMap,
+      wetResponsive: true, envReflect: 0.05, macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }),
     avenueRoad: makeMat({
       map: texFromImg(avenueImg, true), color: 0xffffff,
       usePhong: true, shininess: 26, specular: 0x3c424a,
@@ -1845,23 +1748,19 @@ export function createOpenMaterials(tf) {
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }),
     junction: makeMat({
-      map: texFromImg(junctionImg, true), color: 0xffffff,
+      map: texFromImg(junctionImg, true), color: 0xc0c0c2,
       usePhong: true, shininess: 24, specular: 0x3a4048,
       bumpMap: junctionMaps.bumpMap, bumpScale: 0.05, specularMap: junctionMaps.specularMap,
       wetResponsive: true, envReflect: 0.05, macroNoise: true,
       polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
     }),
-    dirtRoad: (() => {
-      const dirtMap = (tf && tf.dirt) ? tf.dirt : texFromImg(dirtRoadImg, true);
-      const coupled = buildCoupledMaps(dirtMap, dirtRoadImg, { specBase: 0.06, specGain: 0.10 });
-      return makeMat({
-        map: dirtMap, color: 0xffffff,
-        usePhong: true, shininess: 8, specular: 0x262018,
-        bumpMap: coupled.bumpMap, bumpScale: 0.07, specularMap: coupled.specularMap,
-        macroNoise: true,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
-      });
-    })(),
+    dirtRoad: makeMat({
+      map: (tf && tf.dirt) ? tf.dirt : texFromImg(dirtRoadImg, true), color: 0xffffff,
+      usePhong: true, shininess: 8, specular: 0x262018,
+      bumpMap: dirtRoadMaps.bumpMap, bumpScale: 0.07, specularMap: dirtRoadMaps.specularMap,
+      macroNoise: true,
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }),
     glass: makeMat({
       map: texFromImg(glassImg, true),
       emissiveMap: texFromImg(paintFacadeEmissive('glass'), true),
@@ -1937,7 +1836,7 @@ export function createOpenMaterials(tf) {
       map: texFromFoliageAlphaMip(paintFoliage(128)),
       ...vc, alphaTest: 0.45, side: THREE.DoubleSide
     }),
-    lamp: makeMat({ map: propsTex, ...vc, emissive: 0xffd27a, emissiveIntensity: 0.85, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     water: makeMat({
       map: waterTex, color: 0xffffff,
       usePhong: true, shininess: 96, specular: 0xc8e4f4,
@@ -1960,35 +1859,13 @@ export function createOpenMaterials(tf) {
     bumpMap: grimeMaps.bumpMap, bumpScale: 0.05, specularMap: grimeMaps.specularMap,
     ...vc, fadeDist: STREET_FADE
   });
-  const parkedMap = (tf && tf.metalBody) ? tf.metalBody : texFromImg(parkedImg, true);
-  const coupledParked = buildCoupledMaps(parkedMap, parkedImg, { specBase: 0.55, specGain: 0.35 });
   mats.parkedCar = makeMat({
-    map: parkedMap,
+    map: (tf && tf.metalBody) ? tf.metalBody : texFromImg(parkedImg, true),
     usePhong: true, shininess: 76, specular: 0xaab4c0,
-    bumpMap: coupledParked.bumpMap, bumpScale: 0.02, specularMap: coupledParked.specularMap,
+    bumpMap: parkedMaps.bumpMap, bumpScale: 0.02, specularMap: parkedMaps.specularMap,
     envReflect: 0.38, fadeDist: STREET_FADE, ...vc
   });
-  // A35: Split parked car trim into reflective glass vs matte dark rubber/trim
-  mats.parkedCarGlass = makeMat({
-    map: propsTex,
-    usePhong: true, shininess: 110, specular: 0xd0e4f8,
-    envReflect: 0.65, fadeDist: STREET_FADE, ...vc
-  });
-  mats.parkedCarTrim = makeMat({
-    map: texFromImg(grimeImg, true),
-    usePhong: true, shininess: 10, specular: 0x222428,
-    bumpMap: grimeMaps.bumpMap, bumpScale: 0.04,
-    fadeDist: STREET_FADE, ...vc
-  });
-  // A36: Dedicated cast-iron manhole/drain texture
-  const manholeImg = paintManhole(128);
-  const manholeMaps = mapsFromHeightfield(manholeImg, { specBase: 0.16, specGain: 0.28 });
-  mats.manhole = makeMat({
-    map: texFromImg(manholeImg, true),
-    usePhong: true, shininess: 30, specular: 0x50545a,
-    bumpMap: manholeMaps.bumpMap, bumpScale: 0.08, specularMap: manholeMaps.specularMap,
-    ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
-  });
+  mats.manhole = makeMat({ map: propsTex, ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   const shopTex = texFromImg(paintStorefrontAtlas(), true);
   if (shopTex) {
     const p = registry.PSXPipeline;
@@ -1999,61 +1876,10 @@ export function createOpenMaterials(tf) {
     shopTex.anisotropy = Math.min(4, maxAniso);
   }
   const facadeOverlayOffset = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
-  const sharedNightUniform = { value: 0.0 };
-  mats.uNightFactor = sharedNightUniform;
-  mats.setNightFactor = (n) => {
-    const v = Math.max(0, Math.min(1, Number(n) || 0));
-    sharedNightUniform.value = v;
-    if (mats.lamp) mats.lamp.emissiveIntensity = 0.18 + v * 0.92;
-  };
   mats.storefront = makeMat({
     map: shopTex, usePhong: true, shininess: 60, specular: 0x8899aa, envReflect: 0.32,
-    fadeDist: STREET_FADE, ...vc, emissive: 0x3a2c16, ...facadeOverlayOffset
+    fadeDist: STREET_FADE, ...vc, emissive: 0x2a2010, ...facadeOverlayOffset
   });
-  // A36: Modulate storefront emissive glow by uNightFactor (dim by day, warm glow at night)
-  {
-    const sfMat = mats.storefront;
-    const prevKey = typeof sfMat.customProgramCacheKey === 'function' ? sfMat.customProgramCacheKey.bind(sfMat) : null;
-    const prevCompile = typeof sfMat.onBeforeCompile === 'function' ? sfMat.onBeforeCompile.bind(sfMat) : null;
-    sfMat.customProgramCacheKey = function () { return (prevKey ? prevKey() : '') + '_sf_night'; };
-    sfMat.onBeforeCompile = function (shader, renderer) {
-      if (prevCompile) prevCompile(shader, renderer);
-      shader.uniforms.uNightFactor = sharedNightUniform;
-      shader.fragmentShader = 'uniform float uNightFactor;\n' + shader.fragmentShader;
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <emissivemap_fragment>',
-        '#include <emissivemap_fragment>\n  totalEmissiveRadiance *= mix(0.12, 1.0, clamp(uNightFactor, 0.0, 1.0));'
-      );
-    };
-  }
-  // A37: Dual-scroll animated water waves via uTime uniform
-  const sharedWaterTime = { value: 0.0 };
-  mats.uWaterTime = sharedWaterTime;
-  mats.updateWater = (tOrDt, isDelta = false) => {
-    if (isDelta) sharedWaterTime.value += (tOrDt || 0);
-    else if (typeof tOrDt === 'number') sharedWaterTime.value = tOrDt;
-  };
-  if (mats.water) {
-    const wMat = mats.water;
-    const prevKey = typeof wMat.customProgramCacheKey === 'function' ? wMat.customProgramCacheKey.bind(wMat) : null;
-    const prevCompile = typeof wMat.onBeforeCompile === 'function' ? wMat.onBeforeCompile.bind(wMat) : null;
-    wMat.customProgramCacheKey = function () { return (prevKey ? prevKey() : '') + '_water_dualscroll'; };
-    wMat.onBeforeCompile = function (shader, renderer) {
-      if (prevCompile) prevCompile(shader, renderer);
-      shader.uniforms.uTime = sharedWaterTime;
-      shader.fragmentShader = 'uniform float uTime;\n' + shader.fragmentShader;
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        `#ifdef USE_MAP
-          vec2 wUvA = vUv + vec2(uTime * 0.018, uTime * 0.011);
-          vec2 wUvB = vUv * 1.37 + vec2(-uTime * 0.014, uTime * 0.016);
-          vec4 wTexA = texture2D(map, wUvA);
-          vec4 wTexB = texture2D(map, wUvB);
-          diffuseColor *= mix(wTexA, wTexB, 0.45);
-        #endif`
-      );
-    };
-  }
   const doorAtlasTex = texFromImg(paintDoorAtlas(), false);
   if (doorAtlasTex) {
     const p = registry.PSXPipeline;

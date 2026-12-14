@@ -1419,7 +1419,7 @@ import { generateRegion } from './open/region.js';
       // the open world keeps the old City Crossing id; main.js passes a region loaded off-thread
       const o = openOpts || {};
       const seed = o.seed || 1234, detail = o.detail || 'high';
-      return buildOpenWorldMap(scene, texFactory, { seed, detail, region: o.region || generateRegion(seed, detail), renderer: o.renderer || null });
+      return buildOpenWorldMap(scene, texFactory, { seed, detail, region: o.region || generateRegion(seed, detail) });
     }
     return buildProvingMap(scene, texFactory);
   }

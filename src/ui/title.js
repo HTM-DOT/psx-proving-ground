@@ -1,7 +1,5 @@
-import { getStrings } from './i18n.js';
-
 // Title screen: logo over the live scene (orbit camera spins the car) and four icon-only
-// buttons. Names show on hover / long-press. Created once from src/main.js. (A42, A44)
+// buttons. Names show on hover / long-press. Created once from src/main.js. (PROP-108 unified i18n)
 
 const ICONS = {
   drive: '<path d="M7 5l13 7-13 7z"/>',
@@ -11,12 +9,22 @@ const ICONS = {
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n]}</svg>`;
 
+const TITLE_I18N = {
+  en: { drive: 'DRIVE', vehicle: 'VEHICLE', map: 'MAP', options: 'OPTIONS' },
+  pt: { drive: 'DIRIGIR', vehicle: 'VEICULO', map: 'MAPA', options: 'OPCOES' },
+};
+
+function getTitleStrings() {
+  const raw = (typeof window !== 'undefined' && window.__PSX_LANG__) || 'en';
+  return String(raw).toLowerCase().startsWith('pt') ? TITLE_I18N.pt : TITLE_I18N.en;
+}
+
 /**
  * @param {{ onDrive: () => void, onVehicle: (dir?: number) => string, onMap: (dir?: number) => string, onOptions: () => void,
  *           vehicleName: () => string, mapName: () => string }} h
  */
 export function createTitleScreen(h) {
-  const t = getStrings('title');
+  const t = getTitleStrings();
   const el = document.createElement('div');
   el.id = 'psx-title';
   el.innerHTML = `
@@ -37,29 +45,14 @@ export function createTitleScreen(h) {
   refresh();
 
   const state = { open: true };
-
-  // keyboard: arrows pick vehicle/map, Enter or Space drives; no key reaches the game while open
-  function onKey(e) {
-    if (!state.open) return;
-    if (e.code === 'Enter' || e.code === 'Space') { close(); }
-    else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') run.vehicle(e.code === 'ArrowLeft' ? -1 : 1);
-    else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') run.map(e.code === 'ArrowUp' ? -1 : 1);
-    else { e.stopImmediatePropagation(); return; } // game never sees it; browser keys (F5, Ctrl+R) still work
-    e.preventDefault();
-    e.stopImmediatePropagation();
-  }
-
   function close() {
     if (!state.open) return;
     state.open = false;
-    // A42: Immediately remove capture keydown listener inside close() to prevent leaks on mouse/programmatic close
-    window.removeEventListener('keydown', onKey, true);
     el.classList.add('tt-out');
     document.body.classList.remove('psx-title');
     setTimeout(() => el.remove(), 400);
     h.onDrive();
   }
-
   const run = {
     drive: close,
     vehicle: (dir) => { h.onVehicle(dir || 1); refresh(); },
@@ -68,6 +61,21 @@ export function createTitleScreen(h) {
   };
   el.querySelectorAll('.tt-btn').forEach((b) => b.addEventListener('click', () => run[b.getAttribute('data-k')]()));
 
+  // keyboard: arrows pick vehicle/map, Enter or Space drives; no key reaches the game while open
+  let startKey = '';
+  function onKey(e) {
+    if (!state.open) {
+      if (e.repeat && e.code === startKey) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      window.removeEventListener('keydown', onKey, true); // first fresh key after the title: hand over
+      return;
+    }
+    if (e.code === 'Enter' || e.code === 'Space') { startKey = e.code; close(); }
+    else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') run.vehicle(e.code === 'ArrowLeft' ? -1 : 1);
+    else if (e.code === 'ArrowUp' || e.code === 'ArrowDown') run.map(e.code === 'ArrowUp' ? -1 : 1);
+    else { e.stopImmediatePropagation(); return; } // game never sees it; browser keys (F5, Ctrl+R) still work
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
   window.addEventListener('keydown', onKey, true);
   state.close = close;
   state.refresh = refresh;

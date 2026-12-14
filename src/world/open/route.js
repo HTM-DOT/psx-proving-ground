@@ -1,15 +1,10 @@
-// Road-graph pursuit for AI cars on the open map: time-weighted binary-heap A*
-// between the road nodes nearest to the car and to its target (via 2D spatial grid),
-// then follow the edge polylines; straight at the target once close AND line-of-sight
-// is clear of building colliders.
-
-import { roadSpeedLimit } from './roads.js';
+// Road-graph pursuit for AI cars on the open map: A* between the road nodes nearest to the
+// car and to its target, then follow the edge polylines; straight at the target once close
+// AND line-of-sight is clear of building colliders.
 
 const NEAR = 70, REACH = 12, REPLAN_SEC = 1.0, OFF_ROUTE = 160;
 const CHUNK_SIZE = 256;
 const LOS_PAD = 0.85;
-const GRID_CELL = 160;
-const MAX_ROAD_SPEED = 30; // highway speed limit (m/s) for admissible time heuristic
 
 function segIntersectsBuilding(x0, z0, x1, z1, b) {
   const hx = b.hx + LOS_PAD;
@@ -49,89 +44,20 @@ function segIntersectsBuilding(x0, z0, x1, z1, b) {
 }
 
 export function createRouter(roads, lots) {
-  const rawNodes = roads.nodes || [];
-  let maxId = 0;
-  for (let i = 0; i < rawNodes.length; i++) {
-    if (rawNodes[i].id > maxId) maxId = rawNodes[i].id;
-  }
-  const nodeCap = maxId + 1;
-  const nodeX = new Float32Array(nodeCap);
-  const nodeZ = new Float32Array(nodeCap);
-  const byId = new Array(nodeCap);
-  for (let i = 0; i < rawNodes.length; i++) {
-    const n = rawNodes[i];
-    byId[n.id] = n;
-    nodeX[n.id] = n.x;
-    nodeZ[n.id] = n.z;
-  }
-
-  const adj = new Array(nodeCap);
+  const byId = new Map(roads.nodes.map((n) => [n.id, n]));
+  const adj = new Map();
   for (const e of roads.edges) {
     let L = 0;
-    for (let i = 1; i < e.pts.length; i++) {
-      L += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
+    for (let i = 1; i < e.pts.length; i++) L += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
+    for (const [from, to, pts] of [[e.a, e.b, e.pts], [e.b, e.a, e.pts.slice().reverse()]]) {
+      if (!adj.has(from)) adj.set(from, []);
+      adj.get(from).push({ to, L, pts });
     }
-    const speed = roadSpeedLimit(e.kind);
-    const timeCost = L / (speed > 0 ? speed : 14);
-    const revPts = e.pts.slice().reverse();
-    if (!adj[e.a]) adj[e.a] = [];
-    adj[e.a].push({ to: e.b, L, cost: timeCost, pts: e.pts });
-    if (!adj[e.b]) adj[e.b] = [];
-    adj[e.b].push({ to: e.a, L, cost: timeCost, pts: revPts });
   }
-
-  // 2D spatial hash grid for O(1) nearestNode lookup
-  const nodes = [];
-  const spatialGrid = new Map();
-  const gridKey = (gx, gz) => ((gx + 32768) * 65536) + (gz + 32768);
-  for (let i = 0; i < rawNodes.length; i++) {
-    const n = rawNodes[i];
-    if (!adj[n.id]) continue;
-    nodes.push(n);
-    const gx = Math.floor(n.x / GRID_CELL);
-    const gz = Math.floor(n.z / GRID_CELL);
-    const k = gridKey(gx, gz);
-    let bucket = spatialGrid.get(k);
-    if (!bucket) {
-      bucket = [];
-      spatialGrid.set(k, bucket);
-    }
-    bucket.push(n);
-  }
-
+  const nodes = roads.nodes.filter((n) => adj.has(n.id));
   function nearestNode(x, z) {
-    if (!nodes.length) return null;
-    const cgx = Math.floor(x / GRID_CELL);
-    const cgz = Math.floor(z / GRID_CELL);
-    let best = null;
-    let bd = Infinity;
-    // Expanding Chebyshev rings (ring 0..4 covers up to ~800 m) before linear fallback
-    for (let r = 0; r <= 4; r++) {
-      for (let gx = cgx - r; gx <= cgx + r; gx++) {
-        for (let gz = cgz - r; gz <= cgz + r; gz++) {
-          if (r > 0 && Math.abs(gx - cgx) < r && Math.abs(gz - cgz) < r) continue;
-          const bucket = spatialGrid.get(gridKey(gx, gz));
-          if (!bucket) continue;
-          for (let i = 0; i < bucket.length; i++) {
-            const n = bucket[i];
-            const dx = n.x - x, dz = n.z - z;
-            const d2 = dx * dx + dz * dz;
-            if (d2 < bd) { bd = d2; best = n; }
-          }
-        }
-      }
-      if (best) {
-        // Check one extra ring if current best could be beaten by a corner cell
-        const minBorderDist = r * GRID_CELL;
-        if (bd <= minBorderDist * minBorderDist || r >= 4) return best;
-      }
-    }
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      const dx = n.x - x, dz = n.z - z;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < bd) { bd = d2; best = n; }
-    }
+    let best = null, bd = Infinity;
+    for (const n of nodes) { const d = (n.x - x) ** 2 + (n.z - z) ** 2; if (d < bd) { bd = d; best = n; } }
     return best;
   }
 
@@ -161,131 +87,26 @@ export function createRouter(roads, lots) {
     return false;
   }
 
-  // Zero-GC binary min-heap and stamp-indexed A* scratch arrays
-  const heapCap = Math.max(64, nodeCap * 2);
-  let heapF = new Float32Array(heapCap);
-  let heapId = new Int32Array(heapCap);
-  let heapLen = 0;
-  const gScore = new Float32Array(nodeCap);
-  const gStamp = new Int32Array(nodeCap);
-  const closedStamp = new Int32Array(nodeCap);
-  const cameFrom = new Int32Array(nodeCap);
-  const camePts = new Array(nodeCap);
-  let searchStamp = 1;
-
-  function ensureHeapCap(need) {
-    if (need <= heapF.length) return;
-    const nextCap = Math.max(need, heapF.length * 2);
-    const nf = new Float32Array(nextCap);
-    nf.set(heapF);
-    heapF = nf;
-    const ni = new Int32Array(nextCap);
-    ni.set(heapId);
-    heapId = ni;
-  }
-
-  function heapPush(id, f) {
-    let c = heapLen++;
-    if (heapLen > heapF.length) ensureHeapCap(heapLen);
-    heapId[c] = id;
-    heapF[c] = f;
-    while (c > 0) {
-      const p = (c - 1) >> 1;
-      if (heapF[p] <= f) break;
-      heapId[c] = heapId[p];
-      heapF[c] = heapF[p];
-      c = p;
-    }
-    heapId[c] = id;
-    heapF[c] = f;
-  }
-
-  function heapPop() {
-    const topId = heapId[0];
-    const lastIdx = --heapLen;
-    if (lastIdx > 0) {
-      const lastId = heapId[lastIdx];
-      const lastF = heapF[lastIdx];
-      let c = 0;
-      for (;;) {
-        const l = (c << 1) + 1;
-        if (l >= lastIdx) break;
-        const r = l + 1;
-        let m = l;
-        if (r < lastIdx && heapF[r] < heapF[l]) m = r;
-        if (lastF <= heapF[m]) break;
-        heapId[c] = heapId[m];
-        heapF[c] = heapF[m];
-        c = m;
-      }
-      heapId[c] = lastId;
-      heapF[c] = lastF;
-    }
-    return topId;
-  }
-
   function plan(x, z, tx, tz) {
     const start = nearestNode(x, z), goal = nearestNode(tx, tz);
     if (!start || !goal) return [];
-    if (start.id === goal.id) return [{ x: start.x, z: start.z }];
-
-    searchStamp++;
-    if (searchStamp >= 0x7fffffff) {
-      gStamp.fill(0);
-      closedStamp.fill(0);
-      searchStamp = 1;
-    }
-    const st = searchStamp;
-    const gx = goal.x, gz = goal.z;
-    const invMaxSpd = 1 / MAX_ROAD_SPEED;
-
-    heapLen = 0;
-    gStamp[start.id] = st;
-    gScore[start.id] = 0;
-    cameFrom[start.id] = -1;
-    camePts[start.id] = null;
-    heapPush(start.id, Math.hypot(start.x - gx, start.z - gz) * invMaxSpd);
-
-    let found = false;
-    while (heapLen > 0) {
-      const cur = heapPop();
-      if (cur === goal.id) { found = true; break; }
-      if (closedStamp[cur] === st) continue;
-      closedStamp[cur] = st;
-
-      const curG = gScore[cur];
-      const nbs = adj[cur];
-      if (!nbs) continue;
-      for (let i = 0; i < nbs.length; i++) {
-        const nb = nbs[i];
-        const to = nb.to;
-        if (closedStamp[to] === st) continue;
-        const ng = curG + nb.cost;
-        if (gStamp[to] !== st || ng < gScore[to]) {
-          gStamp[to] = st;
-          gScore[to] = ng;
-          cameFrom[to] = cur;
-          camePts[to] = nb.pts;
-          const h = Math.hypot(nodeX[to] - gx, nodeZ[to] - gz) * invMaxSpd;
-          heapPush(to, ng + h);
-        }
+    const g = new Map([[start.id, 0]]), came = new Map(), open = new Set([start.id]);
+    const h = (id) => Math.hypot(byId.get(id).x - goal.x, byId.get(id).z - goal.z);
+    while (open.size) {
+      let cur = -1, cf = Infinity;
+      for (const id of open) { const f = g.get(id) + h(id); if (f < cf) { cf = f; cur = id; } }
+      if (cur === goal.id) break;
+      open.delete(cur);
+      for (const nb of adj.get(cur) || []) {
+        const ng = g.get(cur) + nb.L;
+        if (ng < (g.has(nb.to) ? g.get(nb.to) : Infinity)) { g.set(nb.to, ng); came.set(nb.to, { from: cur, pts: nb.pts }); open.add(nb.to); }
       }
     }
-
-    if (!found) return [];
+    if (!came.has(goal.id) && goal.id !== start.id) return [];
     const legs = [];
-    for (let id = goal.id; id !== start.id && id >= 0; id = cameFrom[id]) {
-      const legPts = camePts[id];
-      if (!legPts) break;
-      legs.push(legPts);
-    }
+    for (let id = goal.id; came.has(id); id = came.get(id).from) legs.push(came.get(id).pts);
     const pts = [{ x: start.x, z: start.z }];
-    for (let i = legs.length - 1; i >= 0; i--) {
-      const leg = legs[i];
-      for (let j = 1; j < leg.length; j++) {
-        pts.push({ x: leg[j].x, z: leg[j].z });
-      }
-    }
+    for (let i = legs.length - 1; i >= 0; i--) for (const p of legs[i].slice(1)) pts.push({ x: p.x, z: p.z });
     return pts;
   }
 
@@ -322,5 +143,5 @@ export function createRouter(roads, lots) {
     return r.out;
   }
 
-  return { routeToward, hasBuildingBetween, nearestNode, plan };
+  return { routeToward, hasBuildingBetween };
 }

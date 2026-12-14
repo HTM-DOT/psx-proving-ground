@@ -73,148 +73,6 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
   /**
    * Builds shared sculpted geometries & PSX materials for all props and contraptions.
    */
-  function _makeCanvasTex(w, h, drawFn) {
-    if (typeof document === 'undefined') return null;
-    const cv = document.createElement('canvas');
-    cv.width = w; cv.height = h;
-    const g = cv.getContext('2d');
-    if (!g) return null;
-    drawFn(g, w, h);
-    const tex = new THREE.CanvasTexture(cv);
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.generateMipmaps = true;
-    return tex;
-  }
-
-  // A31: Dedicated procedural woodCrateTex (slatted planks + diagonal brace + nail heads)
-  function createWoodCrateTexture() {
-    return _makeCanvasTex(128, 128, (g, w, h) => {
-      g.fillStyle = '#a87d44';
-      g.fillRect(0, 0, w, h);
-      for (let i = 0; i < 6; i++) {
-        const y = Math.floor(i * (h / 6));
-        g.fillStyle = i % 2 === 0 ? '#b4874b' : '#9c733d';
-        g.fillRect(0, y, w, Math.ceil(h / 6) - 2);
-        g.fillStyle = '#5c3f1e';
-        g.fillRect(0, y + Math.ceil(h / 6) - 2, w, 2);
-      }
-      // Diagonal brace
-      g.strokeStyle = '#c29456';
-      g.lineWidth = 14;
-      g.beginPath();
-      g.moveTo(14, 14);
-      g.lineTo(w - 14, h - 14);
-      g.stroke();
-      g.strokeStyle = '#5c3f1e';
-      g.lineWidth = 2;
-      g.strokeRect(10, 10, w - 20, h - 20);
-      // Outer wooden frame battens
-      g.fillStyle = '#c89b5e';
-      g.fillRect(0, 0, w, 12);
-      g.fillRect(0, h - 12, w, 12);
-      g.fillRect(0, 0, 12, h);
-      g.fillRect(w - 12, 0, 12, h);
-      // Corner iron nail heads
-      g.fillStyle = '#33302c';
-      for (const nx of [6, w - 6]) {
-        for (const ny of [6, h - 6]) {
-          g.fillRect(nx - 2, ny - 2, 4, 4);
-        }
-      }
-    });
-  }
-
-  // A31: Dedicated procedural drumRibTex (ribbed 55-gallon steel drum bands & subtle oil grime)
-  function createDrumRibTexture() {
-    return _makeCanvasTex(128, 128, (g, w, h) => {
-      const grad = g.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#5a788e');
-      grad.addColorStop(0.5, '#3f5f76');
-      grad.addColorStop(1, '#2d4658');
-      g.fillStyle = grad;
-      g.fillRect(0, 0, w, h);
-      // Horizontal rolling-hoop ribs with highlight & shadow
-      for (const ry of [12, 46, 82, 114]) {
-        g.fillStyle = '#8aa8bd';
-        g.fillRect(0, ry - 3, w, 3);
-        g.fillStyle = '#1b2b38';
-        g.fillRect(0, ry, w, 4);
-      }
-      // Center white stencil band
-      g.fillStyle = 'rgba(235, 232, 220, 0.32)';
-      g.fillRect(0, 56, w, 18);
-      // Subtle vertical drip streaks
-      g.fillStyle = 'rgba(18, 24, 30, 0.28)';
-      for (let x = 8; x < w; x += 19) {
-        g.fillRect(x, 10, 2, 34 + (x % 23));
-      }
-    });
-  }
-
-  // A31: Dedicated procedural poleHeadTex (streetlamp lens diffuser + dark cast bezel)
-  function createPoleHeadTexture() {
-    return _makeCanvasTex(64, 64, (g, w, h) => {
-      g.fillStyle = '#353a40';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#ffe9a8';
-      g.fillRect(8, 8, w - 16, h - 16);
-      g.strokeStyle = '#c8a858';
-      g.lineWidth = 2;
-      for (let x = 14; x < w - 12; x += 8) {
-        g.beginPath(); g.moveTo(x, 8); g.lineTo(x, h - 8); g.stroke();
-      }
-    });
-  }
-
-  function enableShadows(obj) {
-    if (!obj) return obj;
-    if (obj.isMesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-    }
-    if (typeof obj.traverse === 'function') {
-      obj.traverse((child) => {
-        if (child && child.isMesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
-        }
-      });
-    }
-    return obj;
-  }
-
-  // A31: Sample 4 rotated footprint corners so mechanical gadgets never float on slopes
-  function sampleGadgetCorners(track, def, hx, hz) {
-    const yaw = def.yaw || 0;
-    const cs = Math.cos(yaw), sn = Math.sin(yaw);
-    const cx = def.x || 0, cz = def.z || 0;
-    const hC = sampleTrackGround(track, cx, cz);
-    const h0 = sampleTrackGround(track, cx + cs * hx + sn * hz, cz - sn * hx + cs * hz);
-    const h1 = sampleTrackGround(track, cx - cs * hx + sn * hz, cz + sn * hx + cs * hz);
-    const h2 = sampleTrackGround(track, cx + cs * hx - sn * hz, cz - sn * hx - cs * hz);
-    const h3 = sampleTrackGround(track, cx - cs * hx - sn * hz, cz + sn * hx - cs * hz);
-    return {
-      centerY: hC,
-      minY: Math.min(hC, h0, h1, h2, h3),
-      maxY: Math.max(hC, h0, h1, h2, h3)
-    };
-  }
-
-  // A31: Add a -1.8 m deep concrete foundation plinth skirt under a gadget
-  function addPlinthSkirt(group, hx, hz, plinthMat) {
-    if (!group || !plinthMat || typeof THREE === 'undefined') return;
-    const skirtDepth = 1.8;
-    const plinthGeo = new THREE.BoxGeometry(hx * 2, skirtDepth, hz * 2);
-    const plinth = new THREE.Mesh(plinthGeo, plinthMat);
-    plinth.position.set(0, -skirtDepth * 0.5 + 0.04, 0);
-    plinth.castShadow = true;
-    plinth.receiveShadow = true;
-    group.add(plinth);
-  }
-
   function createSharedAssets(texFactory) {
     if (typeof THREE === 'undefined') return null;
     const tf = texFactory || {};
@@ -280,57 +138,48 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
     ]);
     const poleArmGeo = new THREE.TubeGeometry(armCurve, 6, 0.042, 5, false);
 
-    // A31: Dedicated sculpted streetlamp head geometry (replaces squashed crateGeo)
-    const poleHeadGeo = new THREE.BoxGeometry(0.42, 0.14, 0.24);
-
-    // A31: Dedicated procedural textures for crates, ribbed oil drums, and lamp heads
-    const woodCrateTex = createWoodCrateTexture();
-    const drumRibTex = createDrumRibTexture();
-    const poleHeadTex = createPoleHeadTexture();
-
     // Materials
-    const explosiveMat = makeMat({ map: tf.hazard || drumRibTex || null, color: 0xe63b24, usePhong: true, shininess: 24 });
-    const oilMat = makeMat({ map: drumRibTex || null, color: 0xffffff, usePhong: true, shininess: 26 });
-    const crateMat = makeMat({ map: woodCrateTex || null, color: 0xffffff });
+    const explosiveMat = makeMat({ map: tf.hazard || null, color: 0xe63b24, usePhong: true, shininess: 24 });
+    const oilMat = makeMat({ map: tf.metalBody || null, color: 0x3b607a, usePhong: true, shininess: 22 });
+    const crateMat = makeMat({ map: tf.dirt || null, color: 0xb68a4c });
     const barrierMat = makeMat({ map: tf.curbRedWhite || null, color: 0xf4ece0 });
     const poleMat = makeMat({ map: tf.gantrySteel || null, color: 0x7c848c });
-    const lampGlowMat = makeMat({ map: poleHeadTex || null, color: 0xfff0c0, emissive: 0xffdf88, emissiveIntensity: 0.9 });
+    const lampGlowMat = makeMat({ color: 0xfff0c0, emissive: 0xffdf88, emissiveIntensity: 0.9 });
     const steelMat = makeMat({ map: tf.gantrySteel || null, color: 0x5d656e, usePhong: true, shininess: 26 });
     const hazardMat = makeMat({ map: tf.hazard || null, color: 0xffffff });
     const crimsonMat = makeMat({ map: tf.metalBody || null, color: 0xc83226, usePhong: true, shininess: 30 });
-    const concretePlinthMat = makeMat({ map: tf.concrete || null, color: 0x6f7378 });
 
     return {
-      geos: { barrelGeo, crateGeo, barrierGeo, poleGeo, poleArmGeo, poleHeadGeo },
-      mats: { explosiveMat, oilMat, crateMat, barrierMat, poleMat, lampGlowMat, steelMat, hazardMat, crimsonMat, concretePlinthMat },
-      texs: [woodCrateTex, drumRibTex, poleHeadTex].filter(Boolean)
+      geos: { barrelGeo, crateGeo, barrierGeo, poleGeo, poleArmGeo },
+      mats: { explosiveMat, oilMat, crateMat, barrierMat, poleMat, lampGlowMat, steelMat, hazardMat, crimsonMat }
     };
   }
 
   function createPropMesh(kind, assets) {
     if (!assets || typeof THREE === 'undefined') return null;
     if (kind === 'barrel_explosive') {
-      return enableShadows(new THREE.Mesh(assets.geos.barrelGeo, assets.mats.explosiveMat));
+      return new THREE.Mesh(assets.geos.barrelGeo, assets.mats.explosiveMat);
     }
     if (kind === 'barrel_oil') {
-      return enableShadows(new THREE.Mesh(assets.geos.barrelGeo, assets.mats.oilMat));
+      return new THREE.Mesh(assets.geos.barrelGeo, assets.mats.oilMat);
     }
     if (kind === 'crate') {
-      return enableShadows(new THREE.Mesh(assets.geos.crateGeo, assets.mats.crateMat));
+      return new THREE.Mesh(assets.geos.crateGeo, assets.mats.crateMat);
     }
     if (kind === 'barrier') {
-      return enableShadows(new THREE.Mesh(assets.geos.barrierGeo, assets.mats.barrierMat));
+      return new THREE.Mesh(assets.geos.barrierGeo, assets.mats.barrierMat);
     }
     if (kind === 'pole') {
       const g = new THREE.Group();
       g.add(new THREE.Mesh(assets.geos.poleGeo, assets.mats.poleMat));
       g.add(new THREE.Mesh(assets.geos.poleArmGeo, assets.mats.poleMat));
-      const head = new THREE.Mesh(assets.geos.poleHeadGeo, assets.mats.lampGlowMat);
+      const head = new THREE.Mesh(assets.geos.crateGeo, assets.mats.lampGlowMat);
+      head.scale.set(0.32, 0.14, 0.22);
       head.position.set(1.22, 4.46, 0);
       g.add(head);
-      return enableShadows(g);
+      return g;
     }
-    return enableShadows(new THREE.Mesh(assets.geos.barrelGeo, assets.mats.oilMat));
+    return new THREE.Mesh(assets.geos.barrelGeo, assets.mats.oilMat);
   }
 
   function createPendulumGadget(def, groundY, assets) {
@@ -383,13 +232,6 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
       pivotGroup.add(headMesh);
 
       group.add(pivotGroup);
-      // A31: Twin -1.8 m concrete footing plinths under A-frame legs
-      for (let s = -1; s <= 1; s += 2) {
-        const foot = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.8, 4.6), assets.mats.concretePlinthMat);
-        foot.position.set(s * 6.4, -0.86, 0);
-        group.add(foot);
-      }
-      enableShadows(group);
     }
 
     return {
@@ -453,8 +295,6 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
       ramGroup.add(new THREE.Mesh(new THREE.TubeGeometry(piston, 2, 0.28, 8, false), assets.mats.crimsonMat));
       ramGroup.position.y = 3.4;
       group.add(ramGroup);
-      addPlinthSkirt(group, 2.7, 2.9, assets.mats.concretePlinthMat);
-      enableShadows(group);
     }
 
     return {
@@ -507,8 +347,6 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
       padGeo.rotateX(Math.PI * 0.5);
       padGroup.add(new THREE.Mesh(padGeo, assets.mats.crimsonMat));
       group.add(padGroup);
-      addPlinthSkirt(group, 2.3, 2.5, assets.mats.concretePlinthMat);
-      enableShadows(group);
     }
 
     return {
@@ -610,10 +448,7 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
       const gSpawns = (track && Array.isArray(track.gadgetSpawns)) ? track.gadgetSpawns : [];
       for (let i = 0; i < gSpawns.length; i++) {
         const gd = gSpawns[i];
-        const hx = gd.kind === 'pendulum' ? 6.5 : gd.kind === 'crusher' ? 2.7 : 2.3;
-        const hz = gd.kind === 'pendulum' ? 2.2 : gd.kind === 'crusher' ? 2.9 : 2.5;
-        const corners = sampleGadgetCorners(track, gd, hx, hz);
-        const gy = corners.maxY;
+        const gy = sampleTrackGround(track, gd.x, gd.z);
         let gObj = null;
         if (gd.kind === 'pendulum') gObj = createPendulumGadget(gd, gy, assets);
         else if (gd.kind === 'crusher') gObj = createCrusherGadget(gd, gy, assets);
@@ -1070,11 +905,6 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
         for (let i = 0; i < matKeys.length; i++) {
           if (assets.mats[matKeys[i]] && typeof assets.mats[matKeys[i]].dispose === 'function') {
             assets.mats[matKeys[i]].dispose();
-          }
-        }
-        if (Array.isArray(assets.texs)) {
-          for (let i = 0; i < assets.texs.length; i++) {
-            if (assets.texs[i] && typeof assets.texs[i].dispose === 'function') assets.texs[i].dispose();
           }
         }
       }
