@@ -239,6 +239,7 @@ import { clamp, lerp } from '../shared/math.js';
       const entry = {
         mesh: mesh,
         mat: mat,
+        isAdditive: !!isAdditive,
         active: false,
         kind: isAdditive ? 'fireCore' : 'smoke',
         x: 0, y: 0, z: 0,
@@ -302,8 +303,14 @@ import { clamp, lerp } from '../shared/math.js';
       p.drag = drag;
       p.curlAmp = curlAmp;
       p.curlPhase = Math.random() * Math.PI * 2;
-      p.spin = Math.random() * Math.PI * 2;
-      p.spinRate = (Math.random() - 0.5) * 1.9;
+      // Keep top-lit smoke/dust puffs upright with gentle billow wobble; spin fire/embers freely
+      if (additive) {
+        p.spin = Math.random() * Math.PI * 2;
+        p.spinRate = (Math.random() - 0.5) * 1.9;
+      } else {
+        p.spin = (Math.random() - 0.5) * 0.36;
+        p.spinRate = (Math.random() - 0.5) * 0.24;
+      }
       p.mat.map = textureByKind[kind] || texTireSmoke;
       p.mat.opacity = 0.01;
       p.mesh.position.set(x, y, z);
@@ -627,6 +634,7 @@ import { clamp, lerp } from '../shared/math.js';
     const _camQuat = new THREE.Quaternion();
     const _spinQuat = new THREE.Quaternion();
     const _zAxis = new THREE.Vector3(0, 0, 1);
+    const _envTint = new THREE.Color(1, 1, 1);
 
     function sampleFloorY(track, x, z) {
       if (!track) return 0;
@@ -643,8 +651,22 @@ import { clamp, lerp } from '../shared/math.js';
 
     function step(dt, camera, track) {
       const hasCam = camera && camera.quaternion;
+      const camPos = camera && camera.position ? camera.position : null;
       if (hasCam) {
         _camQuat.copy(camera.quaternion);
+      }
+
+      // Derive ambient/sun smoke tint from scene fog/sky so puffs match day, sunset, and night lighting
+      if (scene && scene.fog && scene.fog.color) {
+        const fc = scene.fog.color;
+        const lum = Math.max(0.24, Math.min(1.0, 0.32 + (fc.r * 0.30 + fc.g * 0.55 + fc.b * 0.15) * 0.95));
+        _envTint.setRGB(
+          clamp(lum * 0.65 + fc.r * 0.42, 0.22, 1.05),
+          clamp(lum * 0.65 + fc.g * 0.42, 0.22, 1.05),
+          clamp(lum * 0.65 + fc.b * 0.42, 0.24, 1.08)
+        );
+      } else {
+        _envTint.setRGB(1, 1, 1);
       }
 
       for (let i = 0; i < MAX_PUFFS; i++) {
@@ -675,6 +697,12 @@ import { clamp, lerp } from '../shared/math.js';
         }
 
         p.spin += p.spinRate * dt;
+        if (!p.isAdditive) {
+          p.spin = clamp(p.spin, -0.32, 0.32);
+          // Modulate smoke/dust puffs with ambient/sun tint and subtle age darkening
+          const ageShade = lerp(1.0, 0.86, t);
+          p.mat.color.setRGB(_envTint.r * ageShade, _envTint.g * ageShade, _envTint.b * ageShade);
+        }
         // Nonlinear volumetric expansion: puffs bloom quickly then coast wider
         const growth = 1.0 - Math.pow(1.0 - t, 1.85);
         const curSize = lerp(p.startSize, p.endSize, growth);
@@ -686,6 +714,10 @@ import { clamp, lerp } from '../shared/math.js';
 
         p.mesh.position.set(p.x, p.y, p.z);
         p.mesh.scale.set(curSize, curSize, 1);
+        if (camPos && !p.isAdditive) {
+          const dSq = (p.x - camPos.x) * (p.x - camPos.x) + (p.y - camPos.y) * (p.y - camPos.y) + (p.z - camPos.z) * (p.z - camPos.z);
+          p.mesh.renderOrder = 4 + Math.max(0, 6 - Math.floor(Math.sqrt(dSq) * 0.08));
+        }
         if (hasCam) {
           _spinQuat.setFromAxisAngle(_zAxis, p.spin);
           p.mesh.quaternion.copy(_camQuat).multiply(_spinQuat);
@@ -775,6 +807,7 @@ import { clamp, lerp } from '../shared/math.js';
     let playbackSpeed = 0.25;
     let cursorFloat = 0; // 0 .. totalFrames - 1 (oldest -> newest)
     let freeCam = true;
+    let hudHidden = false;
 
     const freePos = new THREE.Vector3();
     let freeYaw = 0;
@@ -822,6 +855,11 @@ import { clamp, lerp } from '../shared/math.js';
     btnCam.className = 'rp-btn rp-active';
     btnCam.textContent = 'FREE CAM';
 
+    const btnHud = document.createElement('button');
+    btnHud.type = 'button';
+    btnHud.className = 'rp-btn';
+    btnHud.textContent = 'HIDE HUD [H]';
+
     const btnExit = document.createElement('button');
     btnExit.type = 'button';
     btnExit.className = 'rp-btn rp-exit';
@@ -831,6 +869,7 @@ import { clamp, lerp } from '../shared/math.js';
     topRow.appendChild(btnPlay);
     for (let i = 0; i < spdBtns.length; i++) topRow.appendChild(spdBtns[i]);
     topRow.appendChild(btnCam);
+    topRow.appendChild(btnHud);
     topRow.appendChild(btnExit);
 
     const botRow = document.createElement('div');
@@ -867,6 +906,20 @@ import { clamp, lerp } from '../shared/math.js';
       freeCam = !freeCam;
       btnCam.textContent = freeCam ? 'FREE CAM' : 'FOLLOW';
       btnCam.classList.toggle('rp-active', freeCam);
+    });
+
+    function toggleHideHud() {
+      if (!active) return false;
+      hudHidden = !hudHidden;
+      btnHud.classList.toggle('rp-active', hudHidden);
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.classList.toggle('psx-photo-hide-hud', hudHidden);
+      }
+      return hudHidden;
+    }
+
+    btnHud.addEventListener('click', function () {
+      toggleHideHud();
     });
 
     scrubber.addEventListener('input', function () {
@@ -983,6 +1036,11 @@ import { clamp, lerp } from '../shared/math.js';
       if (!active) return;
       active = false;
       playing = false;
+      hudHidden = false;
+      btnHud.classList.remove('rp-active');
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.classList.remove('psx-photo-hide-hud');
+      }
       bar.classList.add('rp-hidden');
       // Restore exact live poses
       for (let i = 0; i < savedTransforms.length; i++) {
@@ -1064,6 +1122,7 @@ import { clamp, lerp } from '../shared/math.js';
 
     return {
       isActive: function () { return active; },
+      toggleHideHud: toggleHideHud,
       togglePlay: function () {
         if (!active) return;
         playing = !playing;

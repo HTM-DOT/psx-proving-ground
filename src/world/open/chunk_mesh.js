@@ -113,64 +113,124 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
 
 function inChunk(x, z, cx, cz) { return Math.floor(x / SIZE) === cx && Math.floor(z / SIZE) === cz; }
 
-function buildRoads(region, cx, cz, lod, mats, group) {
-  const H = region.ground.sampleHeight;
-  const paved = new Bucket(), avenue = new Bucket(), highway = new Bucket(), dirt = new Bucket(), junction = new Bucket();
-  const lift = ROAD_LIFT;
-  for (const e of region.roads.edges) {
-    const pts = e.pts;
-    // miter normals per polyline point
-    const nrm = pts.map((p, i) => {
-      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
-      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
-      return [-dz / l, dx / l];
-    });
-    const hw = e.width / 2;
-    const B = e.kind === 'dirt' ? dirt
-      : (e.kind === 'highway' || e.kind === 'ring') ? highway
-      : e.kind === 'avenue' ? avenue
-      : paved;
-    let dist = 0;
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1], b = pts[i];
-      const len = Math.hypot(b.x - a.x, b.z - a.z);
-      if (!inChunk((a.x + b.x) / 2, (a.z + b.z) / 2, cx, cz) || len < 0.01) { dist += len; continue; }
-      const rows = lod === 0 ? Math.max(1, Math.ceil(len / 8)) : 1;
-      let prev = null;
-      for (let r = 0; r <= rows; r++) {
-        const t = r / rows;
-        const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
-        let nx = nrm[i - 1][0] + (nrm[i][0] - nrm[i - 1][0]) * t, nz = nrm[i - 1][1] + (nrm[i][1] - nrm[i - 1][1]) * t;
-        const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
-        const v = (dist + len * t) / (e.kind === 'dirt' ? 8 : e.width); // square texels: u spans the road width
-        const wu = e.kind === 'dirt' ? hw / 4 : 1;
-        const lx = x + nx * hw, lz = z + nz * hw, rx = x - nx * hw, rz = z - nz * hw;
-        const row = lod === 0
-          ? [B.v(lx, H(lx, lz) + lift, lz, 0, v, WHITE), B.v(x, H(x, z) + lift, z, wu / 2, v, WHITE), B.v(rx, H(rx, rz) + lift, rz, wu, v, WHITE)]
-          : [B.v(lx, H(lx, lz) + lift, lz, 0, v, WHITE), B.v(rx, H(rx, rz) + lift, rz, wu, v, WHITE)];
-        if (prev) for (let k = 0; k < row.length - 1; k++) B.quad(prev[k], prev[k + 1], row[k + 1], row[k], 0, 1, 0);
-        prev = row;
-      }
-      dist += len;
-    }
-  }
-  if (lod <= 1) {
-    const segs = lod === 0 ? 10 : 6;
-    const deg = new Map(), wid = new Map();
-    for (const e of region.roads.edges) for (const id of [e.a, e.b]) {
+function getRoadMeshCache(roads) {
+  if (roads._meshCache) return roads._meshCache;
+  const byChunk = new Map();
+  const deg = new Map(), wid = new Map();
+  for (let ei = 0; ei < roads.edges.length; ei++) {
+    const e = roads.edges[ei];
+    for (const id of [e.a, e.b]) {
       deg.set(id, (deg.get(id) || 0) + 1);
       wid.set(id, Math.max(wid.get(id) || 0, e.kind === 'dirt' ? 0 : e.width));
     }
-    for (const nd of region.roads.nodes) {
-      if ((deg.get(nd.id) || 0) < 3 || !wid.get(nd.id) || !inChunk(nd.x, nd.z, cx, cz)) continue;
-      const r = wid.get(nd.id) / 2 + 1.5, y = H(nd.x, nd.z) + lift + 0.02;
-      const c = junction.v(nd.x, y, nd.z, nd.x / 8, nd.z / 8, WHITE);
-      const ring = [];
-      for (let k = 0; k < segs; k++) {
-        const ang = (k / segs) * Math.PI * 2, px = nd.x + Math.cos(ang) * r, pz = nd.z + Math.sin(ang) * r;
-        ring.push(junction.v(px, H(px, pz) + lift + 0.015, pz, px / 8, pz / 8, WHITE));
+    const pts = e.pts;
+    const plen = pts.length;
+    const nrmX = new Float32Array(plen);
+    const nrmZ = new Float32Array(plen);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < plen; i++) {
+      const p = pts[i];
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+      const a = pts[i > 0 ? i - 1 : 0], b = pts[i < plen - 1 ? i + 1 : plen - 1];
+      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+      nrmX[i] = -dz / l;
+      nrmZ[i] = dx / l;
+    }
+    const pad = e.width * 0.5 + 2;
+    const entry = { e, nrmX, nrmZ, minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad };
+    const seen = new Set();
+    for (let i = 1; i < plen; i++) {
+      const mx = (pts[i - 1].x + pts[i].x) * 0.5, mz = (pts[i - 1].z + pts[i].z) * 0.5;
+      const ck = Math.floor(mx / SIZE) + ',' + Math.floor(mz / SIZE);
+      if (seen.has(ck)) continue;
+      seen.add(ck);
+      let arr = byChunk.get(ck);
+      if (!arr) { arr = []; byChunk.set(ck, arr); }
+      arr.push(entry);
+    }
+  }
+  const junctionsByChunk = new Map();
+  for (let ni = 0; ni < roads.nodes.length; ni++) {
+    const nd = roads.nodes[ni];
+    const d = deg.get(nd.id) || 0;
+    const w = wid.get(nd.id) || 0;
+    if (d < 3 || !w) continue;
+    const ck = Math.floor(nd.x / SIZE) + ',' + Math.floor(nd.z / SIZE);
+    let arr = junctionsByChunk.get(ck);
+    if (!arr) { arr = []; junctionsByChunk.set(ck, arr); }
+    arr.push({ nd, w });
+  }
+  const cache = { byChunk, junctionsByChunk, deg, wid };
+  roads._meshCache = cache;
+  return cache;
+}
+
+function buildRoads(region, cx, cz, lod, mats, group) {
+  const H = region.ground.sampleHeight;
+  const paved = new Bucket(), avenue = new Bucket(), highway = new Bucket(), dirt = new Bucket(), junction = new Bucket();
+  const lift = lod === 0 ? ROAD_LIFT : ROAD_LIFT + 0.14;
+  const cache = getRoadMeshCache(region.roads);
+  const ck = cx + ',' + cz;
+  const chunkEdges = cache.byChunk.get(ck);
+  const x0 = cx * SIZE, x1 = x0 + SIZE, z0 = cz * SIZE, z1 = z0 + SIZE;
+  if (chunkEdges) {
+    for (let ei = 0; ei < chunkEdges.length; ei++) {
+      const ce = chunkEdges[ei];
+      if (ce.maxX < x0 || ce.minX > x1 || ce.maxZ < z0 || ce.minZ > z1) continue;
+      const e = ce.e;
+      const pts = e.pts;
+      const nrmX = ce.nrmX, nrmZ = ce.nrmZ;
+      const hw = e.width / 2;
+      const B = e.kind === 'dirt' ? dirt
+        : (e.kind === 'highway' || e.kind === 'ring') ? highway
+        : e.kind === 'avenue' ? avenue
+        : paved;
+      let dist = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (!inChunk((a.x + b.x) / 2, (a.z + b.z) / 2, cx, cz) || len < 0.01) { dist += len; continue; }
+        const rows = lod === 0 ? Math.max(1, Math.ceil(len / 8)) : Math.max(4, Math.ceil(len / 12));
+        let prev = null;
+        for (let r = 0; r <= rows; r++) {
+          const t = r / rows;
+          const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
+          let nx = nrmX[i - 1] + (nrmX[i] - nrmX[i - 1]) * t, nz = nrmZ[i - 1] + (nrmZ[i] - nrmZ[i - 1]) * t;
+          const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
+          const v = (dist + len * t) / (e.kind === 'dirt' ? 8 : e.width); // square texels: u spans the road width
+          const wu = e.kind === 'dirt' ? hw / 4 : 1;
+          const lx = x + nx * hw, lz = z + nz * hw, rx = x - nx * hw, rz = z - nz * hw;
+          const row = [
+            B.v(lx, H(lx, lz) + lift, lz, 0, v, WHITE),
+            B.v(x, H(x, z) + lift, z, wu / 2, v, WHITE),
+            B.v(rx, H(rx, rz) + lift, rz, wu, v, WHITE),
+          ];
+          if (prev) for (let k = 0; k < row.length - 1; k++) B.quad(prev[k], prev[k + 1], row[k + 1], row[k], 0, 1, 0);
+          prev = row;
+        }
+        dist += len;
       }
-      for (let k = 0; k < segs; k++) junction.tri(c, ring[k], ring[(k + 1) % segs], 0, 1, 0);
+    }
+  }
+  if (lod <= 1) {
+    const segs = lod === 0 ? 12 : 8;
+    const jList = cache.junctionsByChunk.get(ck);
+    if (jList) {
+      for (let ji = 0; ji < jList.length; ji++) {
+        const { nd, w } = jList[ji];
+        // Cover full 4-way road overlap (diagonal half-width >= w * 0.707) to prevent Z-fighting
+        const r = w * 0.75 + 1.8, y = H(nd.x, nd.z) + lift + 0.025;
+        const c = junction.v(nd.x, y, nd.z, nd.x / 8, nd.z / 8, WHITE);
+        const ring = [];
+        for (let k = 0; k < segs; k++) {
+          const ang = (k / segs) * Math.PI * 2, px = nd.x + Math.cos(ang) * r, pz = nd.z + Math.sin(ang) * r;
+          ring.push(junction.v(px, H(px, pz) + lift + 0.02, pz, px / 8, pz / 8, WHITE));
+        }
+        for (let k = 0; k < segs; k++) junction.tri(c, ring[k], ring[(k + 1) % segs], 0, 1, 0);
+      }
     }
   }
   const roadLayers = [
@@ -255,7 +315,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     }
     const pitched = family || b.kind === 'barn' || b.kind === 'shed';
     const roofCol = b.kind === 'barn' ? [0.75, 0.3, 0.25] : family ? ROOFS[b.roof || 0] : [0.9, 0.9, 0.9];
-    if (pitched && lod === 0) {
+    if (pitched) {
       const rise = Math.min(b.hx, b.hz) * (b.kind === 'garage' ? 0.45 : 0.62);
       const y1 = top;
       const rx = c * (b.hx + 0.4), rz = s * (b.hx + 0.4);
@@ -267,22 +327,27 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         const t1 = R.v(r1[0], r1[1], r1[2], 2, 1, roofCol), t0 = R.v(r0[0], r0[1], r0[2], 0, 1, roofCol);
         R.quad(e0, e1, t1, t0, ox * side, 1, oz * side);
       }
-      for (const end of [1, -1]) { // gables in the wall material
+      // Put house gables into windowless siding bucket so attic triangles never show sliced ghost windows
+      const gBucket = b.kind === 'house' ? B.siding : bucket;
+      for (const end of [1, -1]) {
         const ex = c * b.hx * end, ez = s * b.hx * end;
-        const g0 = bucket.v(b.x + ex + -s * b.hz, y1, b.z + ez + c * b.hz, 0, 0, col), g1 = bucket.v(b.x + ex + s * b.hz, y1, b.z + ez - c * b.hz, 1, 0, col);
-        const g2 = bucket.v(b.x + ex, y1 + rise, b.z + ez, 0.5, 0.5, col);
-        bucket.tri(g0, g1, g2, ex, 0, ez);
+        const g0 = gBucket.v(b.x + ex + -s * b.hz, y1, b.z + ez + c * b.hz, 0, 0, col), g1 = gBucket.v(b.x + ex + s * b.hz, y1, b.z + ez - c * b.hz, 1, 0, col);
+        const g2 = gBucket.v(b.x + ex, y1 + rise, b.z + ez, 0.5, 0.5, col);
+        gBucket.tri(g0, g1, g2, ex, 0, ez);
       }
-      if (b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
+      if (lod === 0 && b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
         const cu = b.hx * 0.62 * (k < 0.5 ? -1 : 1), cv = b.hz * 0.3;
         B.props.box(b.x + c * cu - s * cv, b.z + s * cu + c * cv, top + rise * 0.4, top + rise + 0.9, 0.32, 0.4, b.yaw, [0.62, 0.32, 0.24], 0.5);
       }
-      if (b.kind === 'garage') { // roll-up door and a concrete driveway out to the sidewalk
+      if (lod === 0 && b.kind === 'garage') { // roll-up door and concrete driveway meeting sidewalk flush (+0.21 m)
         const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.08), fz = b.z + nz * (b.hz + 0.08);
         const P = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
         B.gdoor.face(P(-1.35, 0, ground), P(1.35, 0, ground), P(1.35, 0, ground + 2.2), P(-1.35, 0, ground + 2.2), [nx, 0, nz], WHITE);
         const q = [P(-1.5, 0, 0), P(1.5, 0, 0), P(1.5, 5.6, 0), P(-1.5, 5.6, 0)];
-        for (const v of q) v[1] = H(v[0], v[2]) + 0.05;
+        q[0][1] = H(q[0][0], q[0][2]) + 0.05;
+        q[1][1] = H(q[1][0], q[1][2]) + 0.05;
+        q[2][1] = H(q[2][0], q[2][2]) + ROAD_LIFT + 0.15;
+        q[3][1] = H(q[3][0], q[3][2]) + ROAD_LIFT + 0.15;
         B.drive.face(q[0], q[1], q[2], q[3], [0, 1, 0], [0.8, 0.79, 0.76], 1.5, 2.8);
       }
     } else {
@@ -301,7 +366,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     }
   }
   for (const p of chunk.props) {
-    const isLandmark = p.kind === 'crane' || p.kind === 'watertower' || p.kind === 'silo' || p.kind === 'chimney';
+    const isLandmark = p.kind === 'crane' || p.kind === 'watertower' || p.kind === 'silo' || p.kind === 'chimney' || p.kind === 'tank';
     if (lod !== 0 && !isLandmark) continue;
     const y = H(p.x, p.z);
     const k = hash01(p.x, p.z);
@@ -314,10 +379,42 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         B.metal.box(lx, lz, ly, y + 26, 0.5, 0.5, 0, col);
       }
       B.metal.box(p.x + 6, p.z, y + 26, y + 28, 22, 1.2, 0, col);
+    } else if (p.kind === 'watertower') {
+      const steel = [0.58, 0.62, 0.68], tankCol = [0.78, 0.82, 0.86];
+      for (const [ox, oz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) {
+        const lx = p.x + ox, lz = p.z + oz;
+        const ly = Math.min(y, H(lx, lz)) - 0.6;
+        B.metal.box(lx, lz, ly, y + 14.5, 0.35, 0.35, 0, steel);
+      }
+      B.metal.box(p.x, p.z, y + 14.2, y + 20.5, 3.6, 3.6, p.yaw || 0, tankCol, 3.0);
+      B.roof.box(p.x, p.z, y + 20.5, y + 21.8, 3.9, 3.9, p.yaw || 0, [0.42, 0.45, 0.5], 2.0);
+    } else if (p.kind === 'silo' || p.kind === 'tank') {
+      const rad = p.kind === 'tank' ? 4.5 : 3.2;
+      const h = p.kind === 'tank' ? 7.5 : 16.0;
+      const seg = lod === 0 ? 8 : 6;
+      const col = p.kind === 'tank' ? [0.84, 0.86, 0.88] : [0.76, 0.78, 0.80];
+      const y0 = y - 0.8;
+      for (let q = 0; q < seg; q++) {
+        const a0 = (q / seg) * Math.PI * 2, a1 = ((q + 1) / seg) * Math.PI * 2;
+        const p0 = [p.x + Math.cos(a0) * rad, p.z + Math.sin(a0) * rad];
+        const p1 = [p.x + Math.cos(a1) * rad, p.z + Math.sin(a1) * rad];
+        const i0 = B.metal.v(p0[0], y0, p0[1], q, 0, col), i1 = B.metal.v(p1[0], y0, p1[1], q + 1, 0, col);
+        const i2 = B.metal.v(p1[0], y + h, p1[1], q + 1, h / 4, col), i3 = B.metal.v(p0[0], y + h, p0[1], q, h / 4, col);
+        B.metal.quad(i0, i1, i2, i3, Math.cos((a0 + a1) / 2), 0, Math.sin((a0 + a1) / 2));
+        const topV = B.metal.v(p.x, y + h + (p.kind === 'tank' ? 0.6 : 2.2), p.z, 0.5, 1, col);
+        B.metal.tri(i3, i2, topV, Math.cos((a0 + a1) / 2), 1, Math.sin((a0 + a1) / 2));
+      }
+    } else if (p.kind === 'chimney') {
+      const col = [0.68, 0.36, 0.28];
+      B.concrete.box(p.x, p.z, y - 0.8, y + 24, 1.35, 1.35, p.yaw || 0, col, 3.0);
+      B.concrete.box(p.x, p.z, y + 23.2, y + 24.4, 1.55, 1.55, p.yaw || 0, [0.46, 0.44, 0.44], 1.0);
     } else if (p.kind === 'cone') B.props.box(p.x, p.z, y, y + 0.7, 0.2, 0.2, p.yaw, [1, 0.45, 0.1]);
     else if (p.kind === 'barrel') B.props.box(p.x, p.z, y, y + 1.0, 0.35, 0.35, p.yaw, [0.25, 0.4, 0.65]);
     else if (p.kind === 'sign') {
-      B.props.box(p.x, p.z, y - 0.5, y + 5.5, 0.12, 0.12, p.yaw, [0.6, 0.6, 0.62]);
+      // Offset support pole -0.22 m behind the sign panel so it never pokes through the front face
+      const poleX = p.x + Math.cos(p.yaw) * 0.22, poleZ = p.z + Math.sin(p.yaw) * 0.22;
+      const poleY = Math.min(y, H(poleX, poleZ)) - 0.5;
+      B.props.box(poleX, poleZ, poleY, y + 5.1, 0.12, 0.12, p.yaw, [0.6, 0.6, 0.62]);
       const board = new THREE.Mesh(new THREE.PlaneGeometry(7, 1.8), mats.sign(p.label));
       board.position.set(p.x, y + 5.2, p.z);
       board.rotation.y = Math.atan2(-Math.cos(p.yaw), -Math.sin(p.yaw)); // faces oncoming traffic
@@ -379,36 +476,56 @@ function instanced(geo, mat, list, H, name, scaleOf, colorOf) {
   return mesh;
 }
 
+const _treeGeoCache = [null, null];
+const TREE_GREENS = [new THREE.Color(0.28, 0.45, 0.2), new THREE.Color(0.22, 0.38, 0.18), new THREE.Color(0.36, 0.48, 0.22)];
+
 function treeGeometry(lod) {
+  const idx = lod === 0 ? 0 : 1;
+  if (_treeGeoCache[idx]) return _treeGeoCache[idx];
   const b = new Bucket();
   if (lod === 0) {
-    b.box(0, 0, 0, 2.4, 0.19, 0.19, 0, [0.42, 0.3, 0.2], 0.5);
+    // Keep trunk & cone UVs inside the opaque core of the alpha-cutout foliage texture
+    const tCol = [0.42, 0.3, 0.2];
+    const hw = 0.19;
+    const tc = [[-hw, -hw], [hw, -hw], [hw, hw], [-hw, hw]];
+    for (let q = 0; q < 4; q++) {
+      const [ax, az] = tc[q], [bx, bz] = tc[(q + 1) % 4];
+      const i0 = b.v(ax, 0, az, 0.45, 0.25, tCol), i1 = b.v(bx, 0, bz, 0.55, 0.25, tCol);
+      const i2 = b.v(bx, 2.4, bz, 0.55, 0.55, tCol), i3 = b.v(ax, 2.4, az, 0.45, 0.55, tCol);
+      b.quad(i0, i1, i2, i3, (ax + bx) * 0.5, 0, (az + bz) * 0.5);
+    }
     // two-tiered canopy for richer silhouette while staying well inside the vertex budget
     const tier = (yBase, yTop, rad, colLo, colHi) => {
-      const top = b.v(0, yTop, 0, 0.5, 1, colHi);
+      const top = b.v(0, yTop, 0, 0.5, 0.78, colHi);
       const ring = [];
-      for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; ring.push(b.v(Math.cos(a) * rad, yBase, Math.sin(a) * rad, (k / 6) * 2, 0, colLo)); }
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2;
+        const u = 0.28 + (k % 2) * 0.44;
+        ring.push(b.v(Math.cos(a) * rad, yBase, Math.sin(a) * rad, u, 0.28, colLo));
+      }
       for (let k = 0; k < 6; k++) { const a = ((k + 0.5) / 6) * Math.PI * 2; b.tri(ring[k], ring[(k + 1) % 6], top, Math.cos(a), 0.55, Math.sin(a)); }
     };
     tier(1.9, 5.6, 2.4, [0.68, 0.84, 0.58], [0.92, 1.08, 0.82]);
     tier(4.4, 8.4, 1.65, [0.76, 0.94, 0.66], [1.0, 1.15, 0.88]);
   } else {
     for (const yaw of [0, Math.PI / 2]) {
-      const c = Math.cos(yaw) * 2, s = Math.sin(yaw) * 2;
+      const c = Math.cos(yaw) * 2.4, s = Math.sin(yaw) * 2.4;
       const a = b.v(-c, 0, -s, 0, 0, [0.6, 0.75, 0.5]), d = b.v(c, 0, s, 1, 0, [0.6, 0.75, 0.5]);
-      const e = b.v(c * 0.3, 8, s * 0.3, 1, 1, [0.8, 1, 0.7]), f = b.v(-c * 0.3, 8, -s * 0.3, 0, 1, [0.8, 1, 0.7]);
+      const e = b.v(c, 8.2, s, 1, 1, [0.8, 1, 0.7]), f = b.v(-c, 8.2, -s, 0, 1, [0.8, 1, 0.7]);
       b.quad(a, d, e, f, -s, 0, c);
     }
   }
-  return b.geometry();
+  const g = b.geometry();
+  g.userData.shared = true;
+  _treeGeoCache[idx] = g;
+  return g;
 }
 
 function buildTrees(region, cx, cz, lod, mats, group) {
   const chunk = region.lots.get(cx, cz);
   if (!chunk || !chunk.trees.length) return;
   const list = lod === 0 ? chunk.trees : chunk.trees.filter((_, i) => i % 2 === 0);
-  const greens = [new THREE.Color(0.28, 0.45, 0.2), new THREE.Color(0.22, 0.38, 0.18), new THREE.Color(0.36, 0.48, 0.22)];
-  const mesh = instanced(treeGeometry(lod), mats.foliage, list, region.ground.sampleHeight, 'trees', (t) => t.s, (t) => greens[Math.floor(hash01(t.x, t.z) * 3)]);
+  const mesh = instanced(treeGeometry(lod), mats.foliage, list, region.ground.sampleHeight, 'trees', (t) => t.s, (t) => TREE_GREENS[Math.floor(hash01(t.x, t.z) * 3)]);
   if (lod === 0) { mesh.castShadow = true; mesh.receiveShadow = true; }
   group.add(mesh);
 }

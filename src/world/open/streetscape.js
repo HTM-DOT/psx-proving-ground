@@ -610,11 +610,41 @@ export function streetscape(region) {
   }
 
   const out = {
-    chunk(cx, cz) { return chunks.get(cx + ',' + cz) || { props: [], parked: [], doors: [], spots: [] }; },
+    chunk(cx, cz) { return chunks.get(cx + ',' + cz) || EMPTY_CHUNK; },
+    _chunks: chunks,
     doors: allDoors,
     layout: L,
     signalNodes,
     trafficLights,
+  };
+  streetCache.set(region, out);
+  return out;
+}
+
+const EMPTY_CHUNK = { props: [], parked: [], doors: [], spots: [] };
+
+/** Plain, transferable form of streetscape data (no functions, safe for Worker postMessage). */
+export function serializeStreetscape(S) {
+  if (!S) return null;
+  return {
+    chunks: S._chunks ? Array.from(S._chunks.entries()) : [],
+    doors: S.doors || [],
+    signalNodes: S.signalNodes ? Array.from(S.signalNodes) : [],
+    trafficLights: S.trafficLights || [],
+  };
+}
+
+/** Re-attaches helper methods and WeakMap cache entry on the main thread after Worker transfer. */
+export function hydrateStreetscape(region, data) {
+  if (!data) return null;
+  const chunks = new Map(data.chunks || []);
+  const out = {
+    chunk(cx, cz) { return chunks.get(cx + ',' + cz) || EMPTY_CHUNK; },
+    _chunks: chunks,
+    doors: data.doors || [],
+    layout: sidewalkLayout(region.roads),
+    signalNodes: new Set(data.signalNodes || []),
+    trafficLights: data.trafficLights || [],
   };
   streetCache.set(region, out);
   return out;

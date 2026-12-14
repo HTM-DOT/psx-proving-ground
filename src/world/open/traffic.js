@@ -400,21 +400,23 @@ export function createTraffic(region, scene, opts) {
     }
   }
 
-  // physics cars (the player, promoted traffic, AI) on the road ahead: brake behind them
+  // physics cars (the player, promoted traffic, AI) and road walkers ahead: brake & warn
   const obstacles = [];
   const obstaclePool = [];
-  function pushObstacle(x, z, r, lat, vx, vz) {
+  const _hornScratch = { x: 0, z: 0 };
+  let _hornPending = false;
+  function pushObstacle(x, z, r, lat, vx, vz, isWalker = false) {
     const idx = obstacles.length;
     let o = obstaclePool[idx];
-    if (!o) { o = { x: 0, z: 0, r: 2.3, lat: 2.4, vx: 0, vz: 0 }; obstaclePool[idx] = o; }
-    o.x = x; o.z = z; o.r = r; o.lat = lat; o.vx = vx; o.vz = vz;
+    if (!o) { o = { x: 0, z: 0, r: 2.3, lat: 2.4, vx: 0, vz: 0, isWalker: false }; obstaclePool[idx] = o; }
+    o.x = x; o.z = z; o.r = r; o.lat = lat; o.vx = vx; o.vz = vz; o.isWalker = isWalker;
     obstacles.push(o);
   }
 
-  const _ogRes = { gap: Infinity, speed: 0 };
+  const _ogRes = { gap: Infinity, speed: 0, isWalker: false };
   function obstacleGap(c) {
     const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw), hz = SHAPES[c.shape].hz;
-    let gap = Infinity, leadSpd = 0;
+    let gap = Infinity, leadSpd = 0, isWalker = false;
     for (let i = 0; i < obstacles.length; i++) {
       const o = obstacles[i];
       const dx = o.x - c.x, dz = o.z - c.z;
@@ -425,11 +427,13 @@ export function createTraffic(region, scene, opts) {
         if (g < gap) {
           gap = g;
           leadSpd = Math.max(0, o.vx * fx + o.vz * fz);
+          isWalker = o.isWalker;
         }
       }
     }
     _ogRes.gap = gap;
     _ogRes.speed = leadSpd;
+    _ogRes.isWalker = isWalker;
     return _ogRes;
   }
 
@@ -589,10 +593,16 @@ export function createTraffic(region, scene, opts) {
     if (c.turning) {
       const eNext = edges[c.nextEdgeId];
       const turnCruise = Math.min(SPEED[eNext.kind], c.turnIsStraight ? SPEED[eNext.kind] : 11.5);
-      let gap = Infinity, leadSpd = 0;
+      if (c.hornCooldown > 0) c.hornCooldown -= dt;
+      let gap = Infinity, leadSpd = 0, walkerAhead = false;
       if (obstacles.length) {
         const og = obstacleGap(c);
-        gap = og.gap; leadSpd = og.speed;
+        gap = og.gap; leadSpd = og.speed; walkerAhead = og.isWalker;
+      }
+      if (walkerAhead && gap < 12 && c.speed > 2.2 && !(c.hornCooldown > 0)) {
+        c.hornCooldown = 3.5;
+        _hornScratch.x = c.x; _hornScratch.z = c.z;
+        _hornPending = true;
       }
       // Yield to other traffic cars (turning or straight) ahead in the intersection conflict zone
       const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
@@ -618,7 +628,8 @@ export function createTraffic(region, scene, opts) {
           }
         }
       }
-      const acc = idmAccel(c.speed, turnCruise, gap, leadSpd);
+      let acc = idmAccel(c.speed, turnCruise, gap, leadSpd);
+      if (walkerAhead && gap < 8.0 && c.speed > 0.8) acc = Math.min(acc, -IDM_MAX_DECEL * 1.5);
       c.speed = Math.max(0, c.speed + acc * dt);
       c.turnT += (c.speed * dt) / c.turnLen;
       c.wheelSpin += c.speed * dt;
@@ -733,16 +744,26 @@ export function createTraffic(region, scene, opts) {
       }
     }
 
+    if (c.hornCooldown > 0) c.hornCooldown -= dt;
+    let walkerAhead = false;
     if (obstacles.length) {
       const og = obstacleGap(c);
-      if (og.gap < bestGap) { bestGap = og.gap; bestLeadSpd = og.speed; }
+      if (og.gap < bestGap) { bestGap = og.gap; bestLeadSpd = og.speed; walkerAhead = og.isWalker; }
+    }
+    if (walkerAhead && bestGap < 14 && c.speed > 2.2 && !(c.hornCooldown > 0)) {
+      c.hornCooldown = 3.5;
+      _hornScratch.x = c.x; _hornScratch.z = c.z;
+      _hornPending = true;
     }
 
     if (c.stop > 0) {
       c.stop -= dt;
       c.speed = Math.max(0, c.speed - IDM_MAX_DECEL * dt);
     } else {
-      const acc = idmAccel(c.speed, target, bestGap, bestLeadSpd);
+      let acc = idmAccel(c.speed, target, bestGap, bestLeadSpd);
+      if (walkerAhead && bestGap < 8.5 && c.speed > 0.6) {
+        acc = Math.min(acc, -IDM_MAX_DECEL * 1.55);
+      }
       c.speed = Math.max(0, c.speed + acc * dt);
     }
 
@@ -910,6 +931,7 @@ export function createTraffic(region, scene, opts) {
       nearSet.add(candPool[i].c);
     }
     for (const list of pool) for (const p of list) if (p.car && !nearSet.has(p.car)) p.car = null;
+    let builtThisFrame = 0;
     for (const c of nearSet) {
       const list = pool[c.shape];
       let p = null;
@@ -917,6 +939,11 @@ export function createTraffic(region, scene, opts) {
       if (!p) {
         for (let i = 0; i < list.length; i++) if (!list[i].car) { p = list[i]; break; }
         if (!p) {
+          if (builtThisFrame >= 1) {
+            nearSet.delete(c);
+            continue;
+          }
+          builtThisFrame++;
           const vis = near.build(SHAPES[c.shape].specKey);
           if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
           p = { vis, car: null };
@@ -1011,9 +1038,14 @@ export function createTraffic(region, scene, opts) {
   }
 
   const simsScratch = [];
+  const carsOutScratch = [];
+  const carsOutPool = [];
+  let frameCount = 0;
+  const SLOPE_FULL_DIST_SQ = 160 * 160;
 
   /** walkers: people in the road ({x, z}); viewDir: optional camera forward {x, z} */
   function update(px, pz, dt, playerSim, otherSims, walkers, viewDir) {
+    frameCount++;
     simTime += dt;
     lastDt = dt > 0 ? dt : 1 / 60;
     let vx = 0, vz = 0;
@@ -1054,7 +1086,7 @@ export function createTraffic(region, scene, opts) {
     if (walkers) {
       for (let i = 0; i < walkers.length; i++) {
         const w = walkers[i];
-        if (w) pushObstacle(w.x, w.z, 0.6, 1.7, 0, 0);
+        if (w) pushObstacle(w.x, w.z, 1.15, 1.9, 0, 0, true);
       }
     }
 
@@ -1066,11 +1098,16 @@ export function createTraffic(region, scene, opts) {
       const c = cars[i];
       advance(c, dt);
       place(c);
-      // Spring-damped suspension smoothing over terrain facets
-      sampleSlope(c, _slopeRes);
-      c.gy = _slopeRes.gy;
-      c.pitch += (_slopeRes.pitch - c.pitch) * slopeAlpha;
-      c.roll += (_slopeRes.roll - c.roll) * slopeAlpha;
+      // Spring-damped suspension smoothing over terrain facets; throttle distant cars (>160m) to 1/4 rate
+      const cdx = c.x - px, cdz = c.z - pz;
+      if (cdx * cdx + cdz * cdz <= SLOPE_FULL_DIST_SQ || ((frameCount + c.id) & 3) === 0) {
+        sampleSlope(c, _slopeRes);
+        c.gy = _slopeRes.gy;
+        c.pitch += (_slopeRes.pitch - c.pitch) * slopeAlpha;
+        c.roll += (_slopeRes.roll - c.roll) * slopeAlpha;
+      } else {
+        c.gy = H(c.x, c.z);
+      }
       const yawRate = wrapAngle(c.yaw - c.prevYaw) * invDt;
       const targetSteer = Math.max(-0.55, Math.min(0.55, yawRate * 0.45));
       c.steerAngle += (targetSteer - c.steerAngle) * Math.min(1, dt * 10);
@@ -1095,19 +1132,57 @@ export function createTraffic(region, scene, opts) {
     update,
     setHeadlights,
     getSimTime: () => simTime,
-    cars: () => cars.map((c) => ({
-      id: c.id, x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
-      speed: c.speed, edgeId: c.edgeId, dir: c.dir, laneIndex: c.laneIndex,
-      s: c.s, hx: SHAPES[c.shape].hx, hz: SHAPES[c.shape].hz,
-    })),
+    consumeHorn() {
+      if (!_hornPending) return null;
+      _hornPending = false;
+      return _hornScratch;
+    },
+    cars() {
+      carsOutScratch.length = cars.length;
+      for (let i = 0; i < cars.length; i++) {
+        const c = cars[i];
+        const sh = SHAPES[c.shape];
+        let o = carsOutPool[i];
+        if (!o) {
+          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0 };
+          carsOutPool[i] = o;
+        }
+        o.id = c.id; o.x = c.x; o.z = c.z; o.yaw = c.yaw; o.pitch = c.pitch; o.roll = c.roll;
+        o.speed = c.speed; o.edgeId = c.edgeId; o.dir = c.dir; o.laneIndex = c.laneIndex;
+        o.s = c.s; o.hx = sh.hx; o.hz = sh.hz;
+        carsOutScratch[i] = o;
+      }
+      return carsOutScratch;
+    },
     dispose() {
       cars.length = 0;
+      carsOutScratch.length = 0;
       nearSet.clear();
       prevNearSet.clear();
-      if (meshes) for (const m of meshes) { if (scene) scene.remove(m); m.geometry.dispose(); }
-      if (meshes) meshes[0].material.dispose();
-      if (lightsMesh) { if (scene) scene.remove(lightsMesh); lightsMesh.geometry.dispose(); lightsMat.dispose(); lightsMesh = null; lightsMat = null; }
-      for (const list of pool) for (const p of list) { if (scene) scene.remove(p.vis.root); p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); }); }
+      if (meshes) {
+        const mat = meshes[0] && meshes[0].material;
+        for (const m of meshes) {
+          if (scene) scene.remove(m);
+          if (m.geometry) m.geometry.dispose();
+          if (typeof m.dispose === 'function') m.dispose();
+        }
+        if (mat && typeof mat.dispose === 'function') mat.dispose();
+      }
+      if (lightsMesh) {
+        if (scene) scene.remove(lightsMesh);
+        if (lightsMesh.geometry) lightsMesh.geometry.dispose();
+        if (typeof lightsMesh.dispose === 'function') lightsMesh.dispose();
+        if (lightsMat && typeof lightsMat.dispose === 'function') lightsMat.dispose();
+        lightsMesh = null;
+        lightsMat = null;
+      }
+      for (const list of pool) {
+        for (const p of list) {
+          if (scene) scene.remove(p.vis.root);
+          if (typeof p.vis.dispose === 'function') p.vis.dispose();
+          else p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+        }
+      }
       for (const list of pool) list.length = 0;
       meshes = null;
     },

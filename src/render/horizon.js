@@ -92,15 +92,22 @@ function silhouetteTexture(layer) {
   const px = img.data;
   const prof = ridgeProfile(layer, TEX_W);
   const r = rand(layer.seed * 7 + 3);
-  const set = (x, y, v, g, b) => { const i = (y * TEX_W + x) * 4; px[i] = v; px[i + 1] = g; px[i + 2] = b; px[i + 3] = 255; };
+  const set = (x, y, v, g, b, a = 255) => { const i = (y * TEX_W + x) * 4; px[i] = v; px[i + 1] = g; px[i + 2] = b; px[i + 3] = a; };
   const span = TEX_W / BASE_W;
   for (let x = 0; x < TEX_W; x++) {
     const top = Math.round(TEX_H - prof[x] * TEX_H);
+    // Ordered 4x4 Bayer dithered coastal fade so the ring stays in the opaque sky pass (never painting over the city)
+    const coastAlpha = layer.coastalMask ? Math.max(0, Math.min(1, prof[x] / 0.14)) : 1;
+    if (coastAlpha <= 0.01) continue;
     for (let y = top; y < TEX_H; y++) {
+      if (coastAlpha < 0.99) {
+        const bayer = (((x & 1) << 1) | (y & 1)) * 4 + ((((x >> 1) & 1) << 1) | ((y >> 1) & 1));
+        if (coastAlpha <= (bayer + 0.5) / 16) continue;
+      }
       // white base (tinted by material color); a little vertical shading and grain
       const depth = (y - top) / TEX_H;
       const v = Math.max(0, Math.min(255, 200 + depth * 55 + (r() - 0.5) * 18)) | 0;
-      set(x, y, v, v, v);
+      set(x, y, v, v, v, 255);
     }
   }
   if (layer.kind === 'skyline') {
@@ -134,7 +141,7 @@ function followCamera(mesh, yOffset) {
   };
 }
 
-const SKIRT_DEPTH = 140; // extends downward below mountain base so no sky gap appears at any elevation
+const SKIRT_DEPTH = 260; // extends deep below mountain base so no sky gap or floating base appears on climbs
 
 function buildSkirtedRingGeo(radius, height) {
   // 2 height segments -> 3 rings of vertices (top = +height, mountain base = 0, skirt bottom = -SKIRT_DEPTH)
@@ -161,8 +168,8 @@ function buildSkirtedRingGeo(radius, height) {
 
 function followHorizonRing(mesh) {
   mesh.onBeforeRender = function (renderer, scene, camera) {
-    // Anchor mountain base relative to camera.position.y while the downward skirt hides any lower seam
-    const baseY = camera.position.y - Math.max(4, Math.min(28, camera.position.y * 0.15 + 4));
+    // Anchor mountain ring base below sea/terrain horizon so peaks never lift and float during hill climbs
+    const baseY = Math.min(-6, camera.position.y * 0.08 - 12);
     mesh.position.set(camera.position.x, baseY, camera.position.z);
     mesh.updateMatrixWorld();
   };

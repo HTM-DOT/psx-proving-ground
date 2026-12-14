@@ -547,10 +547,27 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
       }
     }
 
+    const PROP_CULL_DIST_SQ = 420 * 420;
+    function isNearAnyVehicle(x, z, vehicles) {
+      if (!vehicles || vehicles.length === 0) return true;
+      for (let v = 0; v < vehicles.length; v++) {
+        const veh = vehicles[v];
+        if (!veh || !veh.pos) continue;
+        const dx = x - veh.pos.x, dz = z - veh.pos.z;
+        if (dx * dx + dz * dz <= PROP_CULL_DIST_SQ) return true;
+      }
+      return false;
+    }
+
     function stepProps(dt, vehicles, particlePool) {
       for (let i = 0; i < props.length; i++) {
         const p = props[i];
         if (!p.active) continue;
+        if (vehicles && vehicles.length > 0 && !p.awake) {
+          const near = isNearAnyVehicle(p.pos.x, p.pos.z, vehicles);
+          if (p.mesh) p.mesh.visible = near;
+          if (!near) continue;
+        }
         if (p.cooldown > 0) p.cooldown = Math.max(0, p.cooldown - dt);
 
         // Vehicle-vs-prop collision check
@@ -673,6 +690,11 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
     function stepGadgets(dt, vehicles, particlePool) {
       for (let i = 0; i < gadgets.length; i++) {
         const g = gadgets[i];
+        if (vehicles && vehicles.length > 0) {
+          const near = isNearAnyVehicle(g.x, g.z, vehicles);
+          if (g.group) g.group.visible = near;
+          if (!near) continue;
+        }
         // Decrement per-vehicle cooldowns
         g.cooldowns.forEach(function (val, key) {
           if (val - dt <= 0) g.cooldowns.delete(key);

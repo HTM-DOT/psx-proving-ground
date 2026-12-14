@@ -147,7 +147,8 @@ export function makeGround(terrain, roads, lots) {
     return h;
   }
 
-  function getGroundInfo(x, z) {
+  const _groundScratch = { height: 0, normal: { x: 0, y: 1, z: 0 }, surface: 'dirt', grip: GRIP.dirt, inRoad: false };
+  function getGroundInfo(x, z, out) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
     const onRoad = !!(rSeg && rD <= rSeg.hw);
@@ -188,7 +189,15 @@ export function makeGround(terrain, roads, lots) {
     const hz0 = sampleFn(x, z - e), hz1 = sampleFn(x, z + e);
     const nx = hx0 - hx1, ny = 2 * e, nz = hz0 - hz1;
     const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-    return { height, normal: { x: nx / len, y: ny / len, z: nz / len }, surface, grip: GRIP[surface] };
+    const res = out || _groundScratch;
+    res.height = height;
+    res.normal.x = nx / len;
+    res.normal.y = ny / len;
+    res.normal.z = nz / len;
+    res.surface = surface;
+    res.grip = GRIP[surface];
+    res.inRoad = onRoad;
+    return res;
   }
 
   /** Closest point on a road that sits on land (for respawns); pavedOnly skips dirt tracks. */

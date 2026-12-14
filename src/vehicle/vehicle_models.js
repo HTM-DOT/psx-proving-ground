@@ -370,7 +370,9 @@ import { clamp, lerp } from '../shared/math.js';
   /**
    * Optional Canvas2D crash-test livery texture (ochre/white with fiducial quadrant targets).
    */
+  let _cachedCrashTestTex = null;
   function makeCrashTestTexture() {
+    if (_cachedCrashTestTex) return _cachedCrashTestTex;
     if (typeof document === 'undefined' || !document.createElement) return null;
     const canvas = document.createElement('canvas');
     canvas.width = 64;
@@ -413,6 +415,7 @@ import { clamp, lerp } from '../shared/math.js';
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.needsUpdate = true;
+    _cachedCrashTestTex = tex;
     return tex;
   }
 
@@ -2218,10 +2221,10 @@ import { clamp, lerp } from '../shared/math.js';
 
     const lampYFront = yHoodFront - 0.06;
     const lampYRear = yBelt - 0.11;
-    createLampPanel('headlightL', 'FL', -hw * 0.60, lampYFront, zNose - 0.01, 0.34, isCoupe ? 0.11 : 0.14, true, 0xe8e4c8, 0xffeeb0);
-    createLampPanel('headlightR', 'FR', hw * 0.60, lampYFront, zNose - 0.01, 0.34, isCoupe ? 0.11 : 0.14, true, 0xe8e4c8, 0xffeeb0);
-    createLampPanel('taillightL', 'RL', -hw * 0.58, lampYRear, zTail + 0.01, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
-    createLampPanel('taillightR', 'RR', hw * 0.58, lampYRear, zTail + 0.01, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
+    createLampPanel('headlightL', 'FL', -hw * 0.60, lampYFront, zNose - 0.024, 0.34, isCoupe ? 0.11 : 0.14, true, 0xe8e4c8, 0xffeeb0);
+    createLampPanel('headlightR', 'FR', hw * 0.60, lampYFront, zNose - 0.024, 0.34, isCoupe ? 0.11 : 0.14, true, 0xe8e4c8, 0xffeeb0);
+    createLampPanel('taillightL', 'RL', -hw * 0.58, lampYRear, zTail + 0.024, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
+    createLampPanel('taillightR', 'RR', hw * 0.58, lampYRear, zTail + 0.024, 0.38, 0.13, false, 0xb8241e, 0x8a1410);
 
     // White reverse light lenses inboard of the taillights (lit when ls.reverse > 0.5)
     const reverseLightMats = [];
@@ -2234,7 +2237,7 @@ import { clamp, lerp } from '../shared/math.js';
         shininess: 60
       }), false);
       const revLens = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.03), revMat);
-      revLens.position.set(side * hw * 0.33, lampYRear, zTail + 0.025);
+      revLens.position.set(side * hw * 0.33, lampYRear, zTail + 0.032);
       revLens.name = side < 0 ? 'reverseLightL' : 'reverseLightR';
       chassisGroup.add(revLens);
       reverseLightMats.push(revMat);
@@ -3362,7 +3365,35 @@ import { clamp, lerp } from '../shared/math.js';
       ejectEngine: ejectEngine,
       detachRearAxle: detachRearAxle,
       updateDynamicParts: updateDynamicParts,
-      resetVisuals: resetVisuals
+      resetVisuals: resetVisuals,
+      dispose: function dispose() {
+        clearSplitRearDebris();
+        const disposedGeos = new Set();
+        const disposedMats = new Set();
+        const disposedTex = new Set();
+        root.traverse(function (obj) {
+          if (obj.geometry && typeof obj.geometry.dispose === 'function' && !disposedGeos.has(obj.geometry) && !(obj.geometry.userData && obj.geometry.userData.shared)) {
+            disposedGeos.add(obj.geometry);
+            obj.geometry.dispose();
+          }
+          if (obj.material) {
+            const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (let i = 0; i < list.length; i++) {
+              const m = list[i];
+              if (!m || disposedMats.has(m) || (m.userData && m.userData.shared)) continue;
+              disposedMats.add(m);
+              for (const tk of ['map', 'emissiveMap', 'alphaMap']) {
+                const tex = m[tk];
+                if (tex && tex.userData && tex.userData.disposable && typeof tex.dispose === 'function' && !disposedTex.has(tex)) {
+                  disposedTex.add(tex);
+                  tex.dispose();
+                }
+              }
+              if (typeof m.dispose === 'function') m.dispose();
+            }
+          }
+        });
+      }
     };
   }
 

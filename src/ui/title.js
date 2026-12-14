@@ -2,9 +2,9 @@
 // buttons. Names show on hover / long-press. Created once from src/main.js.
 
 const ICONS = {
-  drive: '<path d="M8 5l12 7-12 7z"/>',
-  vehicle: '<path d="M3 14l2-5h14l2 5v4h-2a2 2 0 0 1-4 0H9a2 2 0 0 1-4 0H3z"/><rect x="7" y="10" width="4" height="3" fill="#15171c"/><rect x="13" y="10" width="4" height="3" fill="#15171c"/>',
-  map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 4v14M15 6v14" stroke="currentColor" stroke-width="2"/>',
+  drive: '<path d="M7 5l13 7-13 7z"/>',
+  vehicle: '<path d="M3 14l2-5h14l2 5v4h-2a2 2 0 0 1-4 0H9a2 2 0 0 1-4 0H3zM7 10v3h4v-3zm6 0v3h4v-3z" fill-rule="evenodd"/>',
+  map: '<path d="M3 6l5.2-1.8v13.8L3 19.8zm7.2-1.2l3.6 1.2v13.8l-3.6-1.2zm5.6 1l5.2-1.8v13.8l-5.2 1.8z"/>',
   options: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm8.5 3l-2-.4-.6-1.5 1.2-1.7-1.5-1.5-1.7 1.2-1.5-.6L14 4h-4l-.4 2.5-1.5.6-1.7-1.2-1.5 1.5 1.2 1.7-.6 1.5-2.5.4v2l2.5.4.6 1.5-1.2 1.7 1.5 1.5 1.7-1.2 1.5.6L10 20h4l.4-2.5 1.5-.6 1.7 1.2 1.5-1.5-1.2-1.7.6-1.5 2.5-.4z" fill-rule="evenodd"/>',
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n]}</svg>`;

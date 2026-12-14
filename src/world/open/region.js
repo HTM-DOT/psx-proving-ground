@@ -2,6 +2,7 @@ import { generateTerrain, terrainFromHeights } from './terrain.js';
 import { generateRoads } from './roads.js';
 import { generateLots } from './lots.js';
 import { makeGround } from './ground.js';
+import { streetscape, serializeStreetscape, hydrateStreetscape } from './streetscape.js';
 
 // Entry point for the open-world generator: seed handling, whole-region generation,
 // and loading it off the main thread with a per-seed session cache.
@@ -47,17 +48,21 @@ export function generateRegion(seed, detail) {
 
 /** Plain, transferable form of a region (no functions). */
 export function serializeRegion(r) {
+  const sc = (r.roads && r.roads.nodes && r.roads.settlements) ? serializeStreetscape(streetscape(r)) : null;
   return {
     seed: r.seed, detail: r.detail, hash: r.hash,
     res: r.terrain.res, heights: r.terrain.heights,
     roads: r.roads,
     lotSize: r.lots.size,
     lots: r.lots.keys().map((k) => [k, r.lots.get(...k.split(',').map(Number))]),
+    streetscape: sc,
   };
 }
 
 export function deserializeRegion(d) {
-  return assemble(d.seed, d.detail, terrainFromHeights(d.heights, d.res), d.roads, lotsFromEntries(d.lotSize, d.lots), d.hash);
+  const r = assemble(d.seed, d.detail, terrainFromHeights(d.heights, d.res), d.roads, lotsFromEntries(d.lotSize, d.lots), d.hash);
+  if (d.streetscape) hydrateStreetscape(r, d.streetscape);
+  return r;
 }
 
 const cache = new Map();

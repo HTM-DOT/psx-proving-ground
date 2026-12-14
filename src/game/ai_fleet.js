@@ -168,13 +168,17 @@ import { clamp } from '../shared/math.js';
       if (!entry) return;
       if (entry.visuals && entry.visuals.root) {
         scene.remove(entry.visuals.root);
-        const disposed = new Set();
-        entry.visuals.root.traverse(function (obj) {
-          if (obj.geometry && !disposed.has(obj.geometry) && typeof obj.geometry.dispose === 'function') {
-            disposed.add(obj.geometry);
-            obj.geometry.dispose();
-          }
-        });
+        if (typeof entry.visuals.dispose === 'function') {
+          entry.visuals.dispose();
+        } else {
+          const disposed = new Set();
+          entry.visuals.root.traverse(function (obj) {
+            if (obj.geometry && !disposed.has(obj.geometry) && typeof obj.geometry.dispose === 'function') {
+              disposed.add(obj.geometry);
+              obj.geometry.dispose();
+            }
+          });
+        }
       }
       if (entry.sim && debrisMgr && debrisMgr.clearForVehicle) {
         debrisMgr.clearForVehicle(entry.sim);
@@ -430,11 +434,20 @@ import { clamp } from '../shared/math.js';
         let bestGap = Infinity;
         let leadSpd = 0;
 
+        let walkerGap = Infinity;
         if (track && typeof track.signalAhead === 'function') {
           const sig = track.signalAhead(sim.pos.x, sim.pos.z, fxCar, fzCar);
           if (sig) {
-            const stopDist = sig.dist - 10;
-            if (stopDist < bestGap) { bestGap = Math.max(0.1, stopDist); leadSpd = 0; }
+            // Stop cleanly 6-10 m before the intersection center / crosswalk without encroaching
+            const edgeNow = findNearestRoadEdge(entry, track, sim.pos.x, sim.pos.z);
+            const roadHalfW = (edgeNow && Number.isFinite(edgeNow.width)) ? edgeNow.width * 0.5 : 6.0;
+            const stopLineBack = clamp(roadHalfW + 2.2, 6.2, 9.6);
+            const stopDist = sig.dist - stopLineBack - myHL;
+            const yellowDilemma = sig.phase === 'yellow' && stopDist < 3.5 && spd > 8.5;
+            if (!yellowDilemma && stopDist > -1.5 && stopDist < bestGap) {
+              bestGap = Math.max(0.1, stopDist);
+              leadSpd = 0;
+            }
           }
         }
         for (let i = 0; i < allSims.length; i++) {
@@ -459,12 +472,13 @@ import { clamp } from '../shared/math.js';
             const w = walkers[i];
             if (!w) continue;
             const dx = w.x - sim.pos.x, dz = w.z - sim.pos.z;
-            if (dx * dx + dz * dz > 34 * 34) continue;
+            if (dx * dx + dz * dz > 36 * 36) continue;
             const along = dx * fxCar + dz * fzCar;
             if (along <= 0) continue;
             const lat = Math.abs(dx * fzCar - dz * fxCar);
-            if (lat < 2.0) {
-              const g = along - myHL - 0.8;
+            if (lat < 2.25) {
+              const g = along - myHL - 1.35;
+              if (g < walkerGap) walkerGap = g;
               if (g < bestGap) { bestGap = g; leadSpd = 0; }
             }
           }
@@ -473,10 +487,18 @@ import { clamp } from '../shared/math.js';
         let targetSpd = Math.abs(nav.err) > 0.65 ? 10.5 : 17.5;
         let waitingForTraffic = false;
         if (bestGap < Infinity) {
-          const safeGap = Math.max(0, bestGap - 2.5);
-          const idmSpd = safeGap <= 0.6 ? 0 : Math.min(targetSpd, Math.sqrt(2 * 4.5 * safeGap) + leadSpd * 0.5);
+          const safeGap = Math.max(0, bestGap - (walkerGap === bestGap ? 2.8 : 1.6));
+          const idmSpd = safeGap <= 0.5 ? 0 : Math.min(targetSpd, Math.sqrt(2 * 4.2 * safeGap) + leadSpd * 0.5);
           if (idmSpd < targetSpd) targetSpd = idmSpd;
-          if (bestGap < 8.0 && targetSpd < 1.5) waitingForTraffic = true;
+          if (bestGap < 8.5 && targetSpd < 1.5) waitingForTraffic = true;
+        }
+        if (walkerGap < 10.0 && spd > 1.2) {
+          return {
+            throttle: 0,
+            brake: clamp(0.45 + spd * 0.08, 0.45, 1.0),
+            steer: nav.steer,
+            handbrake: walkerGap < 4.0 && spd < 3.5 ? 1 : 0
+          };
         }
 
         if (!waitingForTraffic && spd < 1.0 && !sim.engineSeized) {
@@ -603,7 +625,32 @@ import { clamp } from '../shared/math.js';
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
         entry.routed = false; // set again by routeTarget when this frame follows roads
-        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers));
+        let inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers));
+        if (mode !== 'IDLE' && mode !== 'TRAFFIC' && walkers && walkers.length) {
+          const s = entry.sim;
+          const fx = -Math.sin(s.yaw || 0), fz = -Math.cos(s.yaw || 0);
+          const vSpd = Math.hypot(s.vel.x, s.vel.z);
+          if (vSpd > 2.5) {
+            for (let wi = 0; wi < walkers.length; wi++) {
+              const w = walkers[wi];
+              if (!w) continue;
+              const dx = w.x - s.pos.x, dz = w.z - s.pos.z;
+              if (dx * dx + dz * dz > 16 * 16) continue;
+              const along = dx * fx + dz * fz;
+              if (along <= 0 || along > 14) continue;
+              const signedLat = dx * fz - dz * fx;
+              if (Math.abs(signedLat) < 1.9) {
+                inp = {
+                  throttle: Math.min(inp.throttle, 0.25),
+                  brake: Math.max(inp.brake, along < 8 ? 0.55 : 0.25),
+                  steer: clamp((inp.steer || 0) + (signedLat >= 0 ? -0.45 : 0.45), -1, 1),
+                  handbrake: inp.handbrake || 0
+                };
+                break;
+              }
+            }
+          }
+        }
         // Pass all other vehicles (player + other AI + promoted traffic) for symmetric N-vs-N collisions
         othersScratch.length = 0;
         for (let j = 0; j < allSimsScratch.length; j++) {

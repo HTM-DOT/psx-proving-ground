@@ -32,13 +32,13 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const group = new THREE.Group();
   group.name = 'Map_OpenWorld';
   const mats = createOpenMaterials(texFactory);
-  const lod0Radius = detail === 'low' ? 300 : 480;
+  const lod0Radius = detail === 'low' ? 240 : 380;
   const streamer = createStreamer(region, group, mats, detail === 'low'
-    ? { lod0Radius, lod1Radius: 1140, buildsPerUpdate: 2 }
-    : { lod0Radius, lod1Radius: 1280, buildsPerUpdate: 3 });
+    ? { lod0Radius, lod1Radius: 740, buildsPerUpdate: 2 }
+    : { lod0Radius, lod1Radius: 1040, buildsPerUpdate: 2 });
 
   const SEA_SIZE = 3600;
-  const SEA_REPEAT = 140;
+  const SEA_REPEAT = 70;
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_SIZE, SEA_SIZE, 32, 32), mats.water || seaMaterial());
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = 0;
@@ -146,9 +146,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       const dx = n.x - x, dz = n.z - z;
       if (dx > 44 || dx < -44 || dz > 44 || dz < -44) continue;
       const along = dx * fx + dz * fz;
-      if (along <= 6 || along >= 42) continue;
+      if (along <= 5 || along >= 44) continue;
       const lat = Math.abs(dx * fz - dz * fx);
-      if (lat > 12) continue;
+      if (lat > 10) continue;
       const phase = signalPhase(n.id, signalTime, fx, fz);
       if (phase !== 'green' && along < _sigAheadRes.dist) {
         _sigAheadRes.dist = along;
@@ -252,31 +252,48 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     refreshes++;
   }
 
-  // gadget playgrounds at the generated sites: city plaza, construction site, industrial yard
-  const propSpawns = [], gadgetSpawns = [], hazardLayout = [], extrasLayout = [];
+  const metro = region.roads.settlements.find((s) => s.kind === 'metro') || { x: 0, z: 0 };
+
+  // gadget playgrounds at the generated sites: keep sites near metro + nearest of each kind
+  // so distant sites kilometres away do not waste per-frame physics and draw calls
+  const allSites = [];
   for (const k of region.lots.keys()) {
     for (const s of region.lots.get(...k.split(',').map(Number)).sites) {
-      const at = (dx, dz) => ({ x: s.x + dx * s.radius, z: s.z + dz * s.radius });
-      if (s.kind === 'plaza') {
-        gadgetSpawns.push({ kind: 'launcher', ...at(0, 0), yaw: 0 });
-        for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) extrasLayout.push({ type: 'hydrant', ...at(dx, dz), yaw: 0 });
-        propSpawns.push({ kind: 'crate', ...at(0.5, 0) }, { kind: 'crate', ...at(0.55, 0.08) });
-      } else if (s.kind === 'construction') {
-        gadgetSpawns.push({ kind: 'pendulum', ...at(0, 0), yaw: 0 });
-        hazardLayout.push({ type: 'brick', ...at(0, -0.6), yaw: 0 }, { type: 'mud', ...at(0.5, 0.4), hx: 8, hz: 8, depth: 0.48 });
-        for (let q = 0; q < 4; q++) propSpawns.push({ kind: 'barrel_explosive', ...at(-0.6 + q * 0.05, 0.5) });
-        propSpawns.push({ kind: 'crate', ...at(0.6, -0.3) }, { kind: 'crate', ...at(0.65, -0.25) });
-        for (let q = 0; q < 4; q++) extrasLayout.push({ type: 'cone', ...at(-0.6 + q * 0.4, -0.75), yaw: 0 });
-        extrasLayout.push({ type: 'spike', ...at(0, 0.6), yaw: 0, len: 6.4 });
-      } else if (s.kind === 'yard') {
-        gadgetSpawns.push({ kind: 'crusher', ...at(0, 0), yaw: 0 });
-        hazardLayout.push({ type: 'glass', ...at(0, -0.5), yaw: 0 }, { type: 'water', ...at(-0.45, 0.45), hx: 9, hz: 9, depth: 0.72 });
-        for (let q = 0; q < 3; q++) propSpawns.push({ kind: 'barrel_oil', ...at(0.5, -0.1 + q * 0.06) });
-      }
+      allSites.push({ s, d: Math.hypot(s.x - metro.x, s.z - metro.z) });
     }
   }
-
-  const metro = region.roads.settlements.find((s) => s.kind === 'metro') || { x: 0, z: 0 };
+  allSites.sort((a, b) => a.d - b.d);
+  const activeSites = [];
+  const seenKinds = new Set();
+  const SITE_RADIUS = detail === 'low' ? 1100 : 1500;
+  for (let i = 0; i < allSites.length; i++) {
+    const { s, d } = allSites[i];
+    if (d <= SITE_RADIUS || !seenKinds.has(s.kind)) {
+      activeSites.push(s);
+      seenKinds.add(s.kind);
+    }
+  }
+  const propSpawns = [], gadgetSpawns = [], hazardLayout = [], extrasLayout = [];
+  for (let i = 0; i < activeSites.length; i++) {
+    const s = activeSites[i];
+    const at = (dx, dz) => ({ x: s.x + dx * s.radius, z: s.z + dz * s.radius });
+    if (s.kind === 'plaza') {
+      gadgetSpawns.push({ kind: 'launcher', ...at(0, 0), yaw: 0 });
+      for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [-0.6, 0.6], [0.6, 0.6]]) extrasLayout.push({ type: 'hydrant', ...at(dx, dz), yaw: 0 });
+      propSpawns.push({ kind: 'crate', ...at(0.5, 0) }, { kind: 'crate', ...at(0.55, 0.08) });
+    } else if (s.kind === 'construction') {
+      gadgetSpawns.push({ kind: 'pendulum', ...at(0, 0), yaw: 0 });
+      hazardLayout.push({ type: 'brick', ...at(0, -0.6), yaw: 0 }, { type: 'mud', ...at(0.5, 0.4), hx: 8, hz: 8, depth: 0.48 });
+      for (let q = 0; q < 4; q++) propSpawns.push({ kind: 'barrel_explosive', ...at(-0.6 + q * 0.05, 0.5) });
+      propSpawns.push({ kind: 'crate', ...at(0.6, -0.3) }, { kind: 'crate', ...at(0.65, -0.25) });
+      for (let q = 0; q < 4; q++) extrasLayout.push({ type: 'cone', ...at(-0.6 + q * 0.4, -0.75), yaw: 0 });
+      extrasLayout.push({ type: 'spike', ...at(0, 0.6), yaw: 0, len: 6.4 });
+    } else if (s.kind === 'yard') {
+      gadgetSpawns.push({ kind: 'crusher', ...at(0, 0), yaw: 0 });
+      hazardLayout.push({ type: 'glass', ...at(0, -0.5), yaw: 0 }, { type: 'water', ...at(-0.45, 0.45), hx: 9, hz: 9, depth: 0.72 });
+      for (let q = 0; q < 3; q++) propSpawns.push({ kind: 'barrel_oil', ...at(0.5, -0.1 + q * 0.06) });
+    }
+  }
   const player = respawnPoint(metro.x + 6, metro.z + 30);
   lastSigPx = player.x;
   lastSigPz = player.z;
@@ -304,10 +321,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       const boost = 0.72 + n * 0.48;
       mats.glow.color.setRGB(Math.min(1, boost), Math.min(1, 0.94 * boost), Math.min(1, 0.78 * boost));
     }
-    if (mats.office && mats.office.emissive) mats.office.emissive.setRGB(0.09 * n, 0.08 * n, 0.06 * n);
-    if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.24 * n, 0.19 * n, 0.10 * n);
-    if (mats.house && mats.house.emissive) mats.house.emissive.setRGB(0.06 * n, 0.05 * n, 0.03 * n);
-    if (mats.glass && mats.glass.emissive) mats.glass.emissive.setRGB(0.05 * n, 0.09 * n, 0.14 * n);
+    if (mats.office && mats.office.emissive) mats.office.emissive.setRGB(0.92 * n, 0.78 * n, 0.46 * n);
+    if (mats.storefront && mats.storefront.emissive) mats.storefront.emissive.setRGB(0.32 * n, 0.25 * n, 0.14 * n);
+    if (mats.house && mats.house.emissive) mats.house.emissive.setRGB(0.86 * n, 0.72 * n, 0.40 * n);
+    if (mats.glass && mats.glass.emissive) mats.glass.emissive.setRGB(0.55 * n, 0.68 * n, 0.85 * n);
     if (mats.lamp && mats.lamp.emissive) mats.lamp.emissive.setRGB(0.68 * n, 0.54 * n, 0.22 * n);
   }
 
@@ -355,6 +372,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     update,
     setAtmosphere: syncAtmosphere,
     setSignalTime,
+    getSignalTime: () => signalTime,
     signalAhead,
     buildRoadPath,
     respawnPoint,

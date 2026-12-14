@@ -26,6 +26,11 @@ function tree(b, lawn) {
   b.blob(0.7, 4.3, -0.4, 1.2, 1.0, 1.2, mul(leaf, 1.08), 0.4, 2);
   b.blob(-0.6, 4.6, 0.5, 1.1, 0.95, 1.0, mul(leaf, 0.94), 0.4, 3);
   b.blob(0.1, 5.2, 0.1, 0.8, 0.7, 0.8, mul(leaf, 1.15), 0.4, 4);
+  // Keep 3D urban tree UVs inside the opaque leafy core of mats.foliage (alphaTest = 0.5)
+  for (let i = 0; i < b.uv.length; i += 2) {
+    b.uv[i] = 0.28 + (((b.uv[i] % 1) + 1) % 1) * 0.44;
+    b.uv[i + 1] = 0.28 + (((b.uv[i + 1] % 1) + 1) % 1) * 0.44;
+  }
 }
 
 const BUILDERS = {
@@ -95,7 +100,7 @@ const BUILDERS = {
   },
   streetlight: (b) => {
     // base flange + tapered iron pole + cantilever L-arm extending in +Z over the roadway
-    b.prism(0, 0, 0, 0.45, 0.16, 6, C.iron, { r1: 0.11, uv: UV });
+    b.prism(0, 0, -0.08, 0.45, 0.16, 6, C.iron, { r1: 0.11, uv: UV });
     b.prism(0, 0, 0.45, 7.1, 0.095, 6, C.steel, { r1: 0.065, cap: false, uv: UV });
     b.box(0, 0.65, 6.98, 7.1, 0.055, 0.72, 0, C.steel);
     b.box(0, 1.35, 6.96, 7.14, 0.22, 0.36, 0, C.iron);
@@ -103,7 +108,7 @@ const BUILDERS = {
   },
   trafficlight: (b) => {
     // corner pole + overhead mast arm extending in -X over the incoming lane; signal faces +Z (oncoming traffic)
-    b.prism(0, 0, 0, 0.45, 0.18, 6, C.iron, { r1: 0.13, uv: UV });
+    b.prism(0, 0, -0.08, 0.45, 0.18, 6, C.iron, { r1: 0.13, uv: UV });
     b.prism(0, 0, 0.45, 5.65, 0.11, 6, C.iron, { r1: 0.085, cap: false, uv: UV });
     // horizontal mast arm over the lane (-X)
     b.box(-1.35, 0, 5.35, 5.5, 1.4, 0.07, 0, C.iron);
@@ -175,14 +180,37 @@ const BUILDERS = {
     b.box(0, 0.045, 2.25, 2.45, 0.08, 0.012, 0, [0.15, 0.3, 0.55]);
   },
   stopSign: (b) => {
-    b.prism(0, 0, 0, 2.05, 0.035, 5, C.steel, { cap: false });
+    b.prism(0, 0, -0.06, 2.05, 0.035, 5, C.steel, { cap: false });
     const oct = (r, z, col) => {
       const c = b.v(0, 2.05, z, 0.5, 0.5, col), ring = [];
       for (let k = 0; k <= 8; k++) { const a = (k / 8) * Math.PI * 2 + Math.PI / 8; ring.push(b.v(Math.cos(a) * r, 2.05 + Math.sin(a) * r, z, 0, 0, col)); }
       for (let k = 0; k < 8; k++) b.tri(c, ring[k], ring[k + 1], 0, 0, z > 0 ? 1 : -1);
     };
-    oct(0.33, 0.05, C.white); oct(0.29, 0.08, [0.78, 0.1, 0.08]); oct(0.33, 0.02, C.steel);
-    b.box(0, 0.11, 2.03, 2.07, 0.16, 0.01, 0, C.white); // the word, as a bar
+    oct(0.33, 0.05, C.white);
+    oct(0.29, 0.08, [0.78, 0.1, 0.08]);
+    oct(0.33, -0.02, C.steel); // back face (-Z)
+    // Crisp block "STOP" lettering on front (+Z) with >= 0.02 m clearance
+    const lz = 0.102, yB = 1.98, yM = 2.05, yT = 2.12, st = 0.012;
+    const stroke = (x0, x1, y0, y1) => b.box((x0 + x1) * 0.5, lz, y0, y1, Math.max(st, Math.abs(x1 - x0) * 0.5), 0.01, 0, C.white);
+    // S (x: -0.20 .. -0.12)
+    stroke(-0.20, -0.12, yT - 0.022, yT);
+    stroke(-0.20, -0.12, yM - 0.011, yM + 0.011);
+    stroke(-0.20, -0.12, yB, yB + 0.022);
+    stroke(-0.20, -0.178, yM, yT);
+    stroke(-0.142, -0.12, yB, yM);
+    // T (x: -0.09 .. -0.01)
+    stroke(-0.09, -0.01, yT - 0.022, yT);
+    stroke(-0.061, -0.039, yB, yT);
+    // O (x: 0.02 .. 0.10)
+    stroke(0.02, 0.10, yT - 0.022, yT);
+    stroke(0.02, 0.10, yB, yB + 0.022);
+    stroke(0.02, 0.042, yB, yT);
+    stroke(0.078, 0.10, yB, yT);
+    // P (x: 0.13 .. 0.21)
+    stroke(0.13, 0.152, yB, yT);
+    stroke(0.13, 0.21, yT - 0.022, yT);
+    stroke(0.13, 0.21, yM - 0.011, yM + 0.011);
+    stroke(0.188, 0.21, yM, yT);
   },
   bench: (b) => {
     for (const sx of [-1, 1]) {
@@ -281,12 +309,12 @@ const BUILDERS = {
   },
   ac: (b) => {
     b.box(0, -0.1, -0.25, 0.25, 0.36, 0.22, 0, [0.82, 0.8, 0.74], UV);
-    b.box(0, 0.13, -0.18, 0.18, 0.3, 0.005, 0, [0.3, 0.3, 0.3]);
+    b.box(0, 0.148, -0.18, 0.18, 0.3, 0.008, 0, [0.28, 0.28, 0.3]); // >= 0.02 m proud of front face (z=0.12)
     b.box(0, -0.15, -0.3, -0.26, 0.4, 0.27, 0, [0.4, 0.4, 0.4]); // bracket
   },
   manhole: (b) => {
-    b.prism(0, 0, 0, 0.012, 0.36, 10, [0.16, 0.16, 0.17], { top: [0.2, 0.2, 0.21] });
-    b.prism(0, 0, 0.012, 0.016, 0.24, 10, [0.12, 0.12, 0.12], { top: [0.24, 0.24, 0.25] });
+    b.prism(0, 0, 0, 0.024, 0.36, 10, [0.16, 0.16, 0.17], { top: [0.2, 0.2, 0.21] });
+    b.prism(0, 0, 0.024, 0.032, 0.24, 10, [0.12, 0.12, 0.12], { top: [0.24, 0.24, 0.25] });
   },
 };
 
@@ -331,14 +359,14 @@ export function parkedCarGeometry(shape) {
       paint.box(sx * W * 0.9, (f + r) / 2 + 0.1, 0.86, roof - 0.02, 0.012, 0.04, 0, body); // B pillar
     }
   }
-  // lights, bumpers, plates
+  // lights, bumpers, plates (>= 0.02 m clearance from body panels to eliminate Z-fighting)
   for (const sx of [-1, 1]) {
-    trim.box(sx * W * 0.65, -Lh - 0.005, 0.62, 0.74, 0.18, 0.01, 0, [0.95, 0.92, 0.75]);
-    trim.box(sx * W * 0.7, Lh + 0.005, 0.62, 0.74, 0.16, 0.01, 0, [0.75, 0.12, 0.1]);
+    trim.box(sx * W * 0.65, -Lh - 0.024, 0.62, 0.74, 0.18, 0.012, 0, [0.95, 0.92, 0.75]);
+    trim.box(sx * W * 0.7, Lh + 0.024, 0.62, 0.74, 0.16, 0.012, 0, [0.75, 0.12, 0.1]);
   }
-  trim.box(0, -Lh - 0.04, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
-  trim.box(0, Lh + 0.04, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
-  trim.box(0, Lh + 0.09, 0.5, 0.6, 0.22, 0.005, 0, [0.9, 0.9, 0.85]);
+  trim.box(0, -Lh - 0.045, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
+  trim.box(0, Lh + 0.045, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
+  trim.box(0, Lh + 0.098, 0.5, 0.6, 0.22, 0.01, 0, [0.9, 0.9, 0.85]);
   // wheels: octagonal tyres with a hub
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     const x = sx * (W - 0.08), z = sz * (Lh - 0.72);

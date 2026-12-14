@@ -389,6 +389,8 @@ canvas {
   .hud-tc { transform: translateX(-50%) scale(0.75); transform-origin: top center; }
   .hud-bl { transform: scale(0.75); transform-origin: bottom left; }
   .hud-br { transform: scale(0.75); transform-origin: bottom right; }
+  #psx-minimap { transform: scale(0.75); transform-origin: top right; }
+  #psx-clock { transform: scale(0.75); transform-origin: top right; }
 }
 /* still too tight: drop the speedometer below the top row */
 @media (max-width: 720px) {
@@ -436,10 +438,10 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
 #psx-title .tt-main { width: clamp(84px, 18vw, 120px); height: clamp(84px, 18vw, 120px); background: #ffcf4a; color: #1a1408; border-color: #fff3c4; }
 #psx-title .tt-btn:hover, #psx-title .tt-btn:focus-visible { transform: translateY(-3px); outline: none; border-color: #ffcf4a; }
 #psx-title .tt-btn:active { transform: translateY(3px); box-shadow: none; }
-#psx-title .tt-tip { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%); padding: 3px 8px; white-space: nowrap;
-  font-size: 13px; letter-spacing: .14em; text-transform: uppercase; background: #0e1014; border: 2px solid #ffcf4a; color: #ffcf4a;
-  opacity: 0; pointer-events: none; transition: opacity .12s; }
-#psx-title .tt-btn:hover .tt-tip, #psx-title .tt-btn:focus-visible .tt-tip, #psx-title .tt-btn:active .tt-tip { opacity: 1; }
+#psx-title .tt-tip { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); padding: 2px 7px; white-space: nowrap;
+  font-size: 11px; font-weight: bold; letter-spacing: .14em; text-transform: uppercase; background: rgba(14,16,20,.88); border: 1px solid rgba(255,207,74,.65); color: #f0e8c8;
+  opacity: .88; pointer-events: none; transition: opacity .12s, border-color .12s, color .12s; }
+#psx-title .tt-btn:hover .tt-tip, #psx-title .tt-btn:focus-visible .tt-tip, #psx-title .tt-btn:active .tt-tip { opacity: 1; border-color: #ffcf4a; color: #ffcf4a; }
 
 /* open world: region loading and respawn fade */
 #psx-loading { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(10, 12, 16, 0.82); color: #f0ead6; font: bold 22px "Courier New", monospace; letter-spacing: 6px; z-index: 60; pointer-events: none; }
@@ -450,7 +452,7 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
 
 /* open region: minimap, full map, seed field */
 #psx-minimap {
-  position: absolute; right: 14px; top: 142px; width: 150px; height: 150px; border-radius: 50%;
+  position: absolute; right: 14px; top: 142px; width: 128px; height: 128px; border-radius: 50%;
   pointer-events: none; image-rendering: pixelated; z-index: 5;
 }
 #psx-fullmap {
@@ -467,12 +469,12 @@ body.psx-title #hud-root, body.psx-title #psx-touch { display: none; }
   grid-column: 1 / -1; font: bold 13px "Courier New", monospace; padding: 6px 8px;
   background: #0d1016; color: #f4f6f8; border: 2px solid #3a4250; text-transform: uppercase;
 }
-@media (pointer: coarse) { #psx-minimap { top: 112px; right: 8px; width: 90px; height: 90px; } }
+@media (pointer: coarse) { #psx-minimap { top: 112px; right: 8px; width: 128px; height: 128px; } }
 #psx-clock {
-  position: absolute; right: 14px; top: 298px; width: 150px; text-align: center; pointer-events: none; z-index: 5;
-  color: #f0ead6; font: bold 13px "Courier New", monospace; letter-spacing: 2px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000;
+  position: absolute; right: 14px; top: 276px; width: 128px; text-align: center; pointer-events: none; z-index: 5;
+  color: #f0ead6; font: bold 12px "Courier New", monospace; letter-spacing: 2px; text-shadow: 1px 1px 0 #000, -1px 1px 0 #000;
 }
-@media (pointer: coarse) { #psx-clock { top: 206px; right: 8px; width: 90px; font-size: 11px; } }
+@media (pointer: coarse) { #psx-clock { top: 244px; right: 8px; width: 128px; font-size: 11px; } }
 
 /* ---- compact PSX HUD default (HUD-01: <= 15% viewport coverage) ---- */
 .hud-compact-bar {
@@ -515,7 +517,7 @@ body:not(.psx-hud-full):not(.psx-warn-active) .hud-bl { display: none; }
 body:not(.psx-hud-full) .hud-tc { transform: translateX(-50%) scale(0.82); transform-origin: top center; }
 body:not(.psx-hud-full) #psx-minimap { top: 10px; right: 12px; width: 128px; height: 128px; }
 body:not(.psx-hud-full) #psx-clock { top: 144px; right: 12px; width: 128px; font-size: 11px; }
-body:not(.psx-hud-full).psx-sandbox-open .sb-drawer { top: 162px; }
+body:not(.psx-hud-full).psx-sandbox-open .sb-drawer { top: 174px; max-height: calc(100vh - 186px); }
 body:not(.psx-hud-full) .sb-drawer { top: 42px; }
 
 /* ---- on-foot mobile touch layout (FOOT-04) ---- */
@@ -524,7 +526,7 @@ body.on-foot #psx-touch .t-hand { display: none; }
 body.on-foot #psx-touch .t-jump { display: grid; right: 122px; bottom: 130px; width: 84px; height: 64px; border-radius: 4px; }
 body.on-foot #psx-touch .t-use { display: grid; right: 18px; bottom: 166px; width: 92px; height: 52px; border-radius: 4px; }
 
-body.psx-hud-full .sb-drawer { top: 226px; }
+body.psx-hud-full .sb-drawer { top: 234px; max-height: calc(100vh - 246px); }
 
 body.on-foot .hud-tc, body.on-foot .hud-tr, body.on-foot .hud-br, body.on-foot .hud-bl { display: none !important; }
 
@@ -532,3 +534,7 @@ body.on-foot .hud-tc, body.on-foot .hud-tr, body.on-foot .hud-br, body.on-foot .
 body.psx-hud-full:not(.psx-sandbox-open) .hud-tile-grid { display: none; }
 body.psx-open-world .hud-br { display: none; }
 #psx-live-banner { top: 108px !important; }
+
+/* ---- photo mode / replay clean capture HUD toggle ([H]) ---- */
+body.psx-photo-hide-hud #hud-root,
+body.psx-photo-hide-hud #psx-touch { display: none !important; }

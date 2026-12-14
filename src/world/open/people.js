@@ -156,12 +156,44 @@ export function walkRoute(region, from, to, off = 0) {
 }
 
 /** Point at distance s along a route, with the index of the segment it is on. */
-export function routeAt(route, s) {
-  const { pts, cum } = route;
+export function routeAt(route, s, out) {
+  const res = out || { x: 0, z: 0, i: 0 };
+  if (!route || !Array.isArray(route.pts) || route.pts.length === 0) {
+    res.x = 0; res.z = 0; res.i = 0;
+    return res;
+  }
+  const pts = route.pts;
+  const cum = Array.isArray(route.cum) ? route.cum : null;
+  if (pts.length === 1) {
+    const p0 = pts[0];
+    res.x = p0 && Number.isFinite(p0.x) ? p0.x : 0;
+    res.z = p0 && Number.isFinite(p0.z) ? p0.z : 0;
+    res.i = 0;
+    return res;
+  }
+  const maxLen = Number.isFinite(route.len) ? route.len : (cum && Number.isFinite(cum[cum.length - 1]) ? cum[cum.length - 1] : 0);
+  const safeS = Number.isFinite(s) ? Math.max(0, Math.min(maxLen, s)) : 0;
   let i = 1;
-  while (i < pts.length - 1 && cum[i] < s) i++;
-  const L = cum[i] - cum[i - 1] || 1, t = Math.max(0, Math.min(1, (s - cum[i - 1]) / L));
-  return { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t, z: pts[i - 1].z + (pts[i].z - pts[i - 1].z) * t, i };
+  if (cum) {
+    const maxIdx = Math.min(pts.length - 1, cum.length - 1);
+    while (i < maxIdx && (cum[i] || 0) < safeS) i++;
+    if (i > maxIdx) i = Math.max(1, maxIdx);
+  }
+  const p0 = pts[i - 1] || pts[0];
+  const p1 = pts[i] || p0;
+  if (!p0 || !p1) {
+    res.x = 0; res.z = 0; res.i = 0;
+    return res;
+  }
+  const c0 = cum && Number.isFinite(cum[i - 1]) ? cum[i - 1] : 0;
+  const c1 = cum && Number.isFinite(cum[i]) ? cum[i] : c0;
+  const L = (c1 - c0) || 1;
+  const rawT = (safeS - c0) / L;
+  const t = Number.isFinite(rawT) ? Math.max(0, Math.min(1, rawT)) : 0;
+  res.x = p0.x + (p1.x - p0.x) * t;
+  res.z = p0.z + (p1.z - p0.z) * t;
+  res.i = i;
+  return res;
 }
 
 // ---- places ---------------------------------------------------------------------------------
@@ -243,7 +275,22 @@ export function residentsOf(door, seed) {
   const out = [];
   for (let k = 0; k < n; k++) {
     const id = door.id * 64 + k;
-    out.push({ id, home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door }, role: ROLES[Math.floor(rng() * ROLES.length)], speed: 1.15 + rng() * 0.4, off: (rng() - 0.5) * 0.36, look: id });
+    const role = ROLES[Math.floor(rng() * ROLES.length)];
+    const propR = rng();
+    const carryProp = propR < 0.22 ? 'coffee' : propR < 0.46 ? 'bag' : 'none';
+    const hasUmbrella = rng() < 0.58;
+    const sociable = 0.25 + rng() * 0.65;
+    out.push({
+      id,
+      home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door },
+      role,
+      speed: 1.12 + rng() * 0.44,
+      off: (rng() - 0.5) * 0.36,
+      look: id,
+      carryProp,
+      hasUmbrella,
+      sociable,
+    });
   }
   return out;
 }

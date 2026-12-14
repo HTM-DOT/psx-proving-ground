@@ -143,6 +143,9 @@ import { clamp } from '../shared/math.js';
         photo.fov = camera.fov || 58;
       } else {
         photo.hideHud = false;
+        if (typeof document !== 'undefined' && document.body) {
+          document.body.classList.remove('psx-photo-hide-hud');
+        }
         if (camera) {
           camera.fov = 58;
           if (typeof camera.updateProjectionMatrix === 'function') camera.updateProjectionMatrix();
@@ -150,6 +153,15 @@ import { clamp } from '../shared/math.js';
         if (canvasEl && canvasEl.style) canvasEl.style.filter = 'none';
       }
       return photo.active;
+    }
+
+    function toggleHideHud() {
+      if (!photo.active) return false;
+      photo.hideHud = !photo.hideHud;
+      if (typeof document !== 'undefined' && document.body) {
+        document.body.classList.toggle('psx-photo-hide-hud', photo.hideHud);
+      }
+      return photo.hideHud;
     }
 
     function cyclePhotoFilter(canvasEl) {
@@ -256,6 +268,7 @@ import { clamp } from '../shared/math.js';
       photo: photo,
       PHOTO_FILTERS: PHOTO_FILTERS,
       togglePhotoMode: togglePhotoMode,
+      toggleHideHud: toggleHideHud,
       cyclePhotoFilter: cyclePhotoFilter,
       updatePhotoCamera: updatePhotoCamera,
       onPhotoMouseDrag: onPhotoMouseDrag,

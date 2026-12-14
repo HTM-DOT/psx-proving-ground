@@ -41,6 +41,7 @@ import { generateRegion } from './open/region.js';
     }
     const disposedGeos = new Set();
     const disposedMats = new Set();
+    const disposedTex = new Set();
     if (typeof group.traverse === 'function') {
       group.traverse(function (obj) {
         if (obj.geometry && typeof obj.geometry.dispose === 'function' && !disposedGeos.has(obj.geometry)) {
@@ -53,6 +54,13 @@ import { generateRegion } from './open/region.js';
             const m = list[i];
             if (m && typeof m.dispose === 'function' && !disposedMats.has(m)) {
               disposedMats.add(m);
+              for (const tk of ['map', 'emissiveMap', 'alphaMap']) {
+                const tex = m[tk];
+                if (tex && tex.userData && tex.userData.disposable && typeof tex.dispose === 'function' && !disposedTex.has(tex)) {
+                  disposedTex.add(tex);
+                  tex.dispose();
+                }
+              }
               m.dispose();
             }
           }
@@ -64,7 +72,9 @@ import { generateRegion } from './open/region.js';
   function getTiledTex(tf, key, rx, ry) {
     if (!tf || !tf[key]) return null;
     if (typeof tf.cloneTiled === 'function') {
-      return tf.cloneTiled(tf[key], rx, ry);
+      const t = tf.cloneTiled(tf[key], rx, ry);
+      if (t) t.userData = Object.assign({}, t.userData, { disposable: true });
+      return t;
     }
     return tf[key];
   }
@@ -221,6 +231,7 @@ import { generateRegion } from './open/region.js';
     const signTex = tf && typeof tf.makeSignTexture === 'function'
       ? tf.makeSignTexture(label, bgHex || '#1e2328', fgHex || '#f0ead6', accentHex || '#e8a838')
       : null;
+    if (signTex) signTex.userData = Object.assign({}, signTex.userData, { disposable: true });
     const plateShape = new THREE.Shape();
     plateShape.moveTo(-1.35, -0.58);
     plateShape.lineTo(1.35, -0.58);

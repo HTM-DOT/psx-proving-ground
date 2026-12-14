@@ -84,17 +84,80 @@ import { clamp } from '../shared/math.js';
     const decalGeo = new THREE.PlaneGeometry(0.32, 0.72);
     decalGeo.rotateX(-Math.PI * 0.5);
 
+    function makeFeatheredSkidTex() {
+      if (typeof document === 'undefined') return null;
+      const W = 32, H = 64;
+      const c = document.createElement('canvas');
+      c.width = W; c.height = H;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(W, H);
+      const d = img.data;
+      for (let y = 0; y < H; y++) {
+        const ty = y / (H - 1);
+        const endFade = Math.sin(Math.min(1, Math.max(0, ty)) * Math.PI);
+        const lenMask = Math.pow(endFade, 0.45);
+        for (let x = 0; x < W; x++) {
+          const tx = (x / (W - 1)) * 2 - 1;
+          const edgeFade = Math.max(0, 1 - Math.pow(Math.abs(tx), 2.4));
+          // Subtle longitudinal tire tread ribs
+          const rib = 0.78 + 0.22 * Math.cos(tx * Math.PI * 5);
+          const a = Math.max(0, Math.min(1, edgeFade * lenMask * rib));
+          const i = (y * W + x) * 4;
+          d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = Math.round(a * 255);
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function makeFeatheredPuddleTex() {
+      if (typeof document === 'undefined') return null;
+      const S = 64;
+      const c = document.createElement('canvas');
+      c.width = S; c.height = S;
+      const ctx = c.getContext('2d');
+      const img = ctx.createImageData(S, S);
+      const d = img.data;
+      for (let y = 0; y < S; y++) {
+        for (let x = 0; x < S; x++) {
+          const dx = (x - S * 0.5) / (S * 0.46);
+          const dy = (y - S * 0.5) / (S * 0.46);
+          const ang = Math.atan2(dy, dx);
+          const wobble = 1.0 + 0.14 * Math.sin(ang * 3 + 0.5) + 0.08 * Math.cos(ang * 5 - 1.1);
+          const r = Math.hypot(dx, dy) / wobble;
+          const a = r >= 1.0 ? 0 : Math.pow(1.0 - r * r, 1.35);
+          const i = (y * S + x) * 4;
+          d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = Math.round(a * 255);
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    const skidTex = makeFeatheredSkidTex();
+    const puddleTex = makeFeatheredPuddleTex();
+
     const skidAsphaltMat = new THREE.MeshBasicMaterial({
-      color: 0x15171a, transparent: true, opacity: 0.58, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
+      color: 0x15171a, map: skidTex, transparent: true, opacity: 0.68, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
     });
     const skidDirtMat = new THREE.MeshBasicMaterial({
-      color: 0x4a3824, transparent: true, opacity: 0.52, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
+      color: 0x4a3824, map: skidTex, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
     });
     const puddleOilMat = new THREE.MeshBasicMaterial({
-      color: 0x0c0e12, transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
+      color: 0x0c0e12, map: puddleTex, transparent: true, opacity: 0.80, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
     });
     const puddleFuelMat = new THREE.MeshBasicMaterial({
-      color: 0x3b2c1a, transparent: true, opacity: 0.62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
+      color: 0x3b2c1a, map: puddleTex, transparent: true, opacity: 0.70, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -12
     });
 
     const decals = [];

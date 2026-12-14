@@ -77,12 +77,12 @@ function drawSettlementNames(ctx, region, sizePx) {
 export function createMinimap(region, hudRoot, opts = {}) {
   const MAP_PX = 1024;
   const art = renderRegionBase(region, MAP_PX);
-  const size = opts.touch ? 90 : 150;
   const view = 700; // metres across the minimap
 
   const mini = document.createElement('canvas');
   mini.id = 'psx-minimap';
-  mini.width = mini.height = size * 2; // crisp on high-dpi screens
+  // Exact 256x256 buffer (2.0x integer scale over 128x128 CSS px on desktop; 128x128 on touch)
+  mini.width = mini.height = opts.touch ? 128 : 256;
   hudRoot.appendChild(mini);
   const mctx = mini.getContext('2d');
 
@@ -117,23 +117,24 @@ export function createMinimap(region, hudRoot, opts = {}) {
   function update(x, z, yaw) {
     last.x = x; last.z = z; last.yaw = yaw;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const moved = Math.abs(x - lastDrawnX) > 0.5 || Math.abs(z - lastDrawnZ) > 0.5 || Math.abs(yaw - lastDrawnYaw) > 0.025;
-    if (lastDrawMs >= 0 && (now - lastDrawMs < 80) && !moved) return;
-    if (lastDrawMs >= 0 && (now - lastDrawMs < 75)) return;
+    const moved = Math.abs(x - lastDrawnX) > 0.05 || Math.abs(z - lastDrawnZ) > 0.05 || Math.abs(yaw - lastDrawnYaw) > 0.002;
+    if (lastDrawMs >= 0 && !moved) return;
+    if (lastDrawMs >= 0 && (now - lastDrawMs < 15.5)) return; // smooth 60 Hz cap
     lastDrawMs = now; lastDrawnX = x; lastDrawnZ = z; lastDrawnYaw = yaw;
-    const W = mini.width, R = W / 2;
+    const W = mini.width, R = Math.round(W / 2);
     const k = W / view; // canvas px per metre
     const p = worldToMap(x, z, MAP_PX), artPerM = MAP_PX / (2 * HALF);
+    const pu = Math.round(p.u * 2) * 0.5, pv = Math.round(p.v * 2) * 0.5;
     mctx.save();
     mctx.clearRect(0, 0, W, W);
     mctx.beginPath(); mctx.arc(R, R, R - 2, 0, Math.PI * 2); mctx.clip();
     mctx.fillStyle = '#20384a'; mctx.fillRect(0, 0, W, W);
-    // heading up: rotate the world by the car's yaw around the centre
-    mctx.translate(R, R); mctx.rotate(yaw); mctx.scale(k / artPerM, k / artPerM); mctx.translate(-p.u, -p.v);
+    // heading up: rotate the world by the car's yaw around the integer centre
+    mctx.translate(R, R); mctx.rotate(yaw); mctx.scale(k / artPerM, k / artPerM); mctx.translate(-pu, -pv);
     mctx.imageSmoothingEnabled = false;
     mctx.drawImage(art, 0, 0);
     mctx.restore();
-    arrow(mctx, R, R, W * 0.06);
+    arrow(mctx, R, R, Math.round(W * 0.065));
     mctx.lineWidth = 4; mctx.strokeStyle = 'rgba(10,12,16,0.9)';
     mctx.beginPath(); mctx.arc(R, R, R - 2, 0, Math.PI * 2); mctx.stroke();
     if (!full.classList.contains('fm-hidden')) drawFull();

@@ -94,12 +94,19 @@ import { clamp, lerp } from '../shared/math.js';
         ctx.fillRect(px, py, thick, 1);
       }
     }
-    // Subtle volumetric mist glow patches between rain shafts
+    // Subtle volumetric mist glow patches between rain shafts (soft radial gradients, no hard boxes)
     for (let m = 0; m < 10; m++) {
-      const mx = (m * 41) % W;
-      const my = (m * 29) % H;
-      ctx.fillStyle = 'rgba(165,192,212,0.08)';
-      ctx.fillRect(mx, my, 22, 34);
+      const mx = (m * 41 + 11) % W;
+      const my = (m * 29 + 17) % H;
+      const rad = 16 + (m % 3) * 6;
+      const grad = ctx.createRadialGradient(mx, my, 1, mx, my, rad);
+      grad.addColorStop(0, 'rgba(175,202,222,0.12)');
+      grad.addColorStop(0.55, 'rgba(165,192,212,0.05)');
+      grad.addColorStop(1, 'rgba(165,192,212,0.0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(mx, my, rad, 0, Math.PI * 2);
+      ctx.fill();
     }
 
     const tex = new THREE.CanvasTexture(c);
@@ -191,9 +198,9 @@ import { clamp, lerp } from '../shared/math.js';
 
       for (let i = 0; i < 24; i++) {
         const cluster = new THREE.Group();
-        const cx = (rnd() - 0.5) * 1040;
+        const cx = (rnd() - 0.5) * 1920;
         const cy = 240 + rnd() * 80;
-        const cz = (rnd() - 0.5) * 1040;
+        const cz = (rnd() - 0.5) * 1920;
         cluster.position.set(cx, cy, cz);
 
         // 5-7 volumetric 3D puffs per cumulus cloud for true parallax & silhouette
@@ -217,23 +224,52 @@ import { clamp, lerp } from '../shared/math.js';
       group.add(cloudGroup);
     }
 
+    // Soft radial overhead rain-canopy texture so looking straight up never reveals a 12-gon sky hole
+    function makeOverheadRainCapTex() {
+      if (typeof document === 'undefined' || typeof THREE === 'undefined') return null;
+      const S = 64;
+      const c = document.createElement('canvas');
+      c.width = S; c.height = S;
+      const ctx = c.getContext('2d');
+      const g = ctx.createRadialGradient(S * 0.5, S * 0.5, 2, S * 0.5, S * 0.5, S * 0.5);
+      g.addColorStop(0.0, 'rgba(182,208,226,0.22)');
+      g.addColorStop(0.6, 'rgba(176,202,222,0.16)');
+      g.addColorStop(1.0, 'rgba(165,192,212,0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, S, S);
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    }
+
     // --- 2. Volumetric 3D Rain Curtains + Volumetric Wheel Spray ---
     const rainGroup = (typeof THREE !== 'undefined') ? new THREE.Group() : null;
     const rainTex = makeVolumetricRainCurtainTex();
     const rainTexFar = makeVolumetricRainCurtainTex();
     if (rainTexFar) rainTexFar.repeat.set(5, 3);
+    const rainTexOuter = rainTexFar ? rainTexFar.clone() : null;
+    if (rainTexOuter) {
+      rainTexOuter.repeat.set(7, 4);
+      rainTexOuter.needsUpdate = true;
+    }
+    const rainCapTex = makeOverheadRainCapTex();
     const rainMats = [];
+    const rainCapMats = [];
     const sprayPool = [];
 
     if (group && rainGroup && typeof THREE !== 'undefined') {
       rainGroup.name = 'VolumetricRain';
       rainGroup.visible = false;
 
-      // 3 nested open-ended volumetric rain cylinders surrounding the player for deep 3D parallax
+      // 3 nested volumetric rain cylinders with independent cloned textures + overhead caps
       const radii = [10, 22, 38];
       const heights = [26, 34, 46];
+      const texList = [rainTex, rainTexFar, rainTexOuter];
       for (let i = 0; i < radii.length; i++) {
-        const tex = i === 0 ? rainTex : rainTexFar;
+        const tex = texList[i];
         const mat = new THREE.MeshBasicMaterial({
           map: tex,
           color: 0xc2dced,
@@ -243,11 +279,27 @@ import { clamp, lerp } from '../shared/math.js';
           side: THREE.BackSide
         });
         rainMats.push({ mat: mat, tex: tex, speed: 2.8 + i * 0.8 });
-        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 12, 1, true), mat);
+        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 16, 1, true), mat);
         cyl.position.y = 0;
         // Back-to-front explicit sorting across the 3 concentric rain cylinders (outer=10, mid=11, inner=12)
         cyl.renderOrder = 10 + (radii.length - 1 - i);
         rainGroup.add(cyl);
+
+        // Overhead rain canopy disc closing the top opening cleanly
+        const capMat = new THREE.MeshBasicMaterial({
+          map: rainCapTex,
+          color: 0xc2dced,
+          transparent: true,
+          opacity: 0.28 - i * 0.05,
+          depthWrite: false,
+          side: THREE.FrontSide
+        });
+        rainCapMats.push({ mat: capMat, baseOp: 0.28 - i * 0.05 });
+        const cap = new THREE.Mesh(new THREE.CircleGeometry(radii[i] * 1.04, 16), capMat);
+        cap.rotation.x = Math.PI * 0.5;
+        cap.position.y = heights[i] * 0.5;
+        cap.renderOrder = cyl.renderOrder;
+        rainGroup.add(cap);
       }
       group.add(rainGroup);
 
@@ -329,7 +381,7 @@ import { clamp, lerp } from '../shared/math.js';
         skyR = lerp(0.62, 0.84, k); skyG = lerp(0.70, 0.46, k); skyB = lerp(0.77, 0.34, k);
         sunR = lerp(1.00, 1.00, k); sunG = lerp(0.90, 0.56, k); sunB = lerp(0.75, 0.28, k);
         sunInt = lerp(0.98, 0.84, k);
-        sunY = lerp(112, 26, k);
+        sunY = lerp(180, 26, k);
         cloudR = lerp(1.00, 1.00, k); cloudG = lerp(0.99, 0.72, k); cloudB = lerp(0.97, 0.54, k);
       } else {
         const k = (dayT - 0.5) * 2.0;
@@ -402,12 +454,12 @@ import { clamp, lerp } from '../shared/math.js';
       if (group) group.visible = true;
       applySkyPalette(dayT, state.rainIntensity);
 
-      // Drift volumetric 3D clouds & wrap toroidally around camera (radius ±520 m)
+      // Drift volumetric 3D clouds & wrap toroidally beyond fogNear (radius ±960 m)
       const windBoost = 1.0 + state.rainIntensity * 2.2;
       const camX = camera ? camera.position.x : (playerSim ? playerSim.pos.x : 0);
       const camZ = camera ? camera.position.z : (playerSim ? playerSim.pos.z : 0);
-      const CLOUD_R = 520;
-      const CLOUD_SPAN = 1040;
+      const CLOUD_R = 960;
+      const CLOUD_SPAN = 1920;
       for (let i = 0; i < cloudClusters.length; i++) {
         const cl = cloudClusters[i];
         cl.group.position.x += cl.speedX * windBoost * stepDt;
@@ -441,6 +493,9 @@ import { clamp, lerp } from '../shared/math.js';
               rm.tex.offset.x = (rm.tex.offset.x - stepDt * 0.25) % 1.0;
             }
             rm.mat.opacity = (0.44 - i * 0.08) * state.rainIntensity;
+          }
+          for (let i = 0; i < rainCapMats.length; i++) {
+            rainCapMats[i].mat.opacity = rainCapMats[i].baseOp * state.rainIntensity;
           }
         }
       }

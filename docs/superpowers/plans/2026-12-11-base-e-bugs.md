@@ -1,5 +1,7 @@
 # Base do projeto e limpa de bugs — Implementation Plan
 
+> **Status (2026-12-13):** Concluído e consolidado no repositório (ES modules `.js` + JSDoc/`checkJs`, inglês unificado, builds Vite/itch.io e correções pós-auditoria Ondas 1–4).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn `reference/grouder.html` into a Vite project with one ES module per original module, English text, lint/typecheck/tests, an itch.io-ready build, and zero known bugs, without changing how the game looks or drives.

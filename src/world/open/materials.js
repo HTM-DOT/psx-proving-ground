@@ -181,31 +181,75 @@ export function paintMultiLaneAsphalt(kind = 'avenue', size = 256) {
 /** Leaf-cluster foliage texture for rural trees and hedges (tinted by vertex/instance color). */
 export function paintFoliage(size = 64) {
   const img = newImg(size, size);
+  // Paint seamless leafy RGB across the full tile so mipmaps never bleed black into cutout edges
   weathered(img, [168, 184, 152], 0.28, 0.14, 131);
   applyDirectionalRelief(img, 1.1, 4, 3, 132);
-  for (let k = 0; k < size * size / 24; k++) {
+  for (let k = 0; k < size * size / 20; k++) {
     const cx = Math.floor(hashi(k, 1, 133) * size), cy = Math.floor(hashi(k, 2, 133) * size);
     const r = 1 + Math.floor(hashi(k, 3, 133) * 2.5);
     const lit = hashi(k, 4, 133) > 0.45;
-    const col = lit ? [220, 232, 198] : [96, 114, 86];
+    const col = lit ? [224, 236, 200] : [92, 112, 82];
     for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) {
-      if (dx * dx + dy * dy <= r * r) setPx(img, cx + dx, cy + dy, col, 0.45);
+      if (dx * dx + dy * dy <= r * r) setPx(img, cx + dx, cy + dy, col, 0.48);
+    }
+  }
+  // Carve an organic leafy tree-crown alpha silhouette (transparent corners & edges for LOD1 quads)
+  const d = img.data;
+  for (let y = 0; y < size; y++) {
+    const ny = (y + 0.5) / size; // 0 = top of crown (v=1), 1 = base (v=0)
+    // Tapered organic multi-tiered canopy width + narrow trunk stub at the base
+    let halfW;
+    if (ny < 0.06) {
+      halfW = 0;
+    } else if (ny < 0.84) {
+      const t = (ny - 0.06) / 0.78;
+      // Wide leafy dome peaking around mid-lower crown with organic bough lobes
+      const dome = Math.sin(Math.pow(t, 0.72) * Math.PI);
+      const bough = 0.09 * Math.sin(ny * Math.PI * 7.0);
+      halfW = Math.max(0.08, 0.44 * dome + bough + 0.05);
+    } else {
+      // Narrow trunk base at bottom of quad
+      halfW = 0.09;
+    }
+    for (let x = 0; x < size; x++) {
+      const nx = Math.abs((x + 0.5) / size - 0.5);
+      const jitter = (tileFbm(x, y, size, 8, 2, 137) - 0.5) * 0.14;
+      const inside = nx <= (halfW + (ny < 0.84 ? jitter : 0));
+      const idx = (y * size + x) * 4;
+      d[idx + 3] = inside ? 255 : 0;
     }
   }
   return img;
 }
 
-/** Seamless coastal water ripples with PSX specular glints. */
-export function paintWater(size = 128) {
+/** Seamless coastal water with multi-frequency cross-swell and organic PSX glints (no wallpaper grid). */
+export function paintWater(size = 256) {
   const img = newImg(size, size);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const n1 = tileFbm(x, y, size, 4, 3, 141);
-    const wave = Math.sin((y / size) * Math.PI * 2 * 6 + n1 * 5.2) * 0.5 + 0.5;
-    const k = 0.76 + 0.34 * wave + (n1 - 0.5) * 0.2;
-    setPx(img, x, y, shade([54, 108, 136], k));
-    if (wave > 0.88 && n1 > 0.54) setPx(img, x, y, [176, 212, 224], 0.45);
+  const TAU = Math.PI * 2;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const n1 = tileFbm(x, y, size, 3, 4, 141);
+      const n2 = tileFbm(x, y, size, 7, 3, 149);
+      const warp = (n1 - 0.5) * 1.45 + (n2 - 0.5) * 0.55;
+      // Three non-axis-aligned periodic swell directions eliminate visible tiling bands
+      const w1 = Math.sin((v * 5 + u * 2) * TAU + warp * 3.2) * 0.5 + 0.5;
+      const w2 = Math.sin((v * 3 - u * 4) * TAU + warp * 2.4 + 1.3) * 0.5 + 0.5;
+      const w3 = Math.sin((v * 9 + u * 6) * TAU - warp * 2.1 + 0.7) * 0.5 + 0.5;
+      const swell = w1 * 0.48 + w2 * 0.34 + w3 * 0.18;
+      const depthMod = (n1 - 0.5) * 0.30 + (n2 - 0.5) * 0.14;
+      const k = 0.72 + 0.34 * swell + depthMod;
+      setPx(img, x, y, shade([46, 98, 128], k));
+      if (swell > 0.80 && n2 > 0.58) {
+        const gA = Math.min(0.42, (swell - 0.80) * 2.1);
+        setPx(img, x, y, [186, 218, 232], gA);
+      } else if (swell < 0.22 && n1 < 0.44) {
+        setPx(img, x, y, [26, 62, 86], 0.28);
+      }
+    }
   }
-  applyDirectionalRelief(img, 0.65, 6, 3, 142);
+  applyDirectionalRelief(img, 0.42, 6, 3, 142);
   return img;
 }
 
@@ -251,70 +295,154 @@ function windowAt(img, x, y, w, h, c, lit, panes) {
   rect(img, x - 2, y + h + 3, w + 4, 1, shade(rgb(c.wall), 0.72));
 }
 
-/** One building bay (one storey tall, one window wide). Tiles left-right and up-down. */
-export function paintFacade(kind, size = 64) {
+/** One building bay (1 storey = 3.2 m tall, 128x128 crisp PSX architectural detail). */
+export function paintFacade(kind, size = 128) {
   const c = FACADE[kind] || FACADE.office;
-  const img = newImg(size, size), s = size / 64, wall = rgb(c.wall);
-  weathered(img, wall, kind === 'glass' ? 0.1 : 0.18, 0.1, kind.length * 31);
-  if (kind !== 'glass') applyDirectionalRelief(img, 0.55, 4, 3, kind.length * 47 + 3);
-  const S = (v) => Math.round(v * s);
-  if (kind === 'glass') { // curtain wall: tall tinted panes, bevelled mullions, architectural spandrel
-    for (let j = 0; j < S(50); j++) {
-      const sky = 1.22 - 0.44 * (j / S(50));
-      rect(img, 0, S(2) + j, size, 1, shade(rgb(c.glass), sky));
+  const img = newImg(size, size), s = size / 128, wall = rgb(c.wall);
+  weathered(img, wall, kind === 'glass' ? 0.08 : 0.16, 0.09, kind.length * 31);
+  if (kind !== 'glass') applyDirectionalRelief(img, 0.5, 4, 3, kind.length * 47 + 3);
+  const S = (v) => Math.max(1, Math.round(v * s));
+  if (kind === 'glass') {
+    // Modern PSX curtain wall (1 storey tall, 2 wide glazing bays, anodized mullions, interior depth)
+    const glassC = rgb(c.glass);
+    const frameC = rgb(c.frame);
+    const spandrelTop = S(98);
+    for (let j = S(4); j < spandrelTop; j++) {
+      const t = (j - S(4)) / Math.max(1, spandrelTop - S(4));
+      const sky = 1.24 - 0.50 * t + 0.12 * Math.exp(-Math.pow((t - 0.35) / 0.18, 2));
+      for (let x = 0; x < size; x++) {
+        const bayShift = (x < size / 2) ? 0.03 : -0.02;
+        const n = (tileFbm(x, j, size, 6, 2, 71) - 0.5) * 0.08;
+        setPx(img, x, j, shade(glassC, sky + bayShift + n));
+      }
     }
-    // subtle interior ceiling/blind depth bands without a repetitive lit rectangle
-    for (let j = S(6); j < S(46); j += S(8)) rect(img, 0, j, size, 1, shade(rgb(c.glass), 0.82), 0.45);
-    rect(img, 0, S(52), size, S(12), shade(wall, 0.88));
-    rect(img, 0, S(52), size, 1, shade(wall, 1.35));
-    rect(img, 0, S(57), size, 1, shade(wall, 0.65));
-    for (const mx of [S(15), S(47)]) {
-      rect(img, mx, 0, S(2), size, rgb(c.frame));
-      rect(img, mx + S(2), 0, 1, size, shade(rgb(c.frame), 1.65));
+    // Subtle recessed ceiling grid & blind bands behind glass
+    for (let j = S(10); j < S(36); j += S(6)) rect(img, 0, j, size, 1, shade(glassC, 0.72), 0.38);
+    rect(img, 0, S(44), size, S(2), shade(frameC, 1.15), 0.85); // transom bar
+    rect(img, 0, S(46), size, 1, shade(frameC, 1.55), 0.65);
+    // Diagonal sky/cloud specular reflection streaks
+    for (let j = S(4); j < spandrelTop; j++) {
+      const rx1 = (S(14) + Math.floor(j * 0.65)) % size;
+      const rx2 = (S(76) + Math.floor(j * 0.65)) % size;
+      setPx(img, rx1, j, [224, 238, 248], 0.30);
+      setPx(img, rx1 + 1, j, [224, 238, 248], 0.18);
+      setPx(img, rx1 + 2, j, [224, 238, 248], 0.10);
+      setPx(img, rx2, j, [224, 238, 248], 0.24);
+      setPx(img, rx2 + 1, j, [224, 238, 248], 0.12);
     }
-    for (let j = 0; j < S(50); j++) {
-      const rx = S(6) + Math.floor(j * 0.65);
-      setPx(img, rx, S(2) + j, [230, 238, 245], 0.28);
-      setPx(img, rx + 1, S(2) + j, [230, 238, 245], 0.14);
-      setPx(img, rx + S(32), S(2) + j, [230, 238, 245], 0.28);
+    // Brushed metallic spandrel panel between floors
+    rect(img, 0, spandrelTop, size, size - spandrelTop, shade(wall, 0.86));
+    for (let j = spandrelTop + S(4); j < size - S(2); j += S(4)) rect(img, 0, j, size, 1, shade(wall, 0.74), 0.45);
+    rect(img, 0, spandrelTop, size, S(2), shade(wall, 1.38));
+    rect(img, 0, size - S(2), size, S(2), shade(wall, 0.58));
+    rect(img, 0, 0, size, S(4), frameC);
+    // Vertical anodized aluminum mullions
+    for (const mx of [0, S(62), size - S(3)]) {
+      rect(img, mx, 0, S(3), size, frameC);
+      rect(img, mx + S(3), 0, 1, size, shade(frameC, 1.75), 0.8);
+    }
+    for (const mx of [S(31), S(94)]) {
+      rect(img, mx, S(4), S(2), spandrelTop - S(4), shade(frameC, 1.1));
     }
   } else if (kind === 'office' || kind === 'office-lit') {
-    // 2x2 architectural bay grid with varied lit/dark windows and spandrel ledges
+    // 1 storey vertically (3.2 m) x 2 architectural window bays horizontally; daytime glass is realistic dark reflective (no noon checkerboard)
     const half = size >> 1;
-    for (let row = 0; row < 2; row++) {
-      const y0 = row * half;
-      rect(img, 0, y0 + half - S(4), size, S(4), shade(wall, 0.82)); // floor spandrel
-      rect(img, 0, y0 + half - S(4), size, 1, shade(wall, 1.2));
-      rect(img, 0, y0 + half - 1, size, 1, shade(wall, 0.65));
-      for (let col = 0; col < 2; col++) {
-        const x0 = col * half;
-        const isLit = kind === 'office-lit' && ((row + col) % 2 === 0 || hashi(col + 3, row + 7, 19) > 0.62);
-        windowAt(img, x0 + S(5), y0 + S(6), half - S(10), half - S(15), c, isLit, false);
-        rect(img, x0 + (half >> 1), y0 + S(6), 1, half - S(15), rgb(c.frame));
+    // Masonry course lines & subtle pilasters
+    for (let j = 0; j < size; j += S(12)) rect(img, 0, j, size, 1, shade(wall, 0.90), 0.32);
+    // Upper lintel & lower floor spandrel cornice
+    rect(img, 0, 0, size, S(12), shade(wall, 0.88));
+    rect(img, 0, S(12), size, S(2), shade(wall, 0.68));
+    rect(img, 0, size - S(16), size, S(16), shade(wall, 0.82));
+    rect(img, 0, size - S(16), size, S(2), shade(wall, 1.22));
+    rect(img, 0, size - S(2), size, S(2), shade(wall, 0.64));
+    // Two tall 1-storey windows (~1.95 m tall) with frames, vertical mullions, sills & subtle reflections
+    const winY = S(22), winH = S(76), winW = half - S(16);
+    for (let col = 0; col < 2; col++) {
+      const x0 = col * half + S(8);
+      windowAt(img, x0, winY, winW, winH, c, false, false);
+      // Center vertical mullion + upper transom bar
+      rect(img, x0 + (winW >> 1), winY, S(2), winH, rgb(c.frame));
+      rect(img, x0, winY + S(22), winW, S(2), rgb(c.frame));
+      // Subtle interior venetian blind hint in upper third of pane
+      for (let bj = winY + S(4); bj < winY + S(20); bj += S(4)) {
+        rect(img, x0 + S(2), bj, winW - S(4), 1, shade(rgb(c.glass), 1.32), 0.28);
       }
     }
   } else if (kind === 'house' || kind === 'siding') {
-    for (let j = 0; j < size; j += S(6)) {
-      rect(img, 0, j, size, 1, shade(wall, 0.84)); // siding board shadow
-      rect(img, 0, j + 1, size, 1, shade(wall, 1.08), 0.5); // lit lip
+    // Crisp clapboard siding boards
+    const boardH = S(10);
+    for (let j = 0; j < size; j += boardH) {
+      rect(img, 0, j, size, S(2), shade(wall, 0.82));
+      rect(img, 0, j + S(2), size, 1, shade(wall, 1.10), 0.55);
     }
-    if (kind === 'siding') return img; // plain clapboard (garages)
-    windowAt(img, S(20), S(16), S(24), S(26), c, false, true);
-    rect(img, S(14), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); rect(img, S(46), S(15), S(4), S(28), shade(rgb('#5a6e5a'), 1)); // shutters
+    if (kind === 'siding') return img; // plain clapboard (garages & gables)
+    // 1-storey residential window with neutral slate louvered shutters (immune to SIDING vertexColor tint corruption)
+    const wx = S(38), wy = S(26), ww = S(52), wh = S(62);
+    windowAt(img, wx, wy, ww, wh, c, false, true);
+    const shCol = [68, 72, 76]; // neutral charcoal-slate so vertexColors siding never turns shutters neon
+    for (const sx of [wx - S(14), wx + ww + S(4)]) {
+      rect(img, sx, wy - S(2), S(10), wh + S(4), shCol);
+      rect(img, sx, wy - S(2), S(10), 1, shade(shCol, 1.25));
+      rect(img, sx, wy + wh + S(1), S(10), 1, shade(shCol, 0.65));
+      for (let lj = wy + S(2); lj < wy + wh - S(2); lj += S(5)) {
+        rect(img, sx + S(2), lj, S(6), S(2), shade(shCol, 0.72));
+        rect(img, sx + S(2), lj + S(2), S(6), 1, shade(shCol, 1.18), 0.5);
+      }
+    }
   } else if (kind === 'metal') { // corrugated sheet: 16 ridges, lit on one side
     for (let x = 0; x < size; x++) {
       const k = 0.82 + 0.3 * Math.sin((x / size) * Math.PI * 2 * 16);
       for (let y = 0; y < size; y++) setPx(img, x, y, shade(wall, k), 0.6);
     }
-    for (let x = 0; x < size; x += S(16)) for (let y = S(4); y < size; y += S(10)) setPx(img, x + S(2), y, [70, 72, 76], 0.9); // rivets
+    for (let x = 0; x < size; x += S(32)) for (let y = S(8); y < size; y += S(20)) setPx(img, x + S(4), y, [70, 72, 76], 0.9);
   } else if (kind === 'wood') { // barn planks with gaps and a trim board
-    const pw = S(8);
+    const pw = S(16);
     for (let x = 0; x < size; x += pw) {
-      rect(img, x, 0, 1, size, shade(wall, 0.55));
+      rect(img, x, 0, S(2), size, shade(wall, 0.55));
       const k = 0.9 + hashi(x, 0, 41) * 0.22;
-      for (let y = 0; y < size; y++) for (let i = 1; i < pw; i++) setPx(img, x + i, y, shade(wall, k * (0.95 + 0.1 * Math.sin((y + x * 7) * 0.35))), 0.5);
+      for (let y = 0; y < size; y++) for (let i = S(2); i < pw; i++) setPx(img, x + i, y, shade(wall, k * (0.95 + 0.1 * Math.sin((y + x * 7) * 0.25))), 0.5);
     }
-    rect(img, 0, 0, size, S(3), [232, 226, 214]); rect(img, 0, S(3), size, 1, shade(wall, 0.5));
+    rect(img, 0, 0, size, S(6), [232, 226, 214]); rect(img, 0, S(6), size, S(2), shade(wall, 0.5));
+  }
+  return img;
+}
+
+/** Night-only emissive window mask matching paintFacade(kind, 128); black on walls/frames so only lit windows glow at dusk/night. */
+export function paintFacadeEmissive(kind, size = 128) {
+  const img = newImg(size, size);
+  const s = size / 128;
+  const S = (v) => Math.max(1, Math.round(v * s));
+  // Fill pure opaque black
+  for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+  if (kind === 'glass') {
+    // Only right bay softly lit with horizontal ceiling/blind stripes
+    const x0 = S(66), w = S(56), y0 = S(10), h = S(84);
+    for (let j = 0; j < h; j++) {
+      const warm = 0.72 + 0.28 * (j / h);
+      const blind = (j % S(8) < S(2)) ? 0.65 : 1.0;
+      rect(img, x0, y0 + j, w, 1, shade([210, 228, 255], warm * blind));
+    }
+    rect(img, x0, S(44), w, S(3), [0, 0, 0]);
+    rect(img, S(94), y0, S(2), h, [0, 0, 0]);
+  } else if (kind === 'office' || kind === 'office-lit') {
+    // One of the two bays warmly lit at night (subtle organic blind lines)
+    const half = size >> 1;
+    const x0 = S(8), winY = S(22), winH = S(76), winW = half - S(16);
+    for (let j = 0; j < winH; j++) {
+      const grad = 0.78 + 0.22 * (j / winH);
+      const blind = (j % S(6) < S(2)) ? 0.78 : 1.0;
+      rect(img, x0 + S(2), winY + j, winW - S(4), 1, shade([255, 224, 152], grad * blind));
+    }
+    rect(img, x0 + (winW >> 1), winY, S(2), winH, [0, 0, 0]);
+    rect(img, x0, winY + S(22), winW, S(2), [0, 0, 0]);
+  } else if (kind === 'house') {
+    const wx = S(38), wy = S(26), ww = S(52), wh = S(62);
+    for (let j = 0; j < wh; j++) {
+      const grad = 0.76 + 0.24 * (j / wh);
+      rect(img, wx + S(2), wy + j, ww - S(4), 1, shade([255, 228, 158], grad));
+    }
+    rect(img, wx + (ww >> 1), wy, S(2), wh, [0, 0, 0]);
+    rect(img, wx, wy + (wh >> 1), ww, S(2), [0, 0, 0]);
   }
   return img;
 }
@@ -332,24 +460,40 @@ export function paintRoof(size = 128) {
   return img;
 }
 
-/** Sidewalk slabs, 1.5 m square at 64 px: joints, chips, gum and stains, seamless. */
-export function paintSidewalk(size = 64) {
+/** 2x2 grid of weathered sidewalk concrete slabs (3.0 m tile at 128 px): varied per-slab tone, subtle joints & aggregate. */
+export function paintSidewalk(size = 128) {
   const img = newImg(size, size);
-  weathered(img, [176, 174, 168], 0.22, 0.16, 41);
-  applyDirectionalRelief(img, 0.65, 4, 3, 45);
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // darker slab edges, a lit top-left lip
-    if (x === 0 || y === 0) setPx(img, x, y, [92, 90, 86], 0.85);
-    else if (x === 1 || y === 1) setPx(img, x, y, [206, 204, 198], 0.5);
+  const half = size >> 1;
+  weathered(img, [176, 174, 168], 0.18, 0.14, 41);
+  // Subtle per-slab tonal variation across the 4 slabs so repetition disappears
+  const slabTone = [1.03, 0.96, 0.98, 1.02];
+  for (let y = 0; y < size; y++) {
+    const sy = y < half ? 0 : 1;
+    for (let x = 0; x < size; x++) {
+      const sx = x < half ? 0 : 1;
+      const k = slabTone[sy * 2 + sx];
+      const i = (y * size + x) * 4;
+      img.data[i] = Math.min(255, img.data[i] * k);
+      img.data[i + 1] = Math.min(255, img.data[i + 1] * k);
+      img.data[i + 2] = Math.min(255, img.data[i + 2] * k);
+    }
   }
-  for (let k = 0; k < 26; k++) { // gum spots and grit
+  applyDirectionalRelief(img, 0.55, 5, 3, 45);
+  // Expansion joints at 0 and half, with subtle bevelled lip
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const onJoint = (x === 0 || y === 0 || x === half || y === half);
+    const onLip = (x === 1 || y === 1 || x === half + 1 || y === half + 1);
+    if (onJoint) setPx(img, x, y, [96, 94, 90], 0.80);
+    else if (onLip) setPx(img, x, y, [206, 204, 198], 0.42);
+  }
+  for (let k = 0; k < 64; k++) { // subtle mineral grit & aggregate flecks
     const x = Math.floor(hashi(k, 1, 42) * size), y = Math.floor(hashi(k, 2, 42) * size);
-    setPx(img, x, y, hashi(k, 3, 42) > 0.5 ? [70, 68, 66] : [214, 212, 206], 0.6);
+    setPx(img, x, y, hashi(k, 3, 42) > 0.5 ? [96, 94, 90] : [214, 212, 206], 0.42);
   }
-  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // water stains
-    const n = tileFbm(x, y, size, 2, 3, 43);
-    if (n > 0.6) setPx(img, x, y, [120, 116, 110], Math.min(0.3, (n - 0.6) * 1.8));
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { // soft organic rainwater staining
+    const n = tileFbm(x, y, size, 3, 3, 43);
+    if (n > 0.62) setPx(img, x, y, [126, 122, 116], Math.min(0.24, (n - 0.62) * 1.4));
   }
-  for (let j = 0; j < 9; j++) setPx(img, 20 + j, 30 + Math.round(Math.sin(j) * 1.5), [100, 98, 94], 0.7); // a crack
   return img;
 }
 
@@ -369,6 +513,26 @@ export function paintGrime(size = 32) {
   return img;
 }
 
+/** Metallic-flake car body texture for parked cars (tinted by vertex color). */
+export function paintParkedCar(size = 128) {
+  const img = newImg(size, size);
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const skyGlow = v < 0.36 ? (1 - v / 0.36) * 20 : 0;
+    const midBand = Math.exp(-Math.pow((v - 0.45) / 0.10, 2)) * -14;
+    const rocker = v > 0.76 ? Math.pow((v - 0.76) / 0.24, 1.4) * -36 : 0;
+    for (let x = 0; x < size; x++) {
+      const flake = (hashi(x, y, 607) - 0.5) * 10;
+      const n = (tileFbm(x, y, size, 4, 2, 613) - 0.5) * 8;
+      let lum = 216 + skyGlow + midBand + rocker + flake + n;
+      if (y === (size >> 1) - 1 || x === (size >> 1) - 1) lum *= 0.55;
+      else if (y === (size >> 1) || x === (size >> 1)) lum += 14;
+      setPx(img, x, y, shade([lum, lum + 1, lum + 3], 1));
+    }
+  }
+  return img;
+}
+
 /** Shop types in storefront-atlas order: slot k holds two window bays for that kind of shop. */
 export const STOREFRONT_SLOTS = ['diner', 'grocery', 'pharmacy', 'laundry', 'hardware', 'barber', 'bar', 'video', 'books', 'cafe'];
 
@@ -378,18 +542,40 @@ export const STOREFRONT_SLOTS = ['diner', 'grocery', 'pharmacy', 'laundry', 'har
  * neighbouring bays never repeat one picture.
  */
 export function paintStorefrontAtlas() {
-  const img = newImg(128, 1024);
+  const img = newImg(256, 2048);
   const BACK = {
     diner: [224, 196, 150], grocery: [232, 228, 206], pharmacy: [236, 242, 242], laundry: [222, 234, 240], hardware: [214, 202, 172],
     barber: [218, 208, 188], bar: [78, 50, 38], video: [92, 78, 140], books: [214, 182, 120], cafe: [226, 200, 160],
   };
   const pal = [[180, 60, 50], [60, 110, 170], [220, 200, 90], [80, 150, 90], [230, 230, 220], [200, 120, 60], [140, 70, 140]];
+  const FONT3X5 = {
+    O: ['111', '101', '101', '101', '111'],
+    P: ['111', '101', '111', '100', '100'],
+    E: ['111', '100', '110', '100', '111'],
+    N: ['101', '111', '111', '101', '101'],
+    S: ['111', '100', '111', '001', '111'],
+    A: ['010', '101', '111', '101', '101'],
+    L: ['100', '100', '100', '100', '111'],
+  };
   STOREFRONT_SLOTS.forEach((type, slot) => {
     for (let v = 0; v < 2; v++) {
-      const ox = v * 64, oy = slot * 64, seed = slot * 7 + v;
-      const R = (x, y, w, h, c, a = 1) => rect(img, ox + x, oy + y, w, h, c, a);
-      const P = (x, y, c, a = 1) => setPx(img, ox + x, oy + y, c, a);
-      const disc = (cx, cy, r, c, a = 1) => { for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) if (i * i + j * j <= r * r + r * 0.6) P(cx + i, cy + j, c, a); };
+      const ox = v * 128, oy = slot * 128, seed = slot * 7 + v;
+      // Scale logical 64x64 layout cleanly into 128x128 cell with 2x pixel density
+      const R = (x, y, w, h, c, a = 1) => rect(img, ox + Math.round(x * 2), oy + Math.round(y * 2), Math.max(1, Math.round(w * 2)), Math.max(1, Math.round(h * 2)), c, a);
+      const P = (x, y, c, a = 1) => rect(img, ox + Math.round(x * 2), oy + Math.round(y * 2), 2, 2, c, a);
+      const drawWord = (word, sx, sy, c, scale = 2) => {
+        for (let ci = 0; ci < word.length; ci++) {
+          const g = FONT3X5[word[ci]];
+          if (!g) continue;
+          for (let gy = 0; gy < 5; gy++) for (let gx = 0; gx < 3; gx++) {
+            if (g[gy][gx] === '1') rect(img, ox + sx + ci * 4 * scale + gx * scale, oy + sy + gy * scale, scale, scale, c);
+          }
+        }
+      };
+      const disc = (cx, cy, r, c, a = 1) => {
+        const cr = r * 2, ccx = ox + Math.round(cx * 2), ccy = oy + Math.round(cy * 2);
+        for (let j = -cr; j <= cr; j++) for (let i = -cr; i <= cr; i++) if (i * i + j * j <= cr * cr + cr * 0.5) setPx(img, ccx + i, ccy + j, c, a);
+      };
       const h = (a, b) => hashi(a, b, 900 + seed);
       R(0, 0, 64, 64, [52, 50, 48]);
       const back = BACK[type];
@@ -404,10 +590,10 @@ export function paintStorefrontAtlas() {
         } else {
           for (const x of [5, 34]) { R(x, 28, 4, 18, [168, 38, 34]); R(x + 19, 28, 4, 18, [168, 38, 34]); R(x + 6, 34, 11, 2, [236, 236, 228]); R(x + 10, 36, 2, 10, [120, 120, 120]); R(x + 9, 32, 2, 2, [230, 200, 80]); R(x + 13, 32, 2, 2, [200, 80, 60]); }
           for (let x = 3; x < 61; x++) if (((x >> 2) + (x > 30 ? 1 : 0)) % 2) R(x, 47, 1, 5, [238, 236, 226]); else R(x, 47, 1, 5, [40, 40, 44]); // checker floor
-          // neon OPEN on the glass
-          const n = [255, 70, 80];
-          R(18, 13, 28, 1, n); R(18, 20, 28, 1, n); R(18, 13, 1, 8, n); R(45, 13, 1, 8, n);
-          for (const x of [21, 27, 33, 39]) R(x, 15, 4, 4, n, 0.85);
+          // crisp neon OPEN sign on the glass
+          const n = [255, 74, 86];
+          R(18, 12, 28, 1, n); R(18, 21, 28, 1, n); R(18, 12, 1, 10, n); R(45, 12, 1, 10, n);
+          drawWord('OPEN', 46, 29, [255, 224, 210], 2);
         }
       } else if (type === 'grocery') {
         for (let r = 0; r < 3; r++) { const y = 18 + r * 6; R(3, y, 58, 1, [120, 100, 80]); for (let x = 4; x < 60; x += 2) R(x, y - 4, 2, 4, shade(pal[Math.floor(h(x, r) * 7)], 0.85 + h(r, x) * 0.25)); }
@@ -416,7 +602,7 @@ export function paintStorefrontAtlas() {
           R(x, 40, 13, 7, [132, 96, 60]); R(x, 40, 13, 1, [170, 130, 90]);
           for (let i = 0; i < 6; i++) disc(x + 2 + i * 2, 38 + (i % 2), 1, shade(c, 0.85 + h(b, i) * 0.3));
         }
-        if (v === 1) { R(36, 12, 22, 11, [210, 30, 30]); for (const x of [39, 44, 49, 53]) R(x, 15, 3, 5, [250, 246, 236]); } // SALE poster
+        if (v === 1) { R(35, 11, 24, 12, [210, 30, 30]); drawWord('SALE', 78, 28, [250, 246, 236], 2); } // SALE poster
       } else if (type === 'pharmacy') {
         for (let r = 0; r < 4; r++) { const y = 17 + r * 7; R(3, y, 58, 1, [200, 204, 206]); for (let x = 4; x < 60; x += 3) R(x, y - 5, 2, 5, shade([[180, 210, 230], [240, 200, 210], [250, 250, 250], [190, 230, 190]][Math.floor(h(x, r) * 4)], 0.9 + h(r, x) * 0.15)); }
         R(3, 44, 58, 3, [220, 226, 230]);
@@ -611,10 +797,11 @@ function texFromImg(img, repeat) {
 /** @param {any} tf texture factory from psx_pipeline, or null in headless tests */
 export function createOpenMaterials(tf) {
   const vc = { vertexColors: true };
-  const facade = (kind) => texFromImg(paintFacade(kind, 64), true);
+  const facade = (kind) => texFromImg(paintFacade(kind, 128), true);
+  const facadeEmissive = (kind) => texFromImg(paintFacadeEmissive(kind, 128), true);
   const propsTex = texFromImg(paintProps(64), true);
-  const waterTex = texFromImg(paintWater(128), true);
-  if (waterTex) waterTex.repeat.set(140, 140);
+  const waterTex = texFromImg(paintWater(256), true);
+  if (waterTex) waterTex.repeat.set(70, 70);
   const mats = {
     terrain: makeMat({ map: texFromImg(paintGround(256), true), ...vc }),
     // the same asphalt (lanes, edge lines, wear) as the other maps' roads
@@ -624,25 +811,34 @@ export function createOpenMaterials(tf) {
     // tinted to the road asphalt's average tone (~59 grey); 0x909094 left every crossing a dark patch
     junction: makeMat({ map: texFromImg(paintPlainAsphalt(256), true), color: 0xc0c0c2, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
     dirtRoad: makeMat({ map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    glass: makeMat({ map: facade('glass'), ...vc }),
-    office: makeMat({ map: facade('office-lit'), ...vc }),
-    house: makeMat({ map: facade('house'), ...vc }),
+    glass: makeMat({ map: facade('glass'), emissiveMap: facadeEmissive('glass'), emissive: 0x000000, ...vc }),
+    office: makeMat({ map: facade('office'), emissiveMap: facadeEmissive('office'), emissive: 0x000000, ...vc }),
+    house: makeMat({ map: facade('house'), emissiveMap: facadeEmissive('house'), emissive: 0x000000, ...vc }),
     siding: makeMat({ map: facade('siding'), ...vc }),
     metal: makeMat({ map: facade('metal'), ...vc }),
     wood: makeMat({ map: facade('wood'), ...vc }),
     concrete: makeMat({ map: texFromImg(paintConcrete(128), true), ...vc }),
-    roof: makeMat({ map: texFromImg(paintRoof(128), true), ...vc }),
+    roof: makeMat({ map: texFromImg(paintRoof(128), true), ...vc, side: THREE.DoubleSide }),
     props: makeMat({ map: propsTex, ...vc }),
-    foliage: makeMat({ map: texFromImg(paintFoliage(64), true), ...vc, side: THREE.DoubleSide }),
+    foliage: makeMat({ map: texFromImg(paintFoliage(64), false), ...vc, alphaTest: 0.5, side: THREE.DoubleSide }),
     lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08 }),
     water: makeMat({ map: waterTex, color: 0xffffff, transparent: true, opacity: 0.86, depthWrite: false }),
   };
-  mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(64), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  mats.sidewalk = makeMat({ map: texFromImg(paintSidewalk(128), true), ...vc, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   mats.paint = makeMat({ map: texFromImg(paintPaint(32), true), ...vc, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   mats.street = makeMat({ map: texFromImg(paintGrime(32), true), ...vc });
-  // atlas: repeats across (u) inside one shop type's row; rows never bleed into each other (no mipmaps)
+  mats.parkedCar = makeMat({ map: (tf && tf.metalBody) ? tf.metalBody : texFromImg(paintParkedCar(128), true), ...vc });
+  mats.manhole = makeMat({ map: propsTex, ...vc, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  // 128x128 per-cell storefront atlas with mipmaps + anisotropy: 4 so grazing views stay crisp
   const shopTex = texFromImg(paintStorefrontAtlas(), true);
-  if (shopTex) { shopTex.wrapT = THREE.ClampToEdgeWrapping; shopTex.generateMipmaps = false; shopTex.minFilter = THREE.NearestFilter; shopTex.anisotropy = 1; }
+  if (shopTex) {
+    const p = registry.PSXPipeline;
+    const maxAniso = (p && typeof p.getMaxAnisotropy === 'function') ? p.getMaxAnisotropy() : 4;
+    shopTex.wrapT = THREE.ClampToEdgeWrapping;
+    shopTex.generateMipmaps = true;
+    shopTex.minFilter = THREE.LinearMipmapLinearFilter;
+    shopTex.anisotropy = Math.min(4, maxAniso);
+  }
   const facadeOverlayOffset = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 };
   mats.storefront = makeMat({ map: shopTex, ...vc, emissive: 0x2a2010, ...facadeOverlayOffset });
   mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), ...vc, emissive: 0x1a140a, ...facadeOverlayOffset });
@@ -667,7 +863,11 @@ export function createOpenMaterials(tf) {
     return signs.get(label);
   };
   mats.dispose = () => {
-    for (const m of Object.values(mats)) if (m && m.isMaterial) { if (m.map && own.has(m.map)) { own.delete(m.map); m.map.dispose(); } m.dispose(); }
+    for (const m of Object.values(mats)) if (m && m.isMaterial) {
+      if (m.map && own.has(m.map)) { own.delete(m.map); m.map.dispose(); }
+      if (m.emissiveMap && own.has(m.emissiveMap)) { own.delete(m.emissiveMap); m.emissiveMap.dispose(); }
+      m.dispose();
+    }
     for (const m of signs.values()) { if (m.map) m.map.dispose(); m.dispose(); }
   };
   return mats;

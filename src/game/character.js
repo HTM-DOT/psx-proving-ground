@@ -288,6 +288,36 @@ const PART_DEFS = {
     }
     for (let k = 0; k < 10; k++) B.tri(c, ring[k], ring[k + 1], 0, 1, 0);
   },
+  // Simple PSX hand props anchored at local hand origin (0, -0.28, 0)
+  propCoffee: (B) => {
+    taper(B, 0, -0.055, 0.055, 0.030, 0.030, 0.038, 0.038, [0.95, 0.92, 0.86], UV_SLEEVE); // paper cup
+    taper(B, 0, 0.055, 0.072, 0.041, 0.041, 0.039, 0.039, [0.22, 0.20, 0.19], UV_SLEEVE); // lid
+    taper(B, 0, -0.015, 0.028, 0.035, 0.035, 0.037, 0.037, [0.68, 0.48, 0.30], UV_SLEEVE); // sleeve
+  },
+  propBag: (B) => {
+    taper(B, 0, -0.34, -0.06, 0.055, 0.145, 0.048, 0.135, WHITE, UV_SLEEVE); // shopping tote / briefcase
+    taper(B, 0, -0.06, 0.01, 0.014, 0.085, 0.014, 0.065, [0.28, 0.25, 0.22], UV_SLEEVE); // handle
+  },
+  propPhone: (B) => {
+    taper(B, 0, -0.01, 0.115, 0.034, 0.008, 0.034, 0.008, [0.16, 0.18, 0.22], UV_SLEEVE); // phone body
+    taper(B, 0, 0.004, 0.102, 0.028, 0.004, 0.028, 0.004, [0.72, 0.86, 1.0], UV_SLEEVE, -0.006); // lit screen
+  },
+  propUmbrella: (B) => {
+    taper(B, 0, -0.04, 0.72, 0.012, 0.012, 0.010, 0.010, [0.25, 0.24, 0.26], UV_SLEEVE); // shaft
+    // octagonal canopy dome
+    const topY = 0.78, rimY = 0.62, r = 0.56;
+    const topV = B.v(0, topY, 0, 0.65, 0.75, WHITE);
+    const ring = [];
+    for (let k = 0; k <= 8; k++) {
+      const a = (k / 8) * Math.PI * 2;
+      const shade = (k & 1) ? [0.88, 0.88, 0.90] : WHITE;
+      ring.push(B.v(Math.cos(a) * r, rimY, Math.sin(a) * r, 0.60, 0.65, shade));
+    }
+    for (let k = 0; k < 8; k++) {
+      B.tri(topV, ring[k], ring[k + 1], 0, 1, 0);
+      B.tri(topV, ring[k + 1], ring[k], 0, -1, 0); // underside visible from street cam
+    }
+  },
 };
 
 /** Parts in draw order: tint picks the per-person colour, swing the joint that animates it. */
@@ -326,10 +356,11 @@ export function partGeometry(key) {
 
 export const SKIN = [0xf2ccb0, 0xe4b692, 0xd49c74, 0xb47a52, 0x8a5634, 0x5c3820, 0xebbfa0, 0xc68e66];
 export const HAIR = [0x1c1512, 0x3a2618, 0x6a4424, 0xb88e52, 0x94928e, 0x26282e, 0x7a3418, 0xd2c49e];
-export const SHIRT = [0xb83a30, 0x2e5a9a, 0xd8d4c8, 0x3a6a3e, 0xd8a838, 0x5a3a6e, 0x2a2c30, 0x7a8a96, 0xc86a3a, 0x9ab0c4, 0x4a6a6a, 0xe0b0b8, 0x6c7c4a, 0x8e3a52, 0x3e4c5e];
-export const PANTS = [0x2a3448, 0x3a3a3c, 0x5a4a38, 0x1e1e22, 0x6a6a70, 0x2e4a6a, 0x8a7a5a, 0x463a30, 0x364438];
-export const SHOE = [0x1e1c1a, 0x3e281a, 0x6a482c, 0xd8d6ce, 0x646870, 0x242c38, 0x52261e, 0x8c8478];
-export const HAT = [0x24344c, 0x9a2c24, 0x2c2e32, 0x4a5e3c, 0xc89a32, 0x5c4636, 0x848a94];
+export const SHIRT = [0xb83a30, 0x2e5a9a, 0xd8d4c8, 0x3a6a3e, 0xd8a838, 0x5a3a6e, 0x2a2c30, 0x7a8a96, 0xc86a3a, 0x9ab0c4, 0x4a6a6a, 0xe0b0b8, 0x6c7c4a, 0x8e3a52, 0x3e4c5e, 0x2c4e48, 0x9e5e40, 0x56647a, 0xc8be9e, 0x78323e];
+export const PANTS = [0x2a3448, 0x3a3a3c, 0x5a4a38, 0x1e1e22, 0x6a6a70, 0x2e4a6a, 0x8a7a5a, 0x463a30, 0x364438, 0x4c4048, 0x283842, 0x786c58];
+export const SHOE = [0x1e1c1a, 0x3e281a, 0x6a482c, 0xd8d6ce, 0x646870, 0x242c38, 0x52261e, 0x8c8478, 0x2e3e34, 0x784434];
+export const HAT = [0x24344c, 0x9a2c24, 0x2c2e32, 0x4a5e3c, 0xc89a32, 0x5c4636, 0x848a94, 0x5c2e48, 0x38586a];
+export const UMBRELLA = [0x243048, 0x8e2c28, 0x2e5842, 0x32343a, 0xb88628, 0x523664, 0x346478, 0x964832];
 
 /** A look picked deterministically from a number, with varied body build, hair, hat, shoes and texture variant. */
 export function lookFor(n) {
@@ -337,8 +368,8 @@ export function lookFor(n) {
   const hairR = h(7);
   // 0 = short, 1 = long, 2 = buzz/cropped, 3 = bald
   const hairStyle = hairR < 0.42 ? 0 : hairR < 0.72 ? 1 : hairR < 0.88 ? 2 : 3;
-  // ~24% wear a cap or beanie
-  const hatStyle = h(8) < 0.16 ? 1 : h(8) < 0.24 ? 2 : 0;
+  // ~26% wear a cap or beanie
+  const hatStyle = h(8) < 0.16 ? 1 : h(8) < 0.26 ? 2 : 0;
   return {
     skin: SKIN[Math.floor(h(1) * SKIN.length)],
     hair: HAIR[Math.floor(h(2) * HAIR.length)],
@@ -346,9 +377,11 @@ export function lookFor(n) {
     pants: PANTS[Math.floor(h(4) * PANTS.length)],
     shoe: SHOE[Math.floor(h(6) * SHOE.length)],
     hat: HAT[Math.floor(h(9) * HAT.length)],
+    umbrella: UMBRELLA[Math.floor(h(12) * UMBRELLA.length)],
+    bag: HAT[Math.floor(h(13) * HAT.length)],
     shadow: 0x222428,
-    scale: 0.89 + h(5) * 0.20,
-    widthScale: 0.88 + h(10) * 0.24,
+    scale: 0.86 + h(5) * 0.26,
+    widthScale: 0.85 + h(10) * 0.28,
     hairStyle,
     hatStyle,
     variant: Math.floor(h(11) * VARIANT_COUNT),
@@ -370,6 +403,13 @@ export function poseParts(phase, amp, out, mod) {
   const headYaw = (mod && mod.headYaw) || 0;
   const rain = (mod && mod.rain) || 0;
   const limp = (mod && mod.limp) || 0;
+  const stagger = (mod && mod.stagger) || 0;
+  const talk = (mod && mod.talk) || 0;
+  const talkPhase = (mod && mod.talkPhase) || 0;
+  const phone = (mod && mod.phone) || 0;
+  const umbrella = (mod && mod.umbrella) || 0;
+  const coffee = (mod && mod.coffee) || 0;
+  const bag = (mod && mod.bag) || 0;
   const ragdoll = (mod && mod.ragdoll) || 0;
   const ragSeed = (mod && mod.ragdollSeed) || 0;
   const ragTime = (mod && mod.ragdollTime) || 0;
@@ -388,13 +428,15 @@ export function poseParts(phase, amp, out, mod) {
   };
 
   // Hair & hat scale per style (zero-scale hides unused part cleanly on InstancedMesh)
+  // Beanie (hatStyle === 2) uses hatSx/hatSz >= 1.10 so it cleanly wraps head & hair with zero clipping
   const hairSx = hairStyle === 3 ? 0 : 1;
   const hairSy = hairStyle === 3 ? 0 : hairStyle === 1 ? 1.42 : hairStyle === 2 ? 0.58 : 1.0;
   const hairSz = hairStyle === 3 ? 0 : hairStyle === 1 ? 1.18 : 1.0;
   const hairYOff = hairStyle === 1 ? -0.10 : hairStyle === 2 ? 0.11 : 0;
-  const hatSx = hatStyle === 0 ? 0 : 1.02;
-  const hatSy = hatStyle === 0 ? 0 : hatStyle === 2 ? 0.85 : 1.0;
-  const hatSz = hatStyle === 0 ? 0 : hatStyle === 2 ? 0.82 : 1.0;
+  const hatSx = hatStyle === 0 ? 0 : hatStyle === 2 ? 1.12 : 1.04;
+  const hatSy = hatStyle === 0 ? 0 : hatStyle === 2 ? 0.96 : 1.02;
+  const hatSz = hatStyle === 0 ? 0 : hatStyle === 2 ? 1.10 : 1.04;
+  const hatYOff = hatStyle === 2 ? 0.01 : 0;
 
   const shX = 0.245 * wScale;
 
@@ -500,11 +542,12 @@ export function poseParts(phase, amp, out, mod) {
     return out;
   }
 
-  let bob, lean, torsoRoll, shiftX = 0;
-  let hipL, hipR, kneeL, kneeR;
+  let bob, lean, torsoRoll, torsoYaw = 0, shiftX = 0;
+  let hipL, hipR, kneeL, kneeR, ankleL = 0, ankleR = 0;
   let shL, shR, elbL, elbR, rzL, rzR;
   let effectiveHeadYaw = headYaw;
-  const rainShield = rain > 0 && sit < 0.3 && !counterIdle ? rain : 0;
+  let extraHeadPitch = 0;
+  const rainShield = rain > 0 && umbrella <= 0.1 && sit < 0.3 && !counterIdle ? rain : 0;
 
   if (airborne) {
     // Dynamic airborne jump / knee-tuck pose
@@ -555,30 +598,69 @@ export function poseParts(phase, amp, out, mod) {
     }
 
     const sw = Math.sin(phase);
-    const limpDip = limp > 0 ? Math.max(0, Math.sin(phase)) * 0.08 * limp : 0;
+    const cw = Math.cos(phase);
+    const limpDip = limp > 0 ? Math.max(0, sw) * 0.08 * limp : 0;
     // Center walk bob around 0 so stance foot plants cleanly on the ground instead of hovering 4cm
-    bob = (-0.02 + Math.abs(Math.cos(phase)) * 0.036) * walkAmp - sit * 0.44 - limpDip + breath;
-    lean = 0.09 * walkAmp * walkAmp + limp * 0.12 + rain * 0.08 * walkAmp;
-    torsoRoll = (limp > 0 ? (0.09 + Math.sin(phase) * 0.06) * limp : 0) + idleRoll;
+    bob = (-0.02 + Math.abs(cw) * 0.036) * walkAmp - sit * 0.44 - limpDip + breath - stagger * 0.06;
+    lean = 0.09 * walkAmp * walkAmp + limp * 0.12 + rain * 0.08 * walkAmp - stagger * 0.24;
+    torsoRoll = (limp > 0 ? (0.09 + sw * 0.06) * limp : 0) + idleRoll + sw * 0.032 * walkAmp * (1 - sit) + stagger * Math.sin(idleTime * 9) * 0.22;
+    torsoYaw = -sw * 0.085 * walkAmp * (1 - sit);
 
     // hips & knees (+X swings forward toward -Z; knee bends back with negative angle)
-    hipL = sw * 0.58 * walkAmp * (1 - limp * 0.45) + sit * 1.46;
-    hipR = -sw * 0.58 * walkAmp + sit * 1.46;
-    kneeL = Math.max(0, -Math.cos(phase)) * (0.55 * walkAmp + 0.35 * walkAmp * walkAmp) * (1 - sit) * (1 - limp * 0.5) + limp * 0.22 * (1 - sit) + sit * 1.42;
-    kneeR = Math.max(0, Math.cos(phase)) * (0.55 * walkAmp + 0.35 * walkAmp * walkAmp) * (1 - sit) + sit * 1.42;
+    hipL = sw * 0.58 * walkAmp * (1 - limp * 0.45) + sit * 1.46 + stagger * 0.22;
+    hipR = -sw * 0.58 * walkAmp + sit * 1.46 - stagger * 0.18;
+    kneeL = Math.max(0, -cw) * (0.58 * walkAmp + 0.36 * walkAmp * walkAmp) * (1 - sit) * (1 - limp * 0.5) + limp * 0.22 * (1 - sit) + sit * 1.42 + stagger * 0.35;
+    kneeR = Math.max(0, cw) * (0.58 * walkAmp + 0.36 * walkAmp * walkAmp) * (1 - sit) + sit * 1.42 + stagger * 0.22;
+
+    // Articulated ankle dorsiflexion (heel strike) & plantarflexion (toe-off)
+    ankleL = (Math.max(0, sw) * 0.26 - Math.max(0, -sw) * 0.34) * walkAmp * (1 - sit);
+    ankleR = (Math.max(0, -sw) * 0.26 - Math.max(0, sw) * 0.34) * walkAmp * (1 - sit);
 
     // shoulders & elbows (elbow bends forward with positive angle)
-    shL = (-sw * 0.48 * walkAmp + sit * 0.32) * (1 - limp * 0.6) + limp * 0.35 + armIdleL;
-    shR = rainShield > 0
-      ? (1.55 * rainShield + (sw * 0.48 * walkAmp + armIdleR) * (1 - rainShield))
-      : (sw * 0.48 * walkAmp + sit * 0.32 + armIdleR);
-    elbL = (0.18 + 0.36 * walkAmp + 0.42 * walkAmp * walkAmp) * (1 - sit) + sit * 0.65 + limp * 0.75;
-    elbR = rainShield > 0
-      ? (1.35 * rainShield + (0.18 + 0.36 * walkAmp) * (1 - rainShield))
-      : ((0.18 + 0.36 * walkAmp + 0.42 * walkAmp * walkAmp) * (1 - sit) + sit * 0.65);
+    const bagDamp = bag > 0 ? 0.35 : 1;
+    shL = (-sw * 0.48 * walkAmp * bagDamp + sit * 0.32) * (1 - limp * 0.6) + limp * 0.35 + armIdleL;
+    shR = sw * 0.48 * walkAmp + sit * 0.32 + armIdleR;
+    elbL = (0.18 + 0.36 * walkAmp + 0.42 * walkAmp * walkAmp) * (1 - sit) * bagDamp + sit * 0.65 + limp * 0.75 + bag * 0.14;
+    elbR = (0.18 + 0.36 * walkAmp + 0.42 * walkAmp * walkAmp) * (1 - sit) + sit * 0.65;
 
-    rzL = 0.06;
-    rzR = rainShield > 0 ? -0.22 * rainShield - 0.06 * (1 - rainShield) : -0.06;
+    rzL = 0.06 + bag * 0.08 + stagger * 0.45;
+    rzR = -0.06 - stagger * 0.45;
+
+    if (stagger > 0) {
+      shL += stagger * 0.55;
+      shR += stagger * 0.48;
+      elbL += stagger * 0.35;
+      elbR += stagger * 0.35;
+    } else if (umbrella > 0.1) {
+      shR = shR * (1 - umbrella) + 0.72 * umbrella;
+      elbR = elbR * (1 - umbrella) + 0.92 * umbrella;
+      rzR = rzR * (1 - umbrella) - 0.10 * umbrella;
+    } else if (rainShield > 0) {
+      shR = 1.55 * rainShield + shR * (1 - rainShield);
+      elbR = 1.35 * rainShield + elbR * (1 - rainShield);
+      rzR = -0.22 * rainShield + rzR * (1 - rainShield);
+    } else if (phone > 0.1) {
+      shR = shR * (1 - phone) + 0.46 * phone;
+      elbR = elbR * (1 - phone) + 1.18 * phone;
+      rzR = rzR * (1 - phone) + 0.12 * phone;
+      extraHeadPitch -= 0.28 * phone;
+    } else if (coffee > 0.1) {
+      shR = shR * (1 - coffee) + 0.22 * coffee;
+      elbR = elbR * (1 - coffee) + 1.05 * coffee;
+    }
+
+    if (talk > 0.05 && stagger <= 0) {
+      const g1 = Math.sin(talkPhase * 2.6);
+      const g2 = Math.cos(talkPhase * 1.9 + 0.8);
+      shL += (0.28 + g1 * 0.18) * talk;
+      elbL += (0.68 + g2 * 0.22) * talk;
+      if (umbrella <= 0.1 && phone <= 0.1 && coffee <= 0.1) {
+        shR += (0.22 - g2 * 0.16) * talk;
+        elbR += (0.58 + g1 * 0.20) * talk;
+      }
+      extraHeadPitch += Math.sin(talkPhase * 2.1) * 0.09 * talk;
+      effectiveHeadYaw += Math.sin(talkPhase * 1.15) * 0.10 * talk;
+    }
   }
 
   const hipY = 0.94 + bob;
@@ -586,39 +668,43 @@ export function poseParts(phase, amp, out, mod) {
   const shZ = Math.sin(-lean) * (shY - hipY);
   const headY = 1.49 + bob;
   const headZ = Math.sin(-lean) * (headY - hipY);
+  const headPitch = lean * 0.5 - rainShield * 0.14 + extraHeadPitch;
 
-  set(0, shiftX * 0.5, hipY, 0, -lean, 0, torsoRoll, wScale, 1, 1); // torso
-  set(1, shiftX, headY, headZ, lean * 0.5 - rainShield * 0.14, effectiveHeadYaw, 0); // head
-  set(2, shiftX, headY + hairYOff, headZ, lean * 0.5 - rainShield * 0.14, effectiveHeadYaw, 0, hairSx, hairSy, hairSz); // hair
-  set(3, shiftX, headY, headZ, lean * 0.5 - rainShield * 0.14, effectiveHeadYaw, 0, hatSx, hatSy, hatSz); // hat
+  set(0, shiftX * 0.5, hipY, 0, -lean, torsoYaw, torsoRoll, wScale, 1, 1); // torso
+  set(1, shiftX, headY, headZ, headPitch, effectiveHeadYaw, 0); // head
+  set(2, shiftX, headY + hairYOff, headZ, headPitch, effectiveHeadYaw, 0, hairSx, hairSy, hairSz); // hair
+  set(3, shiftX, headY + hatYOff, headZ, headPitch, effectiveHeadYaw, 0, hatSx, hatSy, hatSz); // hat
 
-  // Arms: compensate exact rz displacement so elbow is always seamlessly connected
+  // Arms: compensate exact rz displacement + torsoYaw so elbows stay connected
+  const shOffZ = Math.sin(torsoYaw) * shX;
   const elbLx = shiftX - shX + UPPER_ARM_LEN * Math.sin(rzL);
   const elbLy = shY - UPPER_ARM_LEN * Math.cos(rzL) * Math.cos(shL);
-  const elbLz = shZ - UPPER_ARM_LEN * Math.cos(rzL) * Math.sin(shL);
-  set(4, shiftX - shX, shY, shZ, shL, 0, rzL); // armUpperL
+  const elbLz = shZ + shOffZ - UPPER_ARM_LEN * Math.cos(rzL) * Math.sin(shL);
+  set(4, shiftX - shX, shY, shZ + shOffZ, shL, 0, rzL); // armUpperL
   set(5, elbLx, elbLy, elbLz, shL + elbL, 0, 0.04); // armLowerL
 
   const elbRx = shiftX + shX + UPPER_ARM_LEN * Math.sin(rzR);
   const elbRy = shY - UPPER_ARM_LEN * Math.cos(rzR) * Math.cos(shR);
-  const elbRz = shZ - UPPER_ARM_LEN * Math.cos(rzR) * Math.sin(shR);
-  set(6, shiftX + shX, shY, shZ, shR, 0, rzR); // armUpperR
-  set(7, elbRx, elbRy, elbRz, shR + elbR, 0, rainShield > 0 ? 0.35 * rainShield : -0.04); // armLowerR
+  const elbRz = shZ - shOffZ - UPPER_ARM_LEN * Math.cos(rzR) * Math.sin(shR);
+  set(6, shiftX + shX, shY, shZ - shOffZ, shR, 0, rzR); // armUpperR
+  set(7, elbRx, elbRy, elbRz, shR + elbR, 0, rainShield > 0 ? 0.35 * rainShield : (phone > 0.1 ? 0.24 * phone : -0.04)); // armLowerR
 
-  // Legs & independent shoes (ankles at bottom of shins)
+  // Legs & articulated shoes (ankles at bottom of shins, independent foot pitch)
   const kLy = hipY - THIGH_LEN * Math.cos(hipL);
   const kLz = -THIGH_LEN * Math.sin(hipL);
   const sL = hipL - kneeL;
+  const fPitchL = airborne ? (sL * 0.5 - 0.35) : ((sL * 0.28 + ankleL) * (1 - sit));
   set(8, -0.1, hipY, 0, hipL, 0, 0); // thighL
   set(9, -0.1, kLy, kLz, sL, 0, 0); // shinL
-  set(10, -0.1, kLy - SHIN_LEN * Math.cos(sL), kLz - SHIN_LEN * Math.sin(sL), sL, 0, 0); // footL
+  set(10, -0.1, kLy - SHIN_LEN * Math.cos(sL), kLz - SHIN_LEN * Math.sin(sL), fPitchL, 0, 0); // footL
 
   const kRy = hipY - THIGH_LEN * Math.cos(hipR);
   const kRz = -THIGH_LEN * Math.sin(hipR);
   const sR = hipR - kneeR;
+  const fPitchR = airborne ? (sR * 0.5 - 0.25) : ((sR * 0.28 + ankleR) * (1 - sit));
   set(11, 0.1, hipY, 0, hipR, 0, 0); // thighR
   set(12, 0.1, kRy, kRz, sR, 0, 0); // shinR
-  set(13, 0.1, kRy - SHIN_LEN * Math.cos(sR), kRz - SHIN_LEN * Math.sin(sR), sR, 0, 0); // footR
+  set(13, 0.1, kRy - SHIN_LEN * Math.cos(sR), kRz - SHIN_LEN * Math.sin(sR), fPitchR, 0, 0); // footR
 
   set(14, 0, 0, 0, 0, 0, 0); // shadow stays grounded at y=0.04 in local mesh
   return out;

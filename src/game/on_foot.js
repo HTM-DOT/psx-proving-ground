@@ -6,6 +6,7 @@
 const R = 0.32; // body radius
 const WALK = 1.7, RUN = 5.2;
 const STEP_UP = 0.35; // a curb or porch is a step; anything taller is a wall
+const STEP_DOWN = 0.35; // curb or downhill step-down snap threshold (avoids airborne flicker)
 const GRAVITY = 22.0; // m/s^2
 const JUMP_VEL = 7.2; // m/s
 const WATER_LIMIT = -0.45; // below this depth is impassable water on open-world maps
@@ -77,11 +78,13 @@ export function createOnFoot() {
     return isOpenWorld && gi.height < WATER_LIMIT;
   }
 
-  /** Is a spot free of solid things and dry (for stepping out of the car)? */
-  function freeAt(track, x, z) {
+  /** Is a spot free of walls, dynamic vehicles/props, sheer drops, and deep water? */
+  function freeAt(track, x, z, refY, cars, props) {
     const gi = sampleGround(track, x, z);
     if (isDeepWater(gi, track)) return false;
     const gy = gi.height;
+    // Reject sheer drops (bridges/cliffs) or high ledges relative to the car's ground level
+    if (refY != null && (refY - gy > 1.35 || gy - refY > 1.15)) return false;
     const p = { x, z };
     const cols = (track && (track.collidersNear ? track.collidersNear(x, z) : track.colliders)) || [];
     for (let i = 0; i < cols.length; i++) {
@@ -90,19 +93,51 @@ export function createOnFoot() {
       if (top < gy + STEP_UP || c.cy - c.hy > gy + 1.8) continue;
       if (pushOutOfBox(p, c, R)) return false;
     }
+    if (cars && cars.length) {
+      for (let i = 0; i < cars.length; i++) {
+        const car = cars[i];
+        if (!car) continue;
+        _carBox.cx = car.x; _carBox.cz = car.z;
+        _carBox.hx = car.hw; _carBox.hz = car.hl;
+        _carBox.yaw = car.yaw || 0;
+        p.x = x; p.z = z;
+        if (pushOutOfBox(p, _carBox, R + 0.18)) return false;
+      }
+    }
+    if (props && props.length) {
+      for (let i = 0; i < props.length; i++) {
+        const pr = props[i];
+        if (!pr || pr.broken || pr.exploded || !pr.pos) continue;
+        const rad = pr.radius || 0.48;
+        const h = (pr.halfH != null ? pr.halfH : pr.halfHeight) || 0.48;
+        if (pr.pos.y + h < gy + STEP_UP || pr.pos.y - h > gy + 1.8) continue;
+        _propBox.cx = pr.pos.x; _propBox.cz = pr.pos.z;
+        _propBox.hx = rad; _propBox.hz = rad;
+        _propBox.yaw = (pr.rot ? pr.rot.y : (pr.yaw || 0));
+        p.x = x; p.z = z;
+        if (pushOutOfBox(p, _propBox, R + 0.05)) return false;
+      }
+    }
     return true;
   }
 
-  /** Step out beside the car's driver door (left), or the other side, or behind it. */
-  function exitCar(sim, track) {
+  /** Step out beside the car's driver door (left), right door, rear, or front safely. */
+  function exitCar(sim, track, cars, props) {
     const yaw = sim.yaw, fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
     const hw = (sim.spec && sim.spec.halfWidth) || 0.9, hl = (sim.spec && sim.spec.halfLength) || 2.2;
-    const tries = [[-(hw + 0.55), -0.2], [hw + 0.55, -0.2], [0, hl + 0.7], [0, -(hl + 0.7)]];
+    const carGi = sampleGround(track, sim.pos.x, sim.pos.z);
+    const refY = Math.min(sim.pos.y, carGi.height);
+    const tries = [
+      [-(hw + 0.55), -0.2], [-(hw + 0.95), -0.2],
+      [hw + 0.55, -0.2], [hw + 0.95, -0.2],
+      [0, hl + 0.75], [0, -(hl + 0.75)],
+      [-(hw + 0.65), hl + 0.4], [hw + 0.65, hl + 0.4],
+    ];
     let spot = null;
     for (let i = 0; i < tries.length; i++) {
       const lat = tries[i][0], lon = tries[i][1];
       const x = sim.pos.x + rx * lat + fx * lon, z = sim.pos.z + rz * lat + fz * lon;
-      if (freeAt(track, x, z)) { spot = { x, z, lat }; break; }
+      if (freeAt(track, x, z, refY, cars, props)) { spot = { x, z, lat }; break; }
     }
     if (!spot) return false;
     const gi = sampleGround(track, spot.x, spot.z);
@@ -271,8 +306,9 @@ export function createOnFoot() {
       gy = oldGy;
     }
 
-    if (st.grounded && st.vy <= 0 && gy >= st.pos.y && gy - st.pos.y <= STEP_UP + 0.2) {
-      // Smooth curb / porch step-up
+    const dyGround = gy - st.pos.y;
+    if (st.grounded && st.vy <= 0 && dyGround <= STEP_UP + 0.2 && dyGround >= -STEP_DOWN) {
+      // Smooth curb / porch step-up AND curb / downhill slope step-down snap
       st.pos.y = gy;
       st.vy = 0;
       st.grounded = true;

@@ -14,8 +14,9 @@ const SOLID_PROPS = {
   container: { hx: 6, hz: 1.3, h: 2.8 },
   crane: { hx: 4.6, hz: 4.6, h: 26 },
   sign: { hx: 0.25, hz: 0.25, h: 5.5 },
-  fence: { hx: 4.5, hz: 0.15, h: 1.2 },
 };
+const SHADOW_RADIUS_SQ = 160 * 160;
+const FAR_REBUILD_DIST_SQ = 16 * 16;
 const STREET_RADIUS = 150; // street furniture and parked cars: only near the player
 const NOT_IN_THE_WAY = { manhole: 1, ac: 1 };
 
@@ -27,14 +28,16 @@ const COLLIDER_RADIUS_SQ = COLLIDER_RADIUS * COLLIDER_RADIUS;
  * @param {{lod0Radius?: number, lod1Radius?: number, buildsPerUpdate?: number}} [opts]
  */
 export function createStreamer(region, parent, mats, opts = {}) {
-  const lod0 = opts.lod0Radius || 480;
-  const lod1 = opts.lod1Radius || 1280;
-  const perUpdate = opts.buildsPerUpdate || 3;
+  const lod0 = opts.lod0Radius || 380;
+  const lod1 = opts.lod1Radius || 1040;
+  const perUpdate = opts.buildsPerUpdate || 2;
   const LOD0_HYST = 48;
-  const loaded = new Map(); // intKey -> {cx, cz, lod, group}
+  const loaded = new Map(); // intKey -> {cx, cz, lod, group, shadowCasters, casting}
   const colliders = [];
   const colliderPool = [];
   let lastFill = null;
+  let lastFarX = Infinity;
+  let lastFarZ = Infinity;
   const H = region.ground.sampleHeight;
   const chunkKey = (cx, cz) => ((cx + 64) << 8) | (cz + 64);
   const wanted = new Map();
@@ -59,6 +62,10 @@ export function createStreamer(region, parent, mats, opts = {}) {
   }
   function collidersNear(x, z) {
     if (lastFill && Math.hypot(x - lastFill.x, z - lastFill.z) < COLLIDER_RADIUS - 36) return colliders;
+    const fdx = x - lastFarX, fdz = z - lastFarZ;
+    if (fdx * fdx + fdz * fdz <= FAR_REBUILD_DIST_SQ) return farColliders;
+    lastFarX = x;
+    lastFarZ = z;
     farColliders.length = 0;
     const cx0 = Math.floor((x - FAR_QUERY_RADIUS) / SIZE);
     const cx1 = Math.floor((x + FAR_QUERY_RADIUS) / SIZE);
@@ -179,17 +186,36 @@ export function createStreamer(region, parent, mats, opts = {}) {
       }
     }
     if (todo.length > 1) todo.sort((a, b) => a.score - b.score);
-    const budgetMs = hasNearMissing ? 5.0 : 3.0;
-    const maxBuilds = Math.min(todo.length, hasNearMissing ? Math.min(Math.max(perUpdate, 2), 3) : Math.min(perUpdate, 2));
+    // Strict chunk-build pacing: at most 1 LOD0 chunk per frame when near chunks are missing,
+    // and at most 1 chunk per frame during steady-state driving to eliminate frame-time spikes.
+    const budgetMs = hasNearMissing ? 4.0 : 2.5;
+    const maxBuilds = Math.min(todo.length, hasNearMissing ? Math.min(perUpdate, 2) : 1);
     const t0 = nowMs();
-    for (let i = 0; i < maxBuilds; i++) {
-      if (i > 0 && nowMs() - t0 >= budgetMs) break;
+    let built = 0;
+    let lod0Built = 0;
+    for (let i = 0; i < todo.length && built < maxBuilds; i++) {
+      if (built > 0 && nowMs() - t0 >= budgetMs) break;
       const w = todo[i];
+      if (w.lod === 0 && lod0Built >= 1) continue;
       const group = buildChunk(region, w.cx, w.cz, w.lod, mats);
+      const shadowCasters = [];
+      group.traverse((o) => { if (o.castShadow) shadowCasters.push(o); });
       const old = loaded.get(w.key);
       if (old) { parent.remove(old.group); disposeChunk(old.group); }
       parent.add(group);
-      loaded.set(w.key, { cx: w.cx, cz: w.cz, lod: w.lod, group });
+      loaded.set(w.key, { cx: w.cx, cz: w.cz, lod: w.lod, group, shadowCasters, casting: true });
+      built++;
+      if (w.lod === 0) lod0Built++;
+    }
+    // Dynamic shadow culling: only chunks overlapping the 70 m sun shadow frustum cast shadows
+    for (const v of loaded.values()) {
+      if (!v.shadowCasters.length) continue;
+      const dx = (v.cx + 0.5) * SIZE - x, dz = (v.cz + 0.5) * SIZE - z;
+      const shouldCast = (dx * dx + dz * dz) <= SHADOW_RADIUS_SQ;
+      if (v.casting !== shouldCast) {
+        v.casting = shouldCast;
+        for (let i = 0; i < v.shadowCasters.length; i++) v.shadowCasters[i].castShadow = shouldCast;
+      }
     }
   }
 
@@ -197,7 +223,10 @@ export function createStreamer(region, parent, mats, opts = {}) {
     for (const v of loaded.values()) { parent.remove(v.group); disposeChunk(v.group); }
     loaded.clear();
     colliders.length = 0;
+    farColliders.length = 0;
     lastFill = null;
+    lastFarX = Infinity;
+    lastFarZ = Infinity;
   }
 
   return { colliders, collidersNear, update, loadedCount: () => loaded.size, dispose };

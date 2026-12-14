@@ -68,10 +68,9 @@ Cada etapa termina com o jogo funcionando, verificado no navegador, e com um com
 
 1. **Pasta:** `C:\Users\gabri\Documents\psx-proving-ground`, com `git init` local.
 2. **Ferramentas:** Vite, ESLint (config flat), Vitest e TypeScript.
-3. **TypeScript gradual:**
-   - `allowJs` + `checkJs` desde o primeiro dia, com `@types/three@0.128`.
-   - Código novo em `.ts`.
-   - Cada módulo vira `.ts` quando for mexido no polimento. Não há conversão em massa durante a separação: duas mudanças grandes juntas escondem a causa dos defeitos.
+3. **Tipagem estática em JS (decisão adotada no repositório):**
+   - `allowJs` + `checkJs` com `@types/three@0.128` e declarações globais em `src/env.d.ts`.
+   - Todo o código-fonte permanece em módulos ES `.js` com anotações JSDoc (sem migração para `.ts`), mantendo paridade direta com execução em Node/Vite sem etapa de transpilação extra.
 4. **Estrutura:**
    ```
    index.html            # marcação do HUD e o <canvas>
@@ -88,7 +87,7 @@ Cada etapa termina com o jogo funcionando, verificado no navegador, e com um com
    ```
    Cada módulo vira um arquivo com o mesmo conteúdo. A separação é mecânica, feita por script a partir dos marcadores `// --- MODULE:`.
 5. **Módulos:** o embrulho `(function(root){ … root.X = api; module.exports … })` vira `export default api` (mais exportações nomeadas onde o `main` usa `root.VEHICLE_SPECS` etc.). Cada arquivo importa `three`.
-6. **Globais:** saem os `window.PSX*`. Fica `window.__PSX__` só em modo de desenvolvimento.
+6. **Globais:** saem os `window.PSX*`. Ficam `window.__PSX__` e `window.__FORGE_PROOF__` restritos a `import.meta.env.DEV` (apenas modo de desenvolvimento).
 7. **Funções repetidas:** só se juntam as idênticas.
 8. **Inglês:** todos os textos visíveis em português são traduzidos direto no código (HUD, botões, zonas, mapas, veículos, mensagens, o `<title>` e `lang="en"`).
 9. **Marca:** saem as referências a BeamNG. O nome continua "PSX Proving Ground".

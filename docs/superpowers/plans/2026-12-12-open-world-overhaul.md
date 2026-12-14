@@ -44,33 +44,41 @@ Causas da percepção de maquete / mapa diminuído:
 
 ## 3. Roadmap em 6 Blocos
 
-### Bloco 1 — Escala Realista (Veículos × Vias × Quarteirões) [EM EXECUÇÃO]
+### Bloco 1 — Escala Realista (Veículos × Vias × Quarteirões) [CONCLUÍDO]
 - Larguras de via: `street: 9.5`, `avenue: 16`, `ring: 18`, `highway: 22`, `rural: 8.5`, `dirt: 6.5`.
 - Quarteirões: `110..160 m`; casas `hx: 6..8.5 m`, `hz: 5.5..7.5 m`, recuo frontal `>= 7.5 m`; lojas `hx: 6..10 m`.
 - Tráfego e estacionamento com faixas dedicadas em avenidas (`parked` na faixa lateral externa, `traffic` na faixa de rodagem interna com folga `>= 0.4 m`).
 - Texturas de asfalto por hierarquia (`asphaltStreet`, `asphaltAvenue`, `asphaltHighway`) com largura de faixa constante em metros reais (`~12-15 cm`), sem esticar `u = 0..1` na rodovia.
 - `lod0Radius` desktop elevado para `420 m` + manutenção de silhuetas de calçada/árvores principais no LOD1.
 
-### Bloco 2 — Correção Estrutural de Placement, Semáforos e Colisores [EM EXECUÇÃO]
+### Bloco 2 — Correção Estrutural de Placement, Semáforos e Colisores [CONCLUÍDO]
 - Migrar `streetlight` e `trafficlight` para `streetscape.js`, posicionados dentro de `[I.trim.a[s] + 4, I.len - I.trim.b[s] - 4]` na borda da calçada (`I.hw + 0.45`), validados contra `clearOfRoads()` e `free()`, gravados no chunk real `(px, pz)`.
 - Semáforos nos cantos reais (`L.corners`) de cruzamentos com avenidas, orientados pela via, com braço em L e controlador de fases N-S / L-O sincronizado com `traffic.js` e `pedestrians.js`.
 - Validar `sites` (`plaza`, `construction`, `yard`), `fence` e `sign` com `clearOfRoads()`.
 - Adicionar colisores em `streamer.js` para `streetlight`, `trafficlight`, `sign`, `crane` e `fence`.
 - Novos testes automatizados em `tests/open-scale-and-placement.test.js`.
 
-### Bloco 3 — Padronização de Texturas na Norma `psx_pipeline.js`
+### Bloco 3 — Padronização de Texturas na Norma `psx_pipeline.js` [CONCLUÍDO]
 - Helper compartilhado de heightfield + gradiente direcional + fBM + fissuras.
 - Corrigir `paintFloor('tile')`, `paintFacade('glass')` e `office` diurno/noturno.
 - Texturas para `foliage`, `props`, `lamp`, tráfego distante e água costeira animada; atlas de placas potência-de-2; árvores rurais multi-camadas texturizadas.
 
-### Bloco 4 — Reformulação dos NPCs (Rig, Atlas de Textura, Sombra e IA)
+### Bloco 4 — Reformulação dos NPCs (Rig, Atlas de Textura, Sombra e IA) [CONCLUÍDO]
 - Malha articulada com ombros, cotovelos, quadris e joelhos + atlas `128×128` PSX + variações de roupa/acessórios + sombra blob de contato.
 - Steering com lookahead + grade espacial `4×4 m` + respeito a semáforos + reação a buzina/batidas/chuva/grupo + interações sociais.
 
-### Bloco 5 — Horizonte Geográfico, Atmosfera e Zero-Allocation Hot Loop
+### Bloco 5 — Horizonte Geográfico, Atmosfera e Zero-Allocation Hot Loop [CONCLUÍDO]
 - `horizon.js` com montanhas apenas a oeste/norte e oceano limpo a leste/sul.
 - Emissivos urbanos reativos ao clima/hora (`sandbox_weather.js`).
 - Pré-alocação de scratch arrays/buffers em `pedestrians.js` e `traffic.js`.
 
-### Bloco 6 — Prova Visual Automatizada (`__FORGE_PROOF__`) e Auditoria Cega
+### Bloco 6 — Prova Visual Automatizada (`__FORGE_PROOF__`) e Auditoria Cega [CONCLUÍDO]
 - Hook `window.__FORGE_PROOF__` com 6 tomadas determinísticas + grid PNG + revisão cega sem código.
+
+## 4. Status Pós-Auditoria (Ondas 1–4 Concluídas — 2026-12-13)
+
+Todas as 4 ondas de remediação da auditoria técnica (P0–P3) foram concluídas na branch `fix/all-waves-audit-p0-p3`:
+- **Onda 1 (`60a6aac`) — Performance, Freezes, VRAM & LoD:** `streetscape(region)` movido para o Web Worker, props instanciados, descarte completo de texturas/materiais, pool de tráfego pré-aquecido, `alphaTest` na folhagem LOD1 e alinhamento de `lod0Radius`/`lod1Radius`/fog/sombras.
+- **Onda 2 (`63adadb`) — Geometria Urbana, Texturas & Atmosfera:** quadrantes de esquina de calçada e semáforos apoiados, eliminação de Z-fighting viário/fachadas, alinhamento a declives, `paintFacade` 1 andar/3,2 m com `uNight`, letreiros proporcionais, props industriais (`watertower`, `silo`, `tank`, `chimney`) e correção de chuva/horizonte.
+- **Onda 3 (`1521882`) — NPCs, Física de Impacto & Tráfego:** proteção em `routeAt`, assento contínuo em bancos, remoção de imortalidade no stagger, colisão swept e tombamento 3D, `simTime` unificado entre pedestres e tráfego, correção de `hatStyle=2` e comportamentos sociais.
+- **Onda 4 — Modo a Pé, Interiores, HUD/Minimapa & Higiene:** snap de descida (`STEP_DOWN`) em `on_foot.js`, `exitCar` seguro contra tráfego/IA/barrancos, exclusão de calçadas de `roadWalkers`, `updateInteriorCamera` sem clipping em móveis, iluminação/janelas noturnas e colisores alinhados em `interiors.js`, `keeper` com `headYaw`, pausa de IA/sirenes em interiores, `doorNear` em 1ª pessoa, `standBlend` suave, `.sb-drawer` sem sobreposição, minimapa `256×256` a 60 Hz, toggle `[H]` de ocultar HUD no Photo Mode/Replay, ícones unificados no título e `window.__FORGE_PROOF__` protegido por `import.meta.env.DEV`.

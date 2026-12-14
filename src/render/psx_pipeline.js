@@ -83,15 +83,32 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
   }
 
   function addPixelGrain(ctx, w, h, rng, amount, alpha) {
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const thresh = amount * 0.25;
+    const invAmt = amount > 0 ? (alpha / amount) : 0;
+    let idx = 0;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const n = (rng() - 0.5) * 2 * amount;
-        if (Math.abs(n) < amount * 0.25) continue;
-        const v = n > 0 ? 255 : 0;
-        ctx.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',' + (alpha * Math.abs(n) / amount).toFixed(3) + ')';
-        ctx.fillRect(x, y, 1, 1);
+        if (n > thresh || n < -thresh) {
+          const a = (n > 0 ? n : -n) * invAmt;
+          const invA = 1 - a;
+          if (n > 0) {
+            const add = 255 * a;
+            data[idx] = clamp255(data[idx] * invA + add);
+            data[idx + 1] = clamp255(data[idx + 1] * invA + add);
+            data[idx + 2] = clamp255(data[idx + 2] * invA + add);
+          } else {
+            data[idx] = clamp255(data[idx] * invA);
+            data[idx + 1] = clamp255(data[idx + 1] * invA);
+            data[idx + 2] = clamp255(data[idx + 2] * invA);
+          }
+        }
+        idx += 4;
       }
     }
+    ctx.putImageData(imgData, 0, 0);
   }
 
   /**
@@ -124,21 +141,21 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     scene.userData.baseFogNear = 260;
     scene.userData.baseFogFar = 680;
     scene.userData.fogScale = 680 / 195;
-    scene.userData.sunOffset = { x: 78, y: 112, z: 52 };
+    scene.userData.sunOffset = { x: 78, y: 180, z: 52 };
 
     const camera = new THREE.PerspectiveCamera(58, DEFAULT_WIDTH / DEFAULT_HEIGHT, 0.35, 750);
     camera.position.set(0, 5.5, 72);
 
     // Warm directional afternoon sun with real PCFSoft shadow map
     const sunLight = new THREE.DirectionalLight(PALETTE.sunKey, 0.98);
-    sunLight.position.set(78, 112, 52);
+    sunLight.position.set(78, 180, 52);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 1024;
     sunLight.shadow.mapSize.height = 1024;
     sunLight.shadow.bias = -0.0008;
     sunLight.shadow.normalBias = 0.04;
     sunLight.shadow.camera.near = 10;
-    sunLight.shadow.camera.far = 320;
+    sunLight.shadow.camera.far = 440;
     sunLight.shadow.camera.left = -70;
     sunLight.shadow.camera.right = 70;
     sunLight.shadow.camera.top = 70;
@@ -156,15 +173,36 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     rimLight.position.set(-68, 44, -82);
     scene.add(rimLight);
 
+    const _sunDir = new THREE.Vector3();
+    const _sunRight = new THREE.Vector3();
+    const _sunUp = new THREE.Vector3();
+    const _worldUp = new THREE.Vector3(0, 1, 0);
+
     function updateSunShadow(focusX, focusY, focusZ) {
-      // Snap in 2 m world steps to prevent shadow-edge swimming
-      const sx = Math.round((focusX || 0) * 0.5) * 2;
-      const sy = Math.round((focusY || 0) * 0.5) * 2;
-      const sz = Math.round((focusZ || 0) * 0.5) * 2;
       const off = scene.userData.sunOffset;
       const ox = off ? off.x : 78;
-      const oy = off ? off.y : 112;
+      const oy = off ? off.y : 180;
       const oz = off ? off.z : 52;
+      const fx = focusX || 0, fy = focusY || 0, fz = focusZ || 0;
+      // Snap focus point to exact shadow-map texel grid in light space to eliminate shadow swimming
+      _sunDir.set(ox, oy, oz).normalize();
+      _sunRight.crossVectors(_worldUp, _sunDir);
+      if (_sunRight.lengthSq() < 1e-5) _sunRight.set(1, 0, 0);
+      else _sunRight.normalize();
+      _sunUp.crossVectors(_sunDir, _sunRight).normalize();
+
+      const frustumW = sunLight.shadow.camera.right - sunLight.shadow.camera.left;
+      const texel = frustumW / Math.max(1, sunLight.shadow.mapSize.width);
+      const pRight = fx * _sunRight.x + fy * _sunRight.y + fz * _sunRight.z;
+      const pUp = fx * _sunUp.x + fy * _sunUp.y + fz * _sunUp.z;
+      const pFwd = fx * _sunDir.x + fy * _sunDir.y + fz * _sunDir.z;
+      const sRight = Math.round(pRight / texel) * texel;
+      const sUp = Math.round(pUp / texel) * texel;
+
+      const sx = _sunRight.x * sRight + _sunUp.x * sUp + _sunDir.x * pFwd;
+      const sy = _sunRight.y * sRight + _sunUp.y * sUp + _sunDir.y * pFwd;
+      const sz = _sunRight.z * sRight + _sunUp.z * sUp + _sunDir.z * pFwd;
+
       sunLight.target.position.set(sx, sy, sz);
       sunLight.position.set(sx + ox, sy + oy, sz + oz);
       sunLight.target.updateMatrixWorld();
@@ -617,35 +655,60 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       textures.dirt = finalizeTexture(canvas, true);
     })();
 
-    // 4. hazard (64x64) - Yellow/black diagonal crash-barrier stripes with scuffs
+    // 4. hazard (128x128) - Weathered yellow/black diagonal crash-barrier stripes with paint chips & tire scrubs
     (function () {
-      const { canvas, ctx } = makeCanvas(64, 64);
+      const W = 128, H = 128;
+      const { canvas, ctx } = makeCanvas(W, H);
       const rng = createRng(4004);
-      ctx.fillStyle = '#dfb21e';
-      ctx.fillRect(0, 0, 64, 64);
-
-      // Seamless 45-degree diagonal black stripes (period 32px)
-      ctx.fillStyle = '#1b1d20';
-      for (let y = 0; y < 64; y++) {
-        for (let x = 0; x < 64; x++) {
-          if (((x + y) & 31) < 16) {
-            ctx.fillRect(x, y, 1, 1);
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        const v = y / H;
+        const lowerGrime = v > 0.72 ? Math.pow((v - 0.72) / 0.28, 1.35) * 0.48 : 0;
+        for (let x = 0; x < W; x++) {
+          const u = x / W;
+          const n = fbmTile(u, v, 8, 3, 4019);
+          const grain = (hash2(x, y, 4049) - 0.5) * 14;
+          const phase = ((x + y) & 31);
+          const isBlack = phase < 16;
+          // Chipped concrete showing through worn paint edges
+          const edgeWear = (phase === 0 || phase === 15 || phase === 16 || phase === 31) && n > 0.56;
+          let r, g, b;
+          if (edgeWear || n > 0.78) {
+            const c = 148 + grain;
+            r = c; g = c - 2; b = c - 6;
+          } else if (isBlack) {
+            r = 28 + grain * 0.6 + (n - 0.5) * 12;
+            g = 30 + grain * 0.6 + (n - 0.5) * 12;
+            b = 34 + grain * 0.6 + (n - 0.5) * 12;
+          } else {
+            const mod = (n - 0.5) * 22;
+            r = 222 + mod + grain;
+            g = 176 + mod * 0.8 + grain;
+            b = 30 + mod * 0.3 + grain * 0.5;
           }
+          // Top bevel highlight & horizontal panel seam
+          if (y === 0 || y === 1) { r += 18; g += 18; b += 14; }
+          else if (y === 64) { r *= 0.65; g *= 0.65; b *= 0.65; }
+          if (lowerGrime > 0) {
+            r = r * (1 - lowerGrime) + 46 * lowerGrime;
+            g = g * (1 - lowerGrime) + 42 * lowerGrime;
+            b = b * (1 - lowerGrime) + 36 * lowerGrime;
+          }
+          const idx = (y * W + x) * 4;
+          data[idx] = clamp255(r); data[idx + 1] = clamp255(g); data[idx + 2] = clamp255(b); data[idx + 3] = 255;
         }
       }
-
-      // Concrete scuffs and rubber impact streaks
-      for (let i = 0; i < 18; i++) {
-        const sx = Math.floor(rng() * 56);
-        const sy = Math.floor(rng() * 58);
-        ctx.fillStyle = rng() > 0.4 ? 'rgba(160,158,148,0.38)' : 'rgba(30,28,28,0.45)';
-        ctx.fillRect(sx, sy, 4 + Math.floor(rng() * 10), 2);
+      // Diagonal rubber tire scuff marks
+      for (let i = 0; i < 14; i++) {
+        const sx = (rng() * W) | 0, sy = 40 + ((rng() * 76) | 0), len = 10 + ((rng() * 20) | 0);
+        for (let s = 0; s < len; s++) {
+          const a = 0.45 * Math.sin((s / len) * Math.PI);
+          setPx(data, W, H, sx + s, sy + (s >> 3), 24, 24, 26, a);
+          setPx(data, W, H, sx + s, sy + (s >> 3) + 1, 32, 32, 34, a * 0.7);
+        }
       }
-      // Bottom road-grime band
-      ctx.fillStyle = 'rgba(42,38,32,0.42)';
-      ctx.fillRect(0, 54, 64, 10);
-
-      addPixelGrain(ctx, 64, 64, rng, 16, 0.14);
+      ctx.putImageData(img, 0, 0);
       textures.hazard = finalizeTexture(canvas, true);
     })();
 
@@ -699,73 +762,89 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       textures.metalBody = finalizeTexture(canvas, true);
     })();
 
-    // 6. engineMetal (64x64) - Cast aluminum / machined ribbed engine block
+    // 6. engineMetal (128x128) - Cast aluminum engine block with bevelled cooling ribs, hex bolts & oil seepage
     (function () {
-      const { canvas, ctx } = makeCanvas(64, 64);
-      const rng = createRng(6006);
-      ctx.fillStyle = '#737980';
-      ctx.fillRect(0, 0, 64, 64);
-
-      // Machined cooling ribs / valve cover flutes
-      for (let y = 2; y < 64; y += 6) {
-        ctx.fillStyle = '#9aa1a8';
-        ctx.fillRect(0, y, 64, 2);
-        ctx.fillStyle = '#3b4046';
-        ctx.fillRect(0, y + 2, 64, 2);
+      const W = 128, H = 128;
+      const { canvas, ctx } = makeCanvas(W, H);
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        const v = y / H;
+        const rib = y % 12;
+        const ribShade = rib < 2 ? 32 : rib < 5 ? 14 : rib < 7 ? -26 : rib < 9 ? -14 : 0;
+        for (let x = 0; x < W; x++) {
+          const u = x / W;
+          const cast = (fbmTile(u, v, 10, 3, 6011) - 0.5) * 20;
+          const grain = (hash2(x, y, 6037) - 0.5) * 14;
+          const oil = fbmTile(u, v, 5, 3, 6073);
+          const inWeb = (x >= 26 && x <= 35) || (x >= 92 && x <= 101);
+          let base = (inWeb ? 94 : 114 + ribShade) + cast + grain;
+          if (x === 26 || x === 92) base += 18;
+          if (x === 35 || x === 101) base -= 24;
+          let r = base, g = base + 3, b = base + 7;
+          if (oil > 0.58) {
+            const ok = Math.min(0.62, (oil - 0.58) * 2.4);
+            r = r * (1 - ok) + 34 * ok;
+            g = g * (1 - ok) + 28 * ok;
+            b = b * (1 - ok) + 22 * ok;
+          }
+          const idx = (y * W + x) * 4;
+          data[idx] = clamp255(r); data[idx + 1] = clamp255(g); data[idx + 2] = clamp255(b); data[idx + 3] = 255;
+        }
       }
-
-      // Vertical casting webs & hex bolt heads
-      ctx.fillStyle = '#555b62';
-      ctx.fillRect(14, 0, 4, 64);
-      ctx.fillRect(46, 0, 4, 64);
-      for (let y = 6; y < 64; y += 16) {
-        ctx.fillStyle = '#c4cbd2';
-        ctx.fillRect(15, y, 2, 2);
-        ctx.fillRect(47, y, 2, 2);
-        ctx.fillStyle = '#25282c';
-        ctx.fillRect(15, y + 2, 2, 1);
-        ctx.fillRect(47, y + 2, 2, 1);
+      // Machined hex bolt bosses along casting webs
+      for (const bx of [30, 96]) {
+        for (let by = 12; by < H; by += 32) {
+          for (let dy = -3; dy <= 3; dy++) {
+            for (let dx = -3; dx <= 3; dx++) {
+              if (Math.abs(dx) + Math.abs(dy) > 4) continue;
+              const hi = (dx + dy < 0) ? 210 : (dx + dy > 1 ? 48 : 158);
+              setPx(data, W, H, bx + dx, by + dy, hi, hi + 4, hi + 8, 0.95);
+            }
+          }
+        }
       }
-
-      // Oil seepage stains
-      for (let i = 0; i < 9; i++) {
-        ctx.fillStyle = 'rgba(32,26,20,0.34)';
-        ctx.fillRect(Math.floor(rng() * 54), Math.floor(rng() * 54), 6 + Math.floor(rng() * 8), 5 + Math.floor(rng() * 8));
-      }
-
-      addPixelGrain(ctx, 64, 64, rng, 14, 0.14);
+      ctx.putImageData(img, 0, 0);
       textures.engineMetal = finalizeTexture(canvas, true);
     })();
 
-    // 7. radiatorFin (64x64) - Fine dark metal radiator honeycomb/fins
+    // 7. radiatorFin (128x128) - Louvered metal radiator honeycomb with coolant tubes, dust & subtle fin dings
     (function () {
-      const { canvas, ctx } = makeCanvas(64, 64);
-      const rng = createRng(7007);
-      ctx.fillStyle = '#1d2024';
-      ctx.fillRect(0, 0, 64, 64);
-
-      // Horizontal cooling fins
-      for (let y = 0; y < 64; y += 2) {
-        ctx.fillStyle = (y % 4 === 0) ? '#3c4249' : '#292e33';
-        ctx.fillRect(0, y, 64, 1);
+      const W = 128, H = 128;
+      const { canvas, ctx } = makeCanvas(W, H);
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        const v = y / H;
+        for (let x = 0; x < W; x++) {
+          const u = x / W;
+          const tubeX = x & 15;
+          const isTube = tubeX < 3;
+          const finPhase = (y + ((x & 3) < 2 ? 0 : 1)) & 3;
+          const dust = fbmTile(u, v, 6, 3, 7019);
+          const grain = (hash2(x, y, 7043) - 0.5) * 10;
+          let r, g, b;
+          if (y < 6 || y >= H - 6) {
+            const bv = (y === 0 || y === H - 6) ? 24 : (y === 5 || y === H - 1) ? -22 : 0;
+            r = 88 + bv + grain; g = 93 + bv + grain; b = 100 + bv + grain;
+          } else if (isTube) {
+            const hl = tubeX === 0 ? 22 : (tubeX === 2 ? -18 : 4);
+            r = 74 + hl + grain; g = 80 + hl + grain; b = 88 + hl + grain;
+          } else {
+            const finLum = finPhase === 0 ? 64 : finPhase === 1 ? 44 : finPhase === 2 ? 22 : 34;
+            r = finLum + grain; g = finLum + 4 + grain; b = finLum + 8 + grain;
+          }
+          if (dust > 0.62) {
+            const dk = Math.min(0.42, (dust - 0.62) * 1.8);
+            r = r * (1 - dk) + 132 * dk;
+            g = g * (1 - dk) + 120 * dk;
+            b = b * (1 - dk) + 98 * dk;
+          }
+          const idx = (y * W + x) * 4;
+          data[idx] = clamp255(r); data[idx + 1] = clamp255(g); data[idx + 2] = clamp255(b); data[idx + 3] = 255;
+        }
       }
-      // Vertical coolant tubes
-      for (let x = 0; x < 64; x += 8) {
-        ctx.fillStyle = '#4e555e';
-        ctx.fillRect(x, 0, 2, 64);
-        ctx.fillStyle = '#14171a';
-        ctx.fillRect(x + 2, 0, 1, 64);
-      }
-      // Perimeter tank frame
-      ctx.fillStyle = '#5a6068';
-      ctx.fillRect(0, 0, 64, 3);
-      ctx.fillRect(0, 61, 64, 3);
-
-      // Dust & bent fin imperfections
-      for (let i = 0; i < 16; i++) {
-        ctx.fillStyle = 'rgba(130,118,98,0.22)';
-        ctx.fillRect(Math.floor(rng() * 58), Math.floor(rng() * 58), 4, 3);
-      }
+      ctx.putImageData(img, 0, 0);
       textures.radiatorFin = finalizeTexture(canvas, true);
     })();
 
@@ -795,34 +874,40 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       textures.tireTread = finalizeTexture(canvas, true);
     })();
 
-    // 9. glass (64x64) - Tinted retro windshield with diagonal scan reflection
+    // 9. glass (128x128) - Automotive tinted windshield with smooth sky gradient, soft diagonal glare & bevelled rubber gasket
     (function () {
-      const { canvas, ctx } = makeCanvas(64, 64);
-      const rng = createRng(9009);
-      ctx.fillStyle = '#2f4554';
-      ctx.fillRect(0, 0, 64, 64);
-
-      // Sky gradient reflection
-      ctx.fillStyle = '#48687d';
-      ctx.fillRect(0, 0, 64, 24);
-      ctx.fillStyle = '#395568';
-      ctx.fillRect(0, 24, 64, 18);
-
-      // Crisp PSX diagonal reflection streaks
-      ctx.fillStyle = 'rgba(195,222,238,0.42)';
-      for (let i = 0; i < 64; i++) {
-        ctx.fillRect((i + 8) & 63, i, 6, 1);
-        ctx.fillRect((i + 22) & 63, i, 2, 1);
+      const W = 128, H = 128;
+      const { canvas, ctx } = makeCanvas(W, H);
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        const v = y / H;
+        for (let x = 0; x < W; x++) {
+          const u = x / W;
+          const border = Math.min(x, y, W - 1 - x, H - 1 - y);
+          const grain = (hash2(x, y, 9013) - 0.5) * 6;
+          let r, g, b;
+          if (border < 5) {
+            const rim = border === 4 ? 14 : 0;
+            r = 24 + rim + grain; g = 28 + rim + grain; b = 32 + rim + grain;
+          } else {
+            // Smooth sky-to-dashboard gradient reflection
+            const sky = Math.max(0, 1.0 - v * 1.15);
+            const horiz = Math.exp(-Math.pow((v - 0.42) / 0.14, 2));
+            r = 40 + sky * 42 + horiz * 18 + grain;
+            g = 60 + sky * 56 + horiz * 22 + grain;
+            b = 76 + sky * 64 + horiz * 24 + grain;
+            // Two soft diagonal environment glare bands
+            const d1 = Math.abs((u - v * 0.72) - 0.12);
+            const d2 = Math.abs((u - v * 0.72) - 0.30);
+            const glare = Math.max(0, 1 - d1 / 0.09) * 0.36 + Math.max(0, 1 - d2 / 0.04) * 0.24;
+            r += glare * 145; g += glare * 158; b += glare * 168;
+          }
+          const idx = (y * W + x) * 4;
+          data[idx] = clamp255(r); data[idx + 1] = clamp255(g); data[idx + 2] = clamp255(b); data[idx + 3] = 255;
+        }
       }
-
-      // Dark rubber window gasket border
-      ctx.fillStyle = '#181c20';
-      ctx.fillRect(0, 0, 64, 3);
-      ctx.fillRect(0, 61, 64, 3);
-      ctx.fillRect(0, 0, 3, 64);
-      ctx.fillRect(61, 0, 3, 64);
-
-      addPixelGrain(ctx, 64, 64, rng, 8, 0.08);
+      ctx.putImageData(img, 0, 0);
       textures.glass = finalizeTexture(canvas, false);
     })();
 
@@ -939,44 +1024,107 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       textures.concreteBarrier = finalizeTexture(canvas, true);
     })();
 
-    // 12. gantrySteel (64x64) - Industrial painted steel girder with rivets
+    // 12. gantrySteel (128x128) - Brushed industrial painted steel girder with bevelled flanges, rivets & subtle rust
     (function () {
-      const { canvas, ctx } = makeCanvas(64, 64);
-      const rng = createRng(1212);
-      ctx.fillStyle = '#535c66';
-      ctx.fillRect(0, 0, 64, 64);
-
-      // Girder flange bevels
-      ctx.fillStyle = '#6f7984';
-      ctx.fillRect(0, 0, 64, 5);
-      ctx.fillStyle = '#363d45';
-      ctx.fillRect(0, 59, 64, 5);
-
-      // Cross-brace plate seam & rivets
-      ctx.fillStyle = '#414952';
-      ctx.fillRect(30, 0, 4, 64);
-      for (let y = 8; y < 58; y += 10) {
-        ctx.fillStyle = '#8b95a0';
-        ctx.fillRect(6, y, 2, 2);
-        ctx.fillRect(26, y, 2, 2);
-        ctx.fillRect(36, y, 2, 2);
-        ctx.fillRect(56, y, 2, 2);
+      const W = 128, H = 128;
+      const { canvas, ctx } = makeCanvas(W, H);
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        const v = y / H;
+        for (let x = 0; x < W; x++) {
+          const u = x / W;
+          const mottle = (fbmTile(u, v, 6, 3, 1217) - 0.5) * 18;
+          const brush = (hash2(x >> 2, y, 1231) - 0.5) * 8;
+          const grain = (hash2(x, y, 1249) - 0.5) * 9;
+          let r = 84 + mottle + brush + grain;
+          let g = 93 + mottle + brush + grain;
+          let b = 104 + mottle + brush + grain;
+          // Top & bottom I-beam flange bevels
+          if (y < 10) { r += 26 - y; g += 28 - y; b += 30 - y; }
+          else if (y === 10 || y === 11) { r -= 28; g -= 28; b -= 28; }
+          else if (y >= H - 10) { r -= 26; g -= 26; b -= 24; }
+          else if (y === H - 11) { r += 16; g += 16; b += 18; }
+          // Vertical splice plate & bevelled seam
+          if (x >= 59 && x <= 68) { r -= 14; g -= 14; b -= 12; }
+          if (x === 59 || x === 68) { r -= 20; g -= 20; b -= 18; }
+          if (x === 60 || x === 69) { r += 14; g += 14; b += 16; }
+          // Subtle oxidized rust patches near seams
+          const rust = fbmTile(u, v, 8, 3, 1277);
+          if (rust > 0.64) {
+            const rk = Math.min(0.45, (rust - 0.64) * 2.1);
+            r = r * (1 - rk) + 132 * rk; g = g * (1 - rk) + 72 * rk; b = b * (1 - rk) + 42 * rk;
+          }
+          const idx = (y * W + x) * 4;
+          data[idx] = clamp255(r); data[idx + 1] = clamp255(g); data[idx + 2] = clamp255(b); data[idx + 3] = 255;
+        }
       }
-      addPixelGrain(ctx, 64, 64, rng, 12, 0.12);
+      // Shaded 3D rivet heads along girder plates
+      for (const rx of [12, 52, 74, 114]) {
+        for (let ry = 18; ry < H - 14; ry += 20) {
+          for (let dy = -2; dy <= 2; dy++) {
+            for (let dx = -2; dx <= 2; dx++) {
+              if (dx * dx + dy * dy > 5) continue;
+              const hi = (dx + dy < 0) ? 168 : (dx + dy > 1 ? 42 : 118);
+              setPx(data, W, H, rx + dx, ry + dy, hi, hi + 6, hi + 12, 0.92);
+            }
+          }
+        }
+      }
+      ctx.putImageData(img, 0, 0);
       textures.gantrySteel = finalizeTexture(canvas, true);
     })();
 
-    // 13. curbRedWhite (64x64) - Racing/proving ground apex curbing
+    // 13. curbRedWhite (128x128) - Weathered concrete apex curbing with chipped red/white paint, joints & tire marks
     (function () {
-      const { canvas, ctx } = makeCanvas(64, 64);
+      const W = 128, H = 128;
+      const { canvas, ctx } = makeCanvas(W, H);
       const rng = createRng(1313);
-      ctx.fillStyle = '#d4d2c8';
-      ctx.fillRect(0, 0, 64, 64);
-      ctx.fillStyle = '#b43a2c';
-      ctx.fillRect(0, 0, 32, 64);
-      ctx.fillStyle = 'rgba(40,36,32,0.22)';
-      ctx.fillRect(0, 54, 64, 10);
-      addPixelGrain(ctx, 64, 64, rng, 14, 0.14);
+      const img = ctx.createImageData(W, H);
+      const data = img.data;
+      for (let y = 0; y < H; y++) {
+        const v = y / H;
+        const baseGrime = v > 0.78 ? Math.pow((v - 0.78) / 0.22, 1.3) * 0.42 : 0;
+        for (let x = 0; x < W; x++) {
+          const u = x / W;
+          const n = fbmTile(u, v, 8, 3, 1321);
+          const grain = (hash2(x, y, 1361) - 0.5) * 16;
+          const isRed = x < 64;
+          const chipped = n > 0.73 || (Math.abs(x - 64) < 2 && n > 0.48);
+          let r, g, b;
+          if (chipped) {
+            const c = 152 + grain + (n - 0.5) * 20;
+            r = c; g = c - 2; b = c - 6;
+          } else if (isRed) {
+            const m = (n - 0.5) * 22;
+            r = 182 + m + grain; g = 58 + m * 0.5 + grain * 0.6; b = 46 + m * 0.4 + grain * 0.5;
+          } else {
+            const m = (n - 0.5) * 20;
+            r = 214 + m + grain; g = 211 + m + grain; b = 200 + m + grain;
+          }
+          // Concrete block expansion joints
+          if (x === 0 || x === 64) { r *= 0.52; g *= 0.52; b *= 0.52; }
+          else if (x === 1 || x === 65) { r += 14; g += 14; b += 12; }
+          // Curb chamfer lip highlight at top
+          if (y < 4) { r += 16; g += 16; b += 14; }
+          if (baseGrime > 0) {
+            r = r * (1 - baseGrime) + 46 * baseGrime;
+            g = g * (1 - baseGrime) + 42 * baseGrime;
+            b = b * (1 - baseGrime) + 38 * baseGrime;
+          }
+          const idx = (y * W + x) * 4;
+          data[idx] = clamp255(r); data[idx + 1] = clamp255(g); data[idx + 2] = clamp255(b); data[idx + 3] = 255;
+        }
+      }
+      // Black rubber apex scrub marks
+      for (let i = 0; i < 12; i++) {
+        const sx = (rng() * W) | 0, sy = 14 + ((rng() * 88) | 0), len = 10 + ((rng() * 18) | 0);
+        for (let s = 0; s < len; s++) {
+          const a = 0.42 * Math.sin((s / len) * Math.PI);
+          setPx(data, W, H, sx + s, sy + (s >> 2), 28, 28, 30, a);
+        }
+      }
+      ctx.putImageData(img, 0, 0);
       textures.curbRedWhite = finalizeTexture(canvas, true);
     })();
 
@@ -992,6 +1140,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       t.generateMipmaps = true;
       t.anisotropy = Math.min(8, maxAnisotropy);
       t.repeat.set(rx, ry);
+      t.userData = Object.assign({}, t.userData, { disposable: true });
       t.needsUpdate = true;
       return t;
     }
@@ -1026,7 +1175,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       ctx.fillText(label, 64, 34);
 
       addPixelGrain(ctx, 128, 64, rng, 10, 0.1);
-      return finalizeTexture(canvas, false);
+      const tex = finalizeTexture(canvas, false);
+      tex.userData = Object.assign({}, tex.userData, { disposable: true });
+      return tex;
     }
 
     textures.cloneTiled = cloneTiled;
@@ -1073,7 +1224,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     if (o.opacity !== undefined) params.opacity = o.opacity;
     if (o.side !== undefined) params.side = o.side;
     if (o.emissive !== undefined) params.emissive = o.emissive;
+    if (o.emissiveMap !== undefined) params.emissiveMap = o.emissiveMap;
     if (o.emissiveIntensity !== undefined) params.emissiveIntensity = o.emissiveIntensity;
+    if (o.alphaTest !== undefined) params.alphaTest = o.alphaTest;
     if (o.fog !== undefined) params.fog = o.fog;
     if (o.flatShading !== undefined) params.flatShading = o.flatShading;
     if (o.vertexColors !== undefined) params.vertexColors = o.vertexColors;

@@ -1,5 +1,7 @@
 # Open World Implementation Plan
 
+> **Status (2026-12-13):** Concluído e aprimorado pela auditoria técnica Ondas 1–4 (Web Worker completo com `streetscape`, sites filtrados por raio em `open_world_map.js`, streaming LOD0/LOD1, NPCs, interiores e minimapa `256×256` a 60 Hz).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace the 170 m CITY CROSSING map with a seeded, procedurally generated 8 × 8 km region (city, suburbs, industry/port, farmland, villages, highways) streamed in chunks around the player, with ambient traffic and a minimap.

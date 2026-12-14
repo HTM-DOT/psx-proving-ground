@@ -76,7 +76,7 @@ export function buildInterior(door, mats, groundY) {
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
   const toWorld = (x, z) => ({ x: ox + x * cs + z * sn, z: oz - x * sn + z * cs });
 
-  const floor = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), dr = new Bucket();
+  const floor = new Bucket(), walls = new Bucket(), stuff = new Bucket(), glow = new Bucket(), win = new Bucket(), dr = new Bucket();
   const colliders = [];
   const solid = (x, z, hx, hz, h, label = 'furniture') => {
     const p = toWorld(x, z);
@@ -105,12 +105,12 @@ export function buildInterior(door, mats, groundY) {
   if (kind !== 'home' && kind !== 'warehouse' && kind !== 'barn' && kind !== 'garage') {
     for (const sg of [-1, 1]) {
       const x0 = sg * 1.4, x1 = sg * (W - 0.4);
-      if (Math.abs(x1) - Math.abs(x0) > 0.8) glow.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [0.42, 0.52, 0.6]);
+      if (Math.abs(x1) - Math.abs(x0) > 0.8) win.face([x0, 0.6, D - 0.02], [x1, 0.6, D - 0.02], [x1, 2.6, D - 0.02], [x0, 2.6, D - 0.02], [0, 0, -1], [1, 1, 1]);
     }
   } else if (kind === 'home') {
     for (const sg of [-1, 1]) {
       const x0 = sg * 1.8, x1 = sg * 3.0;
-      if (W > 3.4) glow.face([x0, 1.0, D - 0.02], [x1, 1.0, D - 0.02], [x1, 2.2, D - 0.02], [x0, 2.2, D - 0.02], [0, 0, -1], [0.45, 0.54, 0.62]);
+      if (W > 3.4) win.face([x0, 1.0, D - 0.02], [x1, 1.0, D - 0.02], [x1, 2.2, D - 0.02], [x0, 2.2, D - 0.02], [0, 0, -1], [1, 1, 1]);
     }
   }
 
@@ -123,7 +123,8 @@ export function buildInterior(door, mats, groundY) {
   let keeper = null;
   const goods = GOODS[kind];
   const shelfRow = (x, z, hx, hz, h, alongX) => {
-    box(x, z, 0, h, hx, hz, C.darkMetal);
+    box(x, z, 0, h, hx, hz, C.darkMetal, false);
+    solid(x, z, hx + 0.12, hz + 0.12, h);
     if (!goods) return;
     for (let lv = 0.35; lv < h - 0.2; lv += 0.45) {
       const n = Math.floor((alongX ? hx : hz) * 2 / 0.22);
@@ -226,9 +227,10 @@ export function buildInterior(door, mats, groundY) {
   } else if (kind === 'diner' || kind === 'cafe' || kind === 'bar') {
     // the counter along the back with stools, tables in the front
     const cz = -D + 1.85;
-    box(0, cz, 0, 1.05, W - 1.2, 0.4, kind === 'bar' ? C.darkWood : C.cream);
+    box(0, cz, 0, 1.05, W - 1.2, 0.4, kind === 'bar' ? C.darkWood : C.cream, false);
     stuff.box(0, cz, 1.05, 1.1, W - 1.1, 0.48, 0, kind === 'bar' ? C.counter : C.red);
-    for (let x = -W + 1.8; x < W - 1.4; x += 1.1) { stuff.prism(x, cz + 0.95, 0, 0.7, 0.05, 5, C.metal); stuff.prism(x, cz + 0.95, 0.7, 0.78, 0.2, 8, C.vinyl); solid(x, cz + 0.95, 0.18, 0.18, 0.78); }
+    solid(0, cz, W - 1.1, 0.48, 1.1);
+    for (let x = -W + 1.8; x < W - 1.4; x += 1.1) { stuff.prism(x, cz + 0.95, 0, 0.7, 0.05, 5, C.metal); stuff.prism(x, cz + 0.95, 0.7, 0.78, 0.2, 8, C.vinyl); solid(x, cz + 0.95, 0.20, 0.20, 0.78); }
     box(0, -D + 0.3, 0, kind === 'bar' ? 2.2 : 1.2, W - 0.4, 0.3, C.darkWood); // back bar
     if (kind === 'bar') for (let x = -W + 0.8; x < W - 0.6; x += 0.25) stuff.prism(x, -D + 0.35, 1.25, 1.55 + rng() * 0.15, 0.05, 5, [0.2 + rng() * 0.4, 0.4 + rng() * 0.3, 0.2]);
     else glow.face([-1, 1.4, -D + 0.62], [1, 1.4, -D + 0.62], [1, 2.2, -D + 0.62], [-1, 2.2, -D + 0.62], [0, 0, 1], [1, 0.92, 0.7]); // menu board
@@ -247,7 +249,7 @@ export function buildInterior(door, mats, groundY) {
       solid(-W + 1.2, z, 0.35, 0.35, 1.3);
       glow.face([-W + 0.02, 1.1, z - 0.6], [-W + 0.02, 1.1, z + 0.6], [-W + 0.02, 2.0, z + 0.6], [-W + 0.02, 2.0, z - 0.6], [1, 0, 0], [0.75, 0.82, 0.86]); // mirror
       box(-W + 0.3, z, 0.9, 1.0, 0.25, 0.6, C.white, false);
-      if (k === 0) keeper = { x: -W + 1.9, z: z + 0.4, yaw: -Math.PI / 2, look: door.id * 3 + 1 };
+      if (k === 0) keeper = { x: -W + 2.05, z: z + 0.55, yaw: -Math.PI / 2, look: door.id * 3 + 1 };
     }
     for (let z = -D + 1.2; z < D - 2; z += 0.8) chair(W - 0.5, z, C.blue, Math.PI / 2);
   } else if (kind === 'laundry') {
@@ -268,12 +270,14 @@ export function buildInterior(door, mats, groundY) {
     for (const sg of [-1, 1]) box(sx, sg * 1.25, 0, 0.65, 0.5, 0.18, C.sofa);
     box(W - 1.75, 0, 0, 0.42, 0.35, 0.6, C.darkWood); // coffee table
     const tx = Math.max(-W + 0.5, W - 3.4);
-    box(tx, 0, 0, 0.6, 0.25, 0.7, C.darkWood); // TV stand, screen toward the sofa
+    box(tx, 0, 0, 0.6, 0.25, 0.7, C.darkWood, false); // TV stand, screen toward the sofa
     stuff.box(tx, 0, 0.6, 1.15, 0.3, 0.45, 0, C.black);
+    solid(tx, 0, 0.30, 0.70, 1.15);
     glow.face([tx + 0.31, 0.66, 0.38], [tx + 0.31, 0.66, -0.38], [tx + 0.31, 1.08, -0.38], [tx + 0.31, 1.08, 0.38], [1, 0, 0], [0.45, 0.6, 0.75]);
     const kw = Math.min(2.5, W - 0.8);
-    box(-W + 0.6 + kw - 0.6, -D + 0.35, 0, 0.9, kw, 0.32, C.white); // kitchen run
+    box(-W + 0.6 + kw - 0.6, -D + 0.35, 0, 0.9, kw, 0.32, C.white, false); // kitchen run
     stuff.box(-W + 0.6 + kw - 0.6, -D + 0.35, 0.9, 0.95, kw, 0.34, 0, C.darkMetal);
+    solid(-W + 0.6 + kw - 0.6, -D + 0.35, kw, 0.34, 0.95);
     box(-W + 0.45, -D + 1.4, 0, 1.9, 0.4, 0.35, C.white); // fridge
     box(-W + 0.3, 0.6, 0, 1.9, 0.3, 0.9, C.darkWood); // bookcase
     for (let k = 0; k < 18; k++) stuff.box(-W + 0.62, -0.1 + (k % 9) * 0.16, 0.4 + Math.floor(k / 9) * 0.55, 0.65 + Math.floor(k / 9) * 0.55, 0.03, 0.06, 0, GOODS.books[k % 5]);
@@ -303,20 +307,43 @@ export function buildInterior(door, mats, groundY) {
   add(walls, mats.wall, 'walls');
   add(stuff, mats.interiorProps || mats.props, 'furniture');
   add(glow, mats.glow, 'lights');
+  let windowMat = null;
+  if (!win.empty()) {
+    windowMat = new THREE.MeshBasicMaterial({ color: 0x7694b4, vertexColors: true });
+    add(win, windowMat, 'windows');
+  }
   const doorMat = kind === 'home' ? mats.doorHouse
     : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? (mats.doorGarage || mats.doorLobby)
       : kind === 'lobby' ? mats.doorLobby
         : mats.doorShop;
   add(dr, doorMat, 'exit-door');
 
-  // Dedicated warm interior lighting so rooms are well-lit day or night (INT-01)
-  const ambLight = new THREE.AmbientLight(0xfff4e2, 0.50);
-  ambLight.name = 'interior-ambient';
-  group.add(ambLight);
-  const ceilLight = new THREE.PointLight(0xfff1d6, 1.05, isLarge ? 30 : 22);
+  // Warm, directional interior lighting with hemisphere shading + ceiling/accent point lights
+  const isWarmIntimate = kind === 'bar' || kind === 'cafe' || kind === 'home' || kind === 'diner';
+  const hemiLight = new THREE.HemisphereLight(isWarmIntimate ? 0xffe9c8 : 0xfff6e8, 0x3b332a, isWarmIntimate ? 0.48 : 0.56);
+  hemiLight.name = 'interior-hemi';
+  group.add(hemiLight);
+  const ceilLight = new THREE.PointLight(isWarmIntimate ? 0xffe4b5 : 0xfff2dc, isWarmIntimate ? 1.10 : 1.18, isLarge ? 32 : 24);
   ceilLight.position.set(0, H - 0.35, 0);
   ceilLight.name = 'interior-point';
   group.add(ceilLight);
+  const accentLight = new THREE.PointLight(0xffd89c, 0.42, 14);
+  accentLight.position.set(keeper ? keeper.x : 0, H - 0.55, keeper ? keeper.z : D * 0.35);
+  accentLight.name = 'interior-accent';
+  group.add(accentLight);
+
+  const _winDay = new THREE.Color(0x7694b4);
+  const _winNight = new THREE.Color(0x111a2e);
+  const _ceilDay = new THREE.Color(isWarmIntimate ? 0xffe4b5 : 0xfff2dc);
+  const _ceilNight = new THREE.Color(isWarmIntimate ? 0xffcfa0 : 0xffe4b8);
+  function setExteriorNight(night) {
+    const n = Math.max(0, Math.min(1, night || 0));
+    if (windowMat) windowMat.color.copy(_winDay).lerp(_winNight, n);
+    ceilLight.color.copy(_ceilDay).lerp(_ceilNight, n);
+    ceilLight.intensity = (isWarmIntimate ? 1.10 : 1.18) + n * 0.16;
+    hemiLight.intensity = (isWarmIntimate ? 0.48 : 0.56) - n * 0.08;
+    accentLight.intensity = 0.40 + n * 0.20;
+  }
 
   const km = KEEPER_META[kind] || KEEPER_META.default;
   const kw = keeper
@@ -327,8 +354,12 @@ export function buildInterior(door, mats, groundY) {
   return {
     kind, group, colliders, floorY, spawn, exit, keeper: kw, label: door.label || '',
     centre: { x: ox, z: oz }, size: { W, D, H }, yaw,
+    setExteriorNight,
     getGroundInfo: () => ({ height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: 'tarmac', grip: 1, indoor: true }),
-    dispose() { group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh) m.geometry.dispose(); }); },
+    dispose() {
+      group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh) m.geometry.dispose(); });
+      if (windowMat) windowMat.dispose();
+    },
   };
 }
 
