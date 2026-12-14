@@ -668,7 +668,7 @@ export function streetscape(region) {
               }
             }
           }
-          if (rng() < 0.4) { const p = at(1.5, curb - 0.7); tryPut('manhole', p.x, p.z, 0, 0.1); }
+          if (a1 - a0 >= 10 && rng() < 0.4) { const p = at(4.8, I.hw - 0.55); tryPut('manhole', p.x, p.z, 0, 0.4, { roadKind: e.kind }); }
         }
         // a bus stop on some avenue blocks, toward the far end in the direction of travel
         let busA = -100;

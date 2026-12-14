@@ -1323,6 +1323,31 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     '}'
   ].join('\n');
 
+  // PROP-104: Regex-safe, whitespace-tolerant shader patcher with one-time defensive warning
+  const warnedShaderPatches = new Set();
+  function patchShader(srcCode, pattern, replacement, label) {
+    if (typeof srcCode !== 'string') return srcCode;
+    const next = srcCode.replace(pattern, replacement);
+    if (next === srcCode && label && !warnedShaderPatches.has(label)) {
+      warnedShaderPatches.add(label);
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn('[PSXPipeline] Shader patch anchor not found: ' + label);
+      }
+    }
+    return next;
+  }
+
+  const RE_UV_VERTEX = /#include\s+<uv_vertex>/;
+  const RE_PROJECT_VERTEX = /#include\s+<project_vertex>/;
+  const RE_MAP_FRAGMENT = /#include\s+<map_fragment>/;
+  const RE_EMISSIVE_FRAGMENT = /#include\s+<emissivemap_fragment>/;
+  const RE_SHADOWMAP_PARS = /#include\s+<shadowmap_pars_fragment>/;
+  const RE_SHADOWMASK_PARS = /#include\s+<shadowmask_pars_fragment>/;
+  const RE_LIGHTS_BEGIN = /#include\s+<lights_fragment_begin>/;
+  const RE_DITHER_FRAGMENT = /#include\s+<dithering_fragment>/;
+  const RE_GET_SHADOW_RETURN = /([ \t]*)(return\s+shadow\s*;\s*\r?\n[ \t]*\})/;
+  const RE_PHONG_DIR_SHADOW = /directLight\.color\s*\*=\s*all\(\s*bvec2\(\s*directLight\.visible\s*,\s*receiveShadow\s*\)\s*\)\s*\?\s*getShadow\(\s*directionalShadowMap\[\s*i\s*\]\s*,\s*directionalLightShadow\.shadowMapSize\s*,\s*directionalLightShadow\.shadowBias\s*,\s*directionalLightShadow\.shadowRadius\s*,\s*vDirectionalShadowCoord\[\s*i\s*\]\s*\)\s*:\s*1\.0\s*;/;
+
   /**
    * PROP-45: Injects unified 5-bit Bayer dithering into non-snapped atmospheric materials
    * (sky dome, horizon silhouette rings, clouds, rain/spray) for cohesive PSX output.
@@ -1339,14 +1364,16 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       if (shader.fragmentShader.indexOf('psxBayer4x4') < 0) {
         shader.fragmentShader = BAYER_GLSL + '\n' + shader.fragmentShader;
       }
-      if (shader.fragmentShader.indexOf('#include <dithering_fragment>') >= 0) {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <dithering_fragment>',
+      if (RE_DITHER_FRAGMENT.test(shader.fragmentShader)) {
+        shader.fragmentShader = patchShader(
+          shader.fragmentShader,
+          RE_DITHER_FRAGMENT,
           [
             '#include <dithering_fragment>',
             'float psxAtmoDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
             'gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxAtmoDither + 0.5) / 31.0, 0.0, 1.0);'
-          ].join('\n')
+          ].join('\n'),
+          'atmo:dithering_fragment'
         );
       }
     };
@@ -1418,7 +1445,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     });
 
     mat.customProgramCacheKey = function () {
-      return (hasCustomSnap ? ('psx_snap_' + snapX + '_' + snapY + '_bayer5_csm2') : 'psx_snap_shared_bayer5_csm2')
+      return (hasCustomSnap ? ('psx_snap_' + snapX + '_' + snapY + '_bayer5_csm3') : 'psx_snap_shared_bayer5_csm3')
         + (useInstFade ? '_ifade' : '')
         + (useInstFaceUv ? '_ifaceuv' : '')
         + (useEnvReflect ? '_fres' : '')
@@ -1453,8 +1480,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       shader.vertexShader = vertHeader + shader.vertexShader;
 
       if (useInstFaceUv) {
-        shader.vertexShader = shader.vertexShader.replace(
-          '#include <uv_vertex>',
+        shader.vertexShader = patchShader(
+          shader.vertexShader,
+          RE_UV_VERTEX,
           [
             '#include <uv_vertex>',
             '#ifdef USE_UV',
@@ -1462,12 +1490,14 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
             '    vUv += aFaceUv;',
             '  }',
             '#endif'
-          ].join('\n')
+          ].join('\n'),
+          'vert:uv_vertex'
         );
       }
 
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <project_vertex>',
+      shader.vertexShader = patchShader(
+        shader.vertexShader,
+        RE_PROJECT_VERTEX,
         [
           '#include <project_vertex>',
           'vPsxViewZ = -mvPosition.z;',
@@ -1486,16 +1516,15 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
             '#endif',
             'vPsxWorldNormal = normalize(mat3(modelMatrix) * psxWn3);'
           ].join('\n') : '',
-          // PROP-43: Near-plane snap guard w > 0.35 prevents near-clip polygon explosions
-          'if (gl_Position.w > 0.35) {',
-          '  vec4 psxSnapped = gl_Position;',
-          '  psxSnapped.xyz = gl_Position.xyz / gl_Position.w;',
-          '  psxSnapped.x = floor(uPsxSnap.x * psxSnapped.x + 0.5) / uPsxSnap.x;',
-          '  psxSnapped.y = floor(uPsxSnap.y * psxSnapped.y + 0.5) / uPsxSnap.y;',
-          '  psxSnapped.xyz *= gl_Position.w;',
-          '  gl_Position = psxSnapped;',
+          // PROP-104: Smooth near-plane snap transition (0.35..1.4) prevents close-up cockpit/interior pop & clip explosion
+          'float psxSnapW = smoothstep(0.35, 1.4, gl_Position.w);',
+          'if (psxSnapW > 0.001) {',
+          '  vec2 psxNdc = gl_Position.xy / gl_Position.w;',
+          '  vec2 psxQuant = floor(uPsxSnap * psxNdc + 0.5) / uPsxSnap;',
+          '  gl_Position.xy = mix(gl_Position.xy, psxQuant * gl_Position.w, psxSnapW);',
           '}'
-        ].filter(Boolean).join('\n')
+        ].filter(Boolean).join('\n'),
+        'vert:project_vertex'
       );
 
       shader.fragmentShader = 'varying float vPsxViewZ;\n'
@@ -1509,22 +1538,25 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
         + shader.fragmentShader;
 
       // PROP-39: World-space macro fBM modulation (80 m + 240 m) breaks 16 m tiling on terrain & asphalt
-      if (useMacroNoise && shader.fragmentShader.indexOf('#include <map_fragment>') >= 0) {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <map_fragment>',
+      if (useMacroNoise && RE_MAP_FRAGMENT.test(shader.fragmentShader)) {
+        shader.fragmentShader = patchShader(
+          shader.fragmentShader,
+          RE_MAP_FRAGMENT,
           [
             '#include <map_fragment>',
             'float psxM80 = psxVNoise(vPsxWorldPos.xz * 0.0125);',
             'float psxM240 = psxVNoise(vPsxWorldPos.xz * 0.00417 + vec2(13.7, 29.3));',
             'diffuseColor.rgb *= mix(0.84, 1.14, psxM80 * 0.65 + psxM240 * 0.35);'
-          ].join('\n')
+          ].join('\n'),
+          'frag:map_fragment'
         );
       }
 
       // PROP-38: Per-window procedural hash night lighting (2700K amber vs 5200K cool) + city night ambient floor
-      if (useFacadeHash && shader.fragmentShader.indexOf('#include <emissivemap_fragment>') >= 0) {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <emissivemap_fragment>',
+      if (useFacadeHash && RE_EMISSIVE_FRAGMENT.test(shader.fragmentShader)) {
+        shader.fragmentShader = patchShader(
+          shader.fragmentShader,
+          RE_EMISSIVE_FRAGMENT,
           [
             '#include <emissivemap_fragment>',
             '#ifdef USE_UV',
@@ -1540,38 +1572,47 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
             '  totalEmissiveRadiance *= psxWinOn * psxWinDim * psxWinTint;',
             '#endif',
             'totalEmissiveRadiance += uPsxNightAmbient * (uPsxNightFactor * 0.35);'
-          ].join('\n')
+          ].join('\n'),
+          'frag:emissivemap_fragment'
         );
       }
 
-      // PROP-22: Radial edge fade inside getShadow() to eliminate hard rectangular shadow cutoffs
-      if (shader.fragmentShader.indexOf('#include <shadowmap_pars_fragment>') >= 0 && THREE.ShaderChunk && THREE.ShaderChunk.shadowmap_pars_fragment) {
-        const fadedPars = THREE.ShaderChunk.shadowmap_pars_fragment.replace(
-          '\t\treturn shadow;\n\t}',
-          '\t\tfloat psxEdge = max( abs( shadowCoord.x - 0.5 ), abs( shadowCoord.y - 0.5 ) ) * 2.0;\n' +
-          '\t\tshadow = mix( shadow, 1.0, smoothstep( 0.80, 0.98, psxEdge ) );\n' +
-          '\t\treturn shadow;\n\t}'
+      // PROP-22 + PROP-104: Radial edge fade inside getShadow() using whitespace-tolerant regex patch
+      if (RE_SHADOWMAP_PARS.test(shader.fragmentShader) && THREE.ShaderChunk && THREE.ShaderChunk.shadowmap_pars_fragment) {
+        const fadedPars = patchShader(
+          THREE.ShaderChunk.shadowmap_pars_fragment,
+          RE_GET_SHADOW_RETURN,
+          '$1float psxEdge = max( abs( shadowCoord.x - 0.5 ), abs( shadowCoord.y - 0.5 ) ) * 2.0;\n' +
+          '$1shadow = mix( shadow, 1.0, smoothstep( 0.80, 0.98, psxEdge ) );\n' +
+          '$1$2',
+          'chunk:shadowmap_pars_fragment:return_shadow'
         );
-        shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmap_pars_fragment>', fadedPars);
+        shader.fragmentShader = patchShader(shader.fragmentShader, RE_SHADOWMAP_PARS, fadedPars, 'frag:shadowmap_pars_fragment');
       }
 
-      // PROP-21: 2-Cascade smoothstep(45, 55, vPsxViewZ) blend + smoothstep(200, 240, vPsxViewZ) distance fade (Lambert)
-      if (shader.fragmentShader.indexOf('#include <shadowmask_pars_fragment>') >= 0) {
+      // PROP-103: Distance-branched 2-Cascade CSM (Lambert) — skip >= 240 m, single cascade outside 45..55 m blend band
+      if (RE_SHADOWMASK_PARS.test(shader.fragmentShader)) {
         const csmMaskGlsl = [
           'float getShadowMask() {',
           '  float shadow = 1.0;',
           '  #ifdef USE_SHADOWMAP',
           '  #if NUM_DIR_LIGHT_SHADOWS >= 2',
-          '    if ( receiveShadow ) {',
-          '      float s0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
-          '      float s1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
-          '      float csmBlend = smoothstep( 45.0, 55.0, vPsxViewZ );',
-          '      float csmVal = mix( s0, s1, csmBlend );',
+          '    if ( receiveShadow && vPsxViewZ < 240.0 ) {',
+          '      float csmVal;',
+          '      if ( vPsxViewZ < 45.0 ) {',
+          '        csmVal = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '      } else if ( vPsxViewZ > 55.0 ) {',
+          '        csmVal = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
+          '      } else {',
+          '        float s0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '        float s1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
+          '        csmVal = mix( s0, s1, smoothstep( 45.0, 55.0, vPsxViewZ ) );',
+          '      }',
           '      float distFade = smoothstep( 200.0, 240.0, vPsxViewZ );',
           '      shadow *= mix( csmVal, 1.0, distFade );',
           '    }',
           '  #elif NUM_DIR_LIGHT_SHADOWS == 1',
-          '    if ( receiveShadow ) {',
+          '    if ( receiveShadow && vPsxViewZ < 240.0 ) {',
           '      float s0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
           '      float distFade = smoothstep( 200.0, 240.0, vPsxViewZ );',
           '      shadow *= mix( s0, 1.0, distFade );',
@@ -1599,18 +1640,24 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
           '  return shadow;',
           '}'
         ].join('\n');
-        shader.fragmentShader = shader.fragmentShader.replace('#include <shadowmask_pars_fragment>', csmMaskGlsl);
+        shader.fragmentShader = patchShader(shader.fragmentShader, RE_SHADOWMASK_PARS, csmMaskGlsl, 'frag:shadowmask_pars_fragment');
       }
 
-      // PROP-21: Same 2-Cascade blend + distance fade for MeshPhongMaterial (#include <lights_fragment_begin>)
-      if (shader.fragmentShader.indexOf('#include <lights_fragment_begin>') >= 0 && THREE.ShaderChunk && THREE.ShaderChunk.lights_fragment_begin) {
-        const origDirLine = 'directLight.color *= all( bvec2( directLight.visible, receiveShadow ) ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;';
+      // PROP-103 + PROP-104: Distance-branched 2-Cascade CSM for MeshPhongMaterial with regex-safe chunk patch
+      if (RE_LIGHTS_BEGIN.test(shader.fragmentShader) && THREE.ShaderChunk && THREE.ShaderChunk.lights_fragment_begin) {
         const csmDirBlock = [
-          'if ( all( bvec2( directLight.visible, receiveShadow ) ) ) {',
+          'if ( all( bvec2( directLight.visible, receiveShadow ) ) && vPsxViewZ < 240.0 ) {',
           '  #if ( NUM_DIR_LIGHT_SHADOWS >= 2 ) && ( UNROLLED_LOOP_INDEX == 0 )',
-          '    float psxS0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
-          '    float psxS1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
-          '    float psxCsm = mix( psxS0, psxS1, smoothstep( 45.0, 55.0, vPsxViewZ ) );',
+          '    float psxCsm;',
+          '    if ( vPsxViewZ < 45.0 ) {',
+          '      psxCsm = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '    } else if ( vPsxViewZ > 55.0 ) {',
+          '      psxCsm = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
+          '    } else {',
+          '      float psxS0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
+          '      float psxS1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
+          '      psxCsm = mix( psxS0, psxS1, smoothstep( 45.0, 55.0, vPsxViewZ ) );',
+          '    }',
           '    directLight.color *= mix( psxCsm, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) );',
           '  #else',
           '    float psxS = getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] );',
@@ -1618,12 +1665,18 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
           '  #endif',
           '}'
         ].join('\n');
-        const patchedLights = THREE.ShaderChunk.lights_fragment_begin.replace(origDirLine, csmDirBlock);
-        shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_begin>', patchedLights);
+        const patchedLights = patchShader(
+          THREE.ShaderChunk.lights_fragment_begin,
+          RE_PHONG_DIR_SHADOW,
+          csmDirBlock,
+          'chunk:lights_fragment_begin:dir_shadow'
+        );
+        shader.fragmentShader = patchShader(shader.fragmentShader, RE_LIGHTS_BEGIN, patchedLights, 'frag:lights_fragment_begin');
       }
 
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <dithering_fragment>',
+      shader.fragmentShader = patchShader(
+        shader.fragmentShader,
+        RE_DITHER_FRAGMENT,
         [
           '#include <dithering_fragment>',
           useInstFade ? 'if (vInstFade < 0.999 && psxBayer4x4(gl_FragCoord.xy) >= vInstFade) discard;' : '',
@@ -1640,7 +1693,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
           ].join('\n') : '',
           'float psxDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
           'gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxDither + 0.5) / 31.0, 0.0, 1.0);'
-        ].filter(Boolean).join('\n')
+        ].filter(Boolean).join('\n'),
+        'frag:dithering_fragment'
       );
     };
 

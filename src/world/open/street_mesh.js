@@ -1,7 +1,9 @@
 import * as THREE from 'three';
-import { Bucket, ROAD_LIFT, ROAD_LAYER_LIFT } from './bucket.js';
+import { registry } from '../../registry.js';
+import { Bucket, ROAD_LIFT } from './bucket.js';
+import { ROAD_LAYER_LIFT } from './ground.js';
 import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
-import { propGeometry, parkedCarGeometry, PROP_BASE } from './street_kit.js';
+import { propGeometry, parkedCarGeometry, urbanTreeGeometry, PROP_BASE } from './street_kit.js';
 import { STOREFRONT_SLOTS } from './materials.js';
 import { hash2i } from './rng.js';
 
@@ -192,9 +194,9 @@ function mulc(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
 
 /** Ground floors: shop windows, doors, awnings and name boards; porches on houses. */
 function addAtlasDoor(bucket, p0, p1, p2, p3, f, col, cellCol, cellRow) {
-  const eps = 0.004;
-  const u0 = cellCol * 0.5 + eps, u1 = (cellCol + 1) * 0.5 - eps;
-  const v0 = (1 - cellRow) * 0.5 + eps, v1 = (2 - cellRow) * 0.5 - eps;
+  const epsU = 0.009, epsV = 0.005;
+  const u0 = cellCol * 0.5 + epsU, u1 = (cellCol + 1) * 0.5 - epsU;
+  const v0 = (1 - cellRow) * 0.5 + epsV, v1 = (2 - cellRow) * 0.5 - epsV;
   const a = bucket.v(p0[0], p0[1], p0[2], u0, v0, col);
   const b = bucket.v(p1[0], p1[1], p1[2], u1, v0, col);
   const c = bucket.v(p2[0], p2[1], p2[2], u1, v1, col);
@@ -239,7 +241,7 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
       addAtlasDoor(allDoors, at(d.u - 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy + 2.5), at(d.u - 0.9, 0.08, gy + 2.5), F, WHITE, 0, 0);
       // PROP-68: Subtle diegetic glowing OPEN sign / warm threshold strip on enterable shop doors
       lamps.box(fx + c * d.u + nx * 0.14, fz + s * d.u + nz * 0.14, gy + 2.54, gy + 2.72, 0.36, 0.04, b.yaw, [1.35, 1.15, 0.65]);
-      lamps.box(fx + c * d.u + nx * 0.24, fz + s * d.u + nz * 0.24, gy + 0.005, gy + 0.025, 0.72, 0.16, b.yaw, [0.95, 0.88, 0.68]);
+      lamps.box(fx + c * d.u + nx * 0.24, fz + s * d.u + nz * 0.24, gy + 0.020, gy + 0.040, 0.72, 0.16, b.yaw, [0.95, 0.88, 0.68]);
       // Proportional name board: clamp width to readable aspect ratio (~4:1..8:1, never stretched 5.7x)
       const signH = 0.65;
       const signHW = Math.min(Math.max(0.9, w - 0.3), Math.max(1.4, (d.shop.name.length * 0.32 + 0.9) * 0.5));
@@ -267,7 +269,7 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
       const reach = L ? d.lat - (L.hw + L.sw) : 4;
       if (reach > 0.5) {
         // PROP-80: Subdivide garden path every 1.0 m following H(x, z) so it never clips through slopes
-        const startOut = 1.95, endOut = reach + 0.1;
+        const startOut = 1.95, endOut = Math.max(startOut + 0.2, reach - 0.02);
         const span = Math.max(0.2, endOut - startOut);
         const segs = Math.max(1, Math.ceil(span / 1.0));
         let prevL = null, prevR = null;
@@ -310,9 +312,11 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
   add(store, mats.storefront, 'storefronts');
   add(allDoors, mats.doors || mats.doorShop, 'doors');
   add(awn, mats.awning, 'awnings');
-  // Proportional 256x32 sign cells paginated across sheets (no 128-sign cap, 1:1 texel aspect, polygonOffset)
+  // PROP-059: Proportional 512x64 mipmapped & anisotropic sign cells paginated across sheets
   if (signs.length && typeof document !== 'undefined') {
-    const CELL_W = 256, CELL_H = 32, MAX_ROWS = 64, COLS = 2, PER_SHEET = MAX_ROWS * COLS;
+    const CELL_W = 512, CELL_H = 64, MAX_ROWS = 32, COLS = 2, PER_SHEET = MAX_ROWS * COLS;
+    const pPipe = registry.PSXPipeline;
+    const maxAniso = (pPipe && typeof pPipe.getMaxAnisotropy === 'function') ? pPipe.getMaxAnisotropy() : 4;
     for (let offset = 0; offset < signs.length; offset += PER_SHEET) {
       const batch = signs.slice(offset, offset + PER_SHEET);
       const useCols = batch.length > MAX_ROWS ? COLS : 1;
@@ -331,16 +335,16 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
         const drawW = Math.min(CELL_W, Math.round(aspect * CELL_H));
         const padX = Math.floor((CELL_W - drawW) * 0.5);
         g.fillStyle = bg; g.fillRect(ox, oy, CELL_W, CELL_H);
-        g.fillStyle = fg; g.fillRect(ox + padX, oy + 1, drawW, 2); g.fillRect(ox + padX, oy + CELL_H - 3, drawW, 2);
-        const fontSize = Math.max(12, Math.min(20, Math.floor((drawW - 14) / Math.max(6, sg.d.shop.name.length) * 1.55)));
+        g.fillStyle = fg; g.fillRect(ox + padX, oy + 2, drawW, 4); g.fillRect(ox + padX, oy + CELL_H - 6, drawW, 4);
+        const fontSize = Math.max(24, Math.min(40, Math.floor((drawW - 28) / Math.max(6, sg.d.shop.name.length) * 1.55)));
         g.font = 'bold ' + fontSize + 'px monospace';
         g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillText(sg.d.shop.name, ox + CELL_W * 0.5, oy + CELL_H * 0.5 + 1, drawW - 12);
+        g.fillText(sg.d.shop.name, ox + CELL_W * 0.5, oy + CELL_H * 0.5 + 2, drawW - 24);
 
-        const uMin = (ox + padX + 0.5) / cv.width;
-        const uMax = (ox + padX + drawW - 0.5) / cv.width;
-        const v0 = 1 - (oy + CELL_H - 0.5) / cv.height;
-        const v1 = 1 - (oy + 0.5) / cv.height;
+        const uMin = (ox + padX + 1.0) / cv.width;
+        const uMax = (ox + padX + drawW - 1.0) / cv.width;
+        const v0 = 1 - (oy + CELL_H - 1.0) / cv.height;
+        const v1 = 1 - (oy + 1.0) / cv.height;
         const [p0, p1, p2, p3] = sg.quad;
         const by = sg.d.building.yaw, back = sg.F[0] * -Math.sin(by) + sg.F[2] * Math.cos(by) < 0;
         const uL = back ? uMax : uMin, uR = back ? uMin : uMax;
@@ -349,7 +353,10 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
         sb.quad(a, b2, c2, d2, sg.F[0], 0, sg.F[2]);
       });
       const t = new THREE.CanvasTexture(cv);
-      t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestFilter; t.generateMipmaps = false;
+      t.magFilter = THREE.LinearFilter;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.generateMipmaps = true;
+      t.anisotropy = Math.min(4, maxAniso);
       t.userData = { disposable: true };
       const signOpts = { map: t, emissive: 0x202020, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 };
       const p = mats.makeLocal ? mats.makeLocal(signOpts) : new THREE.MeshLambertMaterial(signOpts);
@@ -478,7 +485,9 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   const M = new Merge();
   const ML = new Merge();
   const MT = new Merge();
+  const MTB = new Merge();
   const MC = new Merge();
+  const MM = new Merge();
   if (lod === 0 && sharedBuckets) {
     mergeBucketInto(M, sharedBuckets.trim);
     mergeBucketInto(ML, sharedBuckets.lamps);
@@ -491,7 +500,8 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     const base = PROP_BASE[kind] || 'sidewalk';
     // PROP-76: Anchor wall props (AC units) to building center ground height H(p.bx, p.bz)
     const g = (base === 'wall' && p.bx != null && p.bz != null) ? H(p.bx, p.bz) : H(p.x, p.z);
-    let y = base === 'ground' ? g - 0.05 : base === 'road' ? g + ROAD_LIFT + 0.028 : base === 'wall' ? g + p.y : g + ROAD_LIFT + CURB;
+    const roadLift = (p.roadKind && ROAD_LAYER_LIFT[p.roadKind] != null) ? ROAD_LAYER_LIFT[p.roadKind] : ROAD_LAYER_LIFT.street;
+    let y = base === 'ground' ? g - 0.05 : base === 'road' ? g + roadLift + 0.025 : base === 'wall' ? g + p.y : g + ROAD_LIFT + CURB;
     if (SLOPE_PROPS.has(kind)) {
       alignToSlope(H, p.x, p.z, -(p.yaw || 0), 1.0, _q);
       const span = WIDE_SLOPE_SPAN[kind];
@@ -508,9 +518,17 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     }
     const sc = tree ? p.s || 1 : 1;
     _m.compose(_p.set(p.x, y, p.z), _q, _s.set(sc, sc, sc));
-    const target = tree ? MT : kind === 'streetlight' ? ML : M;
-    const geo = lod >= 1 ? lod1Geo : propGeometry(kind, p.v || 0);
-    target.add(geo, _m, tree ? GREENS[p.g || 0] : GREENS[0]);
+    if (tree && lod === 0) {
+      // PROP-062: Route urban tree trunk -> mats.bark, iron grate -> mats.street, canopy -> mats.foliage
+      const [gTrunk, gGrate, gCanopy] = urbanTreeGeometry(p.kind === 'lawnTree');
+      if (gTrunk) MTB.add(gTrunk, _m, GREENS[0]);
+      if (gGrate) M.add(gGrate, _m, GREENS[0]);
+      if (gCanopy) MT.add(gCanopy, _m, GREENS[p.g || 0]);
+    } else {
+      const target = tree ? MT : kind === 'streetlight' ? ML : kind === 'manhole' ? MM : M;
+      const geo = lod >= 1 ? lod1Geo : propGeometry(kind, p.v || 0);
+      target.add(geo, _m, tree ? GREENS[p.g || 0] : GREENS[0]);
+    }
   }
   if (lod === 0) {
     for (const c of ch.parked) {
@@ -525,6 +543,12 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     const m = new THREE.Mesh(MT.geometry(), mats.foliage || mats.street);
     m.name = 'street-trees';
     if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
+    group.add(m);
+  }
+  if (!MTB.empty()) {
+    const m = new THREE.Mesh(MTB.geometry(), mats.bark || mats.wood || mats.street);
+    m.name = 'street-tree-trunks';
+    m.castShadow = true; m.receiveShadow = true;
     group.add(m);
   }
   if (!MC.empty()) {
@@ -544,6 +568,12 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     const m = new THREE.Mesh(ML.geometry(), mats.lamp || mats.street);
     m.name = 'street-lamps';
     if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
+    group.add(m);
+  }
+  if (!MM.empty()) {
+    const m = new THREE.Mesh(MM.geometry(), mats.manhole || mats.street);
+    m.name = 'street-manholes';
+    if (lod === 0) { m.receiveShadow = true; }
     group.add(m);
   }
 }

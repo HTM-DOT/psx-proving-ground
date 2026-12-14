@@ -4,6 +4,8 @@ import { clamp } from '../shared/math.js';
 (function () {
   'use strict';
 
+  const ROAD_PRIORITY = { highway: 4, ring: 3, avenue: 2, rural: 2, street: 1, dirt: 0 };
+
   function wrapAngle(a) {
     let r = a;
     while (r > Math.PI) r -= Math.PI * 2;
@@ -64,15 +66,96 @@ import { clamp } from '../shared/math.js';
     const maxSafe = Math.max(1.2, halfW - vehHalfW - 0.45);
     let desired;
     if (edge.kind === 'avenue') {
-      // Leave clearance from curb-parked cars while scaling with actual avenue width
-      desired = edge.width * 0.20;
+      // Support dual-lane operation on wide avenues (>= 14 m)
+      desired = edge.width >= 14 ? (entry.lanePref === 1 ? 1.85 : 4.25) : edge.width * 0.20;
     } else if (edge.kind === 'highway' || edge.kind === 'ring') {
-      // Alternate outer/inner travel lanes across AI fleet members, scaled to road width
       desired = entry.lanePref === 1 ? edge.width * 0.16 : edge.width * 0.30;
     } else {
       desired = edge.width * 0.25;
     }
     return clamp(desired, 1.4, maxSafe);
+  }
+
+  /**
+   * PROP-043: Convert a raw road waypoint polyline into a smooth right-hand-lane polyline with
+   * quadratic Bézier corner splines at junctions so AI vehicles never cut curbs on 90-degree turns.
+   */
+  function buildSmoothLanePath(rawPath, entry, track) {
+    if (!Array.isArray(rawPath) || rawPath.length < 2) return rawPath || [];
+    const hasRoadGraph = track && typeof track.buildRoadPath === 'function';
+    if (!hasRoadGraph) return rawPath;
+
+    const out = [];
+    const n = rawPath.length;
+    for (let i = 0; i < n; i++) {
+      const wp = rawPath[i];
+      if (i === 0 || i === n - 1) {
+        const other = i === 0 ? rawPath[1] : rawPath[n - 2];
+        const dx = i === 0 ? (other.x - wp.x) : (wp.x - other.x);
+        const dz = i === 0 ? (other.z - wp.z) : (wp.z - other.z);
+        const L = Math.hypot(dx, dz) || 1;
+        const rOff = computeAdaptiveLaneOffset(entry, track, wp.x, wp.z);
+        out.push({ x: wp.x - (dz / L) * rOff, z: wp.z + (dx / L) * rOff });
+        continue;
+      }
+
+      const prev = rawPath[i - 1];
+      const next = rawPath[i + 1];
+      const inDx = wp.x - prev.x, inDz = wp.z - prev.z;
+      const outDx = next.x - wp.x, outDz = next.z - wp.z;
+      const inL = Math.hypot(inDx, inDz) || 1;
+      const outL = Math.hypot(outDx, outDz) || 1;
+      const t0x = inDx / inL, t0z = inDz / inL;
+      const t1x = outDx / outL, t1z = outDz / outL;
+      const dot = t0x * t1x + t0z * t1z;
+
+      const rOffIn = computeAdaptiveLaneOffset(entry, track, wp.x - t0x * Math.min(4, inL * 0.3), wp.z - t0z * Math.min(4, inL * 0.3));
+      const rOffOut = computeAdaptiveLaneOffset(entry, track, wp.x + t1x * Math.min(4, outL * 0.3), wp.z + t1z * Math.min(4, outL * 0.3));
+
+      if (dot < 0.92 && inL > 4.0 && outL > 4.0) {
+        // Sharp corner / junction: insert quadratic Bézier spline from incoming lane to outgoing lane
+        const backDist = Math.min(6.5, inL * 0.35);
+        const fwdDist = Math.min(6.5, outL * 0.35);
+        const p0x = wp.x - t0x * backDist - t0z * rOffIn;
+        const p0z = wp.z - t0z * backDist + t0x * rOffIn;
+        const p2x = wp.x + t1x * fwdDist - t1z * rOffOut;
+        const p2z = wp.z + t1z * fwdDist + t1x * rOffOut;
+
+        // Tangent intersection control point clamped inside junction footprint
+        let p1x = (p0x + p2x) * 0.5, p1z = (p0z + p2z) * 0.5;
+        const det = t0x * t1z - t0z * t1x;
+        if (Math.abs(det) > 0.15) {
+          const alpha = ((p2x - p0x) * t1z - (p2z - p0z) * t1x) / det;
+          if (alpha > 0.5 && alpha < 10.0) {
+            p1x = p0x + t0x * alpha;
+            p1z = p0z + t0z * alpha;
+          }
+        }
+        const d1 = Math.hypot(p1x - wp.x, p1z - wp.z);
+        if (d1 > 7.5) {
+          const k = 7.5 / d1;
+          p1x = wp.x + (p1x - wp.x) * k;
+          p1z = wp.z + (p1z - wp.z) * k;
+        }
+
+        const SUBS = 4;
+        for (let s = 0; s <= SUBS; s++) {
+          const u = s / SUBS;
+          const om = 1 - u;
+          out.push({
+            x: om * om * p0x + 2 * om * u * p1x + u * u * p2x,
+            z: om * om * p0z + 2 * om * u * p1z + u * u * p2z,
+          });
+        }
+      } else {
+        // Gentle bend or straight segment: averaged tangent offset
+        const avgX = t0x + t1x, avgZ = t0z + t1z;
+        const avgL = Math.hypot(avgX, avgZ) || 1;
+        const rOff = 0.5 * (rOffIn + rOffOut);
+        out.push({ x: wp.x - (avgZ / avgL) * rOff, z: wp.z + (avgX / avgL) * rOff });
+      }
+    }
+    return out;
   }
 
   function getSpawnForIndex(track, idx) {
@@ -120,14 +203,34 @@ import { clamp } from '../shared/math.js';
 
   const AI_MODES = ['IDLE', 'TRAFFIC', 'CHASE', 'POLICE', 'DERBY'];
 
+  // PROP-052: Pre-allocated scratch structs (zero allocations in 60 Hz AI hot path)
+  const _routedScratch = { x: 0, z: 0 };
+  const _navScratch = { steer: 0, err: 0, dist: 0, crossTrackErr: 0 };
+  const _aiInputScratch = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+  const _swerveScratch = { along: 0, signedLat: 0, steer: 0 };
+
+  function setInput(throttle, brake, steer, handbrake) {
+    _aiInputScratch.throttle = throttle;
+    _aiInputScratch.brake = brake;
+    _aiInputScratch.steer = steer;
+    _aiInputScratch.handbrake = handbrake;
+    return _aiInputScratch;
+  }
+
   // On maps with a road router (the open world), pursuers follow roads until they are close & LOS is clear.
   function routeTarget(entry, track, tx, tz) {
     entry.routed = false;
-    if (!track || !track.routeToward) return { x: tx, z: tz };
+    if (!track || !track.routeToward) {
+      _routedScratch.x = tx;
+      _routedScratch.z = tz;
+      return _routedScratch;
+    }
     const laneOff = computeAdaptiveLaneOffset(entry, track, entry.sim.pos.x, entry.sim.pos.z);
     const goal = track.routeToward(entry, entry.sim.pos.x, entry.sim.pos.z, tx, tz, laneOff);
     entry.routed = goal.x !== tx || goal.z !== tz;
-    return goal;
+    _routedScratch.x = goal.x;
+    _routedScratch.z = goal.z;
+    return _routedScratch;
   }
 
   // While following roads, drive like a road: about 85 km/h, slower into a turn.
@@ -137,22 +240,55 @@ import { clamp } from '../shared/math.js';
     const spd = Math.hypot(sim.vel.x, sim.vel.z);
     const turn = Math.abs(inp.steer || 0);
     const cap = turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24;
-    if (spd > cap) return { throttle: 0, brake: Math.min(1, 0.3 + (spd - cap) * 0.08), steer: inp.steer, handbrake: 0 };
+    if (spd > cap) {
+      inp.throttle = 0;
+      inp.brake = Math.min(1, 0.3 + (spd - cap) * 0.08);
+      inp.handbrake = 0;
+    }
     return inp;
   }
 
-  // Note: Engine forward vector is (-sin(yaw), 0, -cos(yaw)), so desired yaw = atan2(-dx, -dz)
-  function computeSteerToward(sim, tx, tz) {
+  /**
+   * PROP-042: Speed-dependent Stanley / PD steering controller with yaw-rate damping.
+   * Engine forward vector is (-sin(yaw), 0, -cos(yaw)); positive steer turns right (-yaw, angVel.y < 0).
+   * Damping term +kd * angVelY opposes yaw rate to eliminate high-speed fishtailing.
+   */
+  function computeSteerToward(sim, tx, tz, out, segPrevX, segPrevZ) {
+    const res = out || _navScratch;
     const dx = tx - sim.pos.x;
     const dz = tz - sim.pos.z;
+    const dist = Math.hypot(dx, dz);
     const desiredYaw = Math.atan2(-dx, -dz);
-    const err = wrapAngle(desiredYaw - sim.yaw);
-    // Positive steer turns right (-yaw), negative turns left (+yaw)
-    return {
-      steer: clamp(-err * 1.45, -1, 1),
-      err: err,
-      dist: Math.hypot(dx, dz)
-    };
+    const speed = sim.vel ? Math.hypot(sim.vel.x, sim.vel.z) : 0;
+    const angVelY = (sim.angVel && Number.isFinite(sim.angVel.y)) ? sim.angVel.y : 0;
+
+    let headingErr = wrapAngle(desiredYaw - sim.yaw);
+    let crossTrackErr = 0;
+
+    if (segPrevX !== undefined && segPrevZ !== undefined) {
+      const sdx = tx - segPrevX, sdz = tz - segPrevZ;
+      const segL = Math.hypot(sdx, sdz);
+      if (segL > 0.25) {
+        const segFx = sdx / segL, segFz = sdz / segL;
+        const segYaw = Math.atan2(-segFx, -segFz);
+        headingErr = wrapAngle(segYaw - sim.yaw);
+        // Right vector of path segment is (-segFz, segFx); positive CTE means car is to the right of lane
+        const rx = -segFz, rz = segFx;
+        crossTrackErr = (sim.pos.x - segPrevX) * rx + (sim.pos.z - segPrevZ) * rz;
+      }
+    }
+
+    const kStan = 1.65;
+    const stanleyTerm = Math.atan2(kStan * crossTrackErr, speed + 1.5);
+    const gain = clamp(1.38 - speed * 0.012, 0.78, 1.38);
+    const kd = clamp(0.18 + speed * 0.004, 0.18, 0.34);
+
+    // Positive steer turns right (-yaw, angVelY < 0); +kd * angVelY damps yaw oscillation cleanly
+    res.steer = clamp(-(headingErr + stanleyTerm) * gain + kd * angVelY, -1, 1);
+    res.err = headingErr;
+    res.dist = dist;
+    res.crossTrackErr = crossTrackErr;
+    return res;
   }
 
   /**
@@ -161,17 +297,20 @@ import { clamp } from '../shared/math.js';
    * signedLat = dx * fz - dz * fx is > 0 when walker is on the LEFT, < 0 when on the RIGHT.
    * Therefore: walker on LEFT (signedLat >= 0) -> steer RIGHT (+0.45); walker on RIGHT (< 0) -> steer LEFT (-0.45).
    */
-  function computePedestrianSwerveSteer(sim, walker, baseSteer = 0) {
+  function computePedestrianSwerveSteerInternal(sim, walker, baseSteer, out) {
     const fx = -Math.sin(sim.yaw || 0), fz = -Math.cos(sim.yaw || 0);
     const dx = walker.x - sim.pos.x, dz = walker.z - sim.pos.z;
     const along = dx * fx + dz * fz;
     const signedLat = dx * fz - dz * fx;
     const swerveDelta = signedLat >= 0 ? 0.45 : -0.45;
-    return {
-      along,
-      signedLat,
-      steer: clamp((baseSteer || 0) + swerveDelta, -1, 1)
-    };
+    out.along = along;
+    out.signedLat = signedLat;
+    out.steer = clamp((baseSteer || 0) + swerveDelta, -1, 1);
+    return out;
+  }
+
+  function computePedestrianSwerveSteer(sim, walker, baseSteer = 0) {
+    return computePedestrianSwerveSteerInternal(sim, walker, baseSteer, { along: 0, signedLat: 0, steer: 0 });
   }
 
   function createAIFleetManager(scene, texFactory, debrisMgr) {
@@ -211,6 +350,19 @@ import { clamp } from '../shared/math.js';
       vehicles = [];
     }
 
+    function assignNewPath(entry, track, x, z, seedIncrement) {
+      entry.pathSeed = (entry.pathSeed || 1) + seedIncrement;
+      let raw = null;
+      if (track && typeof track.buildRoadPath === 'function') {
+        raw = track.buildRoadPath(x, z, entry.pathSeed);
+      } else {
+        const shared = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
+        raw = shared.length ? shared.slice() : [];
+      }
+      entry.path = buildSmoothLanePath(raw, entry, track);
+      entry.wpIdx = 0;
+      return entry.path;
+    }
 
     function spawnOne(idx, track) {
       const VM = registry.VehicleModels;
@@ -244,40 +396,48 @@ import { clamp } from '../shared/math.js';
       });
       if (sim.setTuning) sim.setTuning(currentTuning);
 
-      let ownPath = null;
-      if (track && typeof track.buildRoadPath === 'function') {
-        ownPath = track.buildRoadPath(spawnPos.x, spawnPos.z, idx + 1);
-      } else {
-        const sharedPath = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
-        ownPath = sharedPath.length ? sharedPath.slice() : [];
-      }
-      let bestWp = 0;
-      let bestD = Infinity;
-      for (let i = 0; i < ownPath.length; i++) {
-        const d = Math.hypot(ownPath[i].x - spawnPos.x, ownPath[i].z - spawnPos.z);
-        if (d < bestD) {
-          bestD = d;
-          bestWp = i;
-        }
-      }
-
-      vehicles.push({
+      const entry = {
         id: 'ai_' + idx,
         specKey: specKey,
         name: preset.name,
         visuals: visuals,
         sim: sim,
-        path: ownPath,
+        path: [],
         pathSeed: idx + 1,
-        wpIdx: bestWp,
+        wpIdx: 0,
         laneOffset: (idx % 2 === 0 ? -1.8 : 1.8),
         rightLaneOff: (idx % 2 === 0 ? 2.4 : 3.2),
         lanePref: idx % 2,
         _lastEdge: null,
         reverseSign: (idx % 2 === 0 ? 1 : -1),
         stuckTimer: 0,
-        reverseTimer: 0
-      });
+        reverseTimer: 0,
+        committedSig: 'none',
+        committedSigTimer: 0,
+        routed: false,
+      };
+
+      let rawPath = null;
+      if (track && typeof track.buildRoadPath === 'function') {
+        rawPath = track.buildRoadPath(spawnPos.x, spawnPos.z, idx + 1);
+      } else {
+        const sharedPath = (track && track.spawns && track.spawns.targetPath) || (track && track.targetPath) || [];
+        rawPath = sharedPath.length ? sharedPath.slice() : [];
+      }
+      const smoothPath = buildSmoothLanePath(rawPath, entry, track);
+      entry.path = smoothPath;
+
+      let bestWp = 0;
+      let bestD = Infinity;
+      for (let i = 0; i < smoothPath.length; i++) {
+        const d = Math.hypot(smoothPath[i].x - spawnPos.x, smoothPath[i].z - spawnPos.z);
+        if (d < bestD) {
+          bestD = d;
+          bestWp = i;
+        }
+      }
+      entry.wpIdx = bestWp;
+      vehicles.push(entry);
     }
 
     function rebuildFleet(track, count) {
@@ -307,6 +467,8 @@ import { clamp } from '../shared/math.js';
         v._lastEdge = null;
         v.stuckTimer = 0;
         v.reverseTimer = 0;
+        v.committedSig = 'none';
+        v.committedSigTimer = 0;
       }
     }
 
@@ -377,67 +539,142 @@ import { clamp } from '../shared/math.js';
     const allSimsScratch = [];
     const othersScratch = [];
 
+    /**
+     * PROP-036: Lateral Time-to-Collision (TTC) sensor for cross-traffic within 30 m.
+     * Evaluates both physics vehicles (allSims) and ambientTraffic to prevent T-boning at intersections.
+     * Returns minimum safe gap if a crossing vehicle has priority / imminent collision, else Infinity.
+     */
+    function evaluateLateralTTC(entry, sim, fxCar, fzCar, myHL, track, allSims, ambientTraffic) {
+      const myVx = sim.vel ? sim.vel.x : 0;
+      const myVz = sim.vel ? sim.vel.z : 0;
+      const myRx = -fzCar, myRz = fxCar; // right vector of our car
+      const myEdge = findNearestRoadEdge(entry, track, sim.pos.x, sim.pos.z);
+      const myPrio = myEdge ? (ROAD_PRIORITY[myEdge.kind] ?? 1) : 1;
+      let ttcGap = Infinity;
+
+      const checkCross = (ox, oz, ovx, ovz, oFx, oFz, oRad, oPrio) => {
+        const dx = ox - sim.pos.x, dz = oz - sim.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > 30 * 30 || d2 < 1.0) return;
+        // Skip vehicles moving nearly parallel in the same or opposite lane
+        const align = Math.abs(fxCar * oFx + fzCar * oFz);
+        if (align > 0.82) return;
+        const rvx = ovx - myVx, rvz = ovz - myVz;
+        const rvSq = rvx * rvx + rvz * rvz;
+        if (rvSq < 0.25) return;
+        const tCPA = clamp(-(dx * rvx + dz * rvz) / rvSq, 0, 2.8);
+        if (tCPA <= 0.04) return;
+        const cpaX = dx + rvx * tCPA;
+        const cpaZ = dz + rvz * tCPA;
+        const missD = Math.hypot(cpaX, cpaZ);
+        if (missD < myHL + oRad + 1.8) {
+          // Priority check: yield if higher-priority road, on our right (right-hand rule), or already closer to conflict point
+          const onMyRight = (dx * myRx + dz * myRz) > 0.4;
+          const along = dx * fxCar + dz * fzCar;
+          if (along > -1.0 && (oPrio > myPrio || (oPrio === myPrio && onMyRight) || tCPA < 1.1)) {
+            const g = Math.max(0.2, Math.sqrt(d2) - myHL - oRad - 2.2);
+            if (g < ttcGap) ttcGap = g;
+          }
+        }
+      };
+
+      for (let i = 0; i < allSims.length; i++) {
+        const o = allSims[i];
+        if (!o || o === sim || !o.pos) continue;
+        const oFx = -Math.sin(o.yaw || 0), oFz = -Math.cos(o.yaw || 0);
+        const oVx = o.vel ? o.vel.x : 0, oVz = o.vel ? o.vel.z : 0;
+        const oRad = (o.spec && o.spec.halfLength) ? o.spec.halfLength : 2.3;
+        checkCross(o.pos.x, o.pos.z, oVx, oVz, oFx, oFz, oRad, myPrio);
+      }
+
+      if (ambientTraffic && ambientTraffic.length) {
+        for (let i = 0; i < ambientTraffic.length; i++) {
+          const tc = ambientTraffic[i];
+          if (!tc) continue;
+          const oFx = -Math.sin(tc.yaw || 0), oFz = -Math.cos(tc.yaw || 0);
+          const oSpd = tc.speed || 0;
+          const oRad = tc.hz || 2.3;
+          let oPrio = myPrio;
+          const edges = track && track.region && track.region.roads && track.region.roads.edges;
+          if (edges && tc.edgeId != null && edges[tc.edgeId]) {
+            oPrio = ROAD_PRIORITY[edges[tc.edgeId].kind] ?? 1;
+          }
+          checkCross(tc.x, tc.z, oFx * oSpd, oFz * oSpd, oFx, oFz, oRad, oPrio);
+        }
+      }
+
+      return ttcGap;
+    }
+
+    /** PROP-043: Verify rear corridor is clear before reversing out of a stuck condition. */
+    function isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers) {
+      for (let i = 0; i < allSims.length; i++) {
+        const o = allSims[i];
+        if (!o || o === sim || !o.pos) continue;
+        const dx = o.pos.x - sim.pos.x, dz = o.pos.z - sim.pos.z;
+        if (dx * dx + dz * dz > 12 * 12) continue;
+        const along = dx * fxCar + dz * fzCar;
+        if (along < 0 && -along < myHL + 4.5 && Math.abs(dx * fzCar - dz * fxCar) < 2.4) return false;
+      }
+      if (ambientTraffic) {
+        for (let i = 0; i < ambientTraffic.length; i++) {
+          const tc = ambientTraffic[i];
+          if (!tc) continue;
+          const dx = tc.x - sim.pos.x, dz = tc.z - sim.pos.z;
+          if (dx * dx + dz * dz > 12 * 12) continue;
+          const along = dx * fxCar + dz * fzCar;
+          if (along < 0 && -along < myHL + (tc.hz || 2.3) + 2.5 && Math.abs(dx * fzCar - dz * fxCar) < 2.4) return false;
+        }
+      }
+      if (walkers) {
+        for (let i = 0; i < walkers.length; i++) {
+          const w = walkers[i];
+          if (!w) continue;
+          const dx = w.x - sim.pos.x, dz = w.z - sim.pos.z;
+          if (dx * dx + dz * dz > 8 * 8) continue;
+          const along = dx * fxCar + dz * fzCar;
+          if (along < 0 && -along < myHL + 3.0 && Math.abs(dx * fzCar - dz * fxCar) < 2.2) return false;
+        }
+      }
+      return true;
+    }
+
     function computeInputForAI(entry, dt, playerSim, allSims, track, walkers, ambientTraffic) {
       const sim = entry.sim;
       if (mode === 'IDLE') {
-        return { throttle: 0, brake: 0.45, steer: 0, handbrake: 1 };
+        return setInput(0, 0.45, 0, 1);
       }
 
       const spd = Math.hypot(sim.vel.x, sim.vel.z);
       if (entry.reverseTimer > 0) {
         entry.reverseTimer -= dt;
-        return { throttle: 0, brake: 0.9, steer: 0.85 * (entry.reverseSign || 1), handbrake: 0 };
+        return setInput(0, 0.9, 0.85 * (entry.reverseSign || 1), 0);
       }
 
       if (mode === 'TRAFFIC') {
         let path = entry.path;
         if ((!path || path.length === 0) && track) {
-          if (typeof track.buildRoadPath === 'function') {
-            entry.pathSeed = (entry.pathSeed || 1) + 7;
-            path = track.buildRoadPath(sim.pos.x, sim.pos.z, entry.pathSeed);
-            entry.path = path;
-            entry.wpIdx = 0;
-          } else {
-            const shared = (track.spawns && track.spawns.targetPath) || track.targetPath || [];
-            path = shared;
-          }
+          path = assignNewPath(entry, track, sim.pos.x, sim.pos.z, 7);
         }
         if (!path || path.length === 0) {
-          return { throttle: 0.35, brake: 0, steer: 0.25, handbrake: 0 };
+          return setInput(0.35, 0, 0.25, 0);
         }
         if (entry.wpIdx >= path.length) {
           if (track && typeof track.buildRoadPath === 'function') {
-            entry.pathSeed = (entry.pathSeed || 1) + 13;
-            path = track.buildRoadPath(sim.pos.x, sim.pos.z, entry.pathSeed);
-            entry.path = path;
-            entry.wpIdx = 0;
+            path = assignNewPath(entry, track, sim.pos.x, sim.pos.z, 13);
           } else {
             entry.wpIdx = 0;
           }
         }
-        // Speed-scaled lookahead (6–18 m) so AI tracks tight corners cleanly without cutting curbs
-        const lookahead = clamp(spd * 0.65, 6, 18);
-        const hasRoadGraph = track && typeof track.buildRoadPath === 'function';
-        let tx = sim.pos.x, tz = sim.pos.z;
-        let nav = null;
-        for (let step = 0; step < 4; step++) {
+
+        // Speed-scaled lookahead (5.5–16 m) along pre-smoothed Bézier lane path
+        const lookahead = clamp(spd * 0.62, 5.5, 16);
+        let nav = _navScratch;
+        for (let step = 0; step < 5; step++) {
           const idx = entry.wpIdx % path.length;
           const wp = path[idx];
-          // Compute road tangent and apply width-adaptive right-hand lane offset
           const prevWp = idx > 0 ? path[idx - 1] : wp;
-          const nextWp = idx + 1 < path.length ? path[idx + 1] : wp;
-          const segDx = nextWp.x - prevWp.x;
-          const segDz = nextWp.z - prevWp.z;
-          const segLen = Math.hypot(segDx, segDz);
-          tx = wp.x;
-          tz = wp.z;
-          if (segLen > 0.5 && hasRoadGraph) {
-            const sfx = segDx / segLen, sfz = segDz / segLen;
-            const rOff = computeAdaptiveLaneOffset(entry, track, wp.x, wp.z);
-            tx -= sfz * rOff;
-            tz += sfx * rOff;
-          }
-          nav = computeSteerToward(sim, tx, tz);
+          nav = computeSteerToward(sim, wp.x, wp.z, _navScratch, prevWp.x, prevWp.z);
           if (nav.dist < lookahead && entry.wpIdx + 1 < path.length) {
             entry.wpIdx = entry.wpIdx + 1;
           } else {
@@ -446,29 +683,60 @@ import { clamp } from '../shared/math.js';
           }
         }
 
-        // Respect traffic lights (signalPhase) and IDM-brake behind player, other cars, and pedestrians
         const fxCar = -Math.sin(sim.yaw || 0);
         const fzCar = -Math.cos(sim.yaw || 0);
         const myHL = (sim.spec && sim.spec.halfLength) ? sim.spec.halfLength : 2.3;
         let bestGap = Infinity;
         let leadSpd = 0;
-
         let walkerGap = Infinity;
+        let redOrYellowAhead = false;
+
+        // PROP-036: committedSig state machine (approaching -> committed -> cleared)
+        if (entry.committedSigTimer > 0) {
+          entry.committedSigTimer -= dt;
+          if (entry.committedSigTimer <= 0) entry.committedSig = 'none';
+        }
         if (track && typeof track.signalAhead === 'function') {
           const sig = track.signalAhead(sim.pos.x, sim.pos.z, fxCar, fzCar);
           if (sig) {
-            // Stop cleanly 6-10 m before the intersection center / crosswalk without encroaching
             const edgeNow = findNearestRoadEdge(entry, track, sim.pos.x, sim.pos.z);
             const roadHalfW = (edgeNow && Number.isFinite(edgeNow.width)) ? edgeNow.width * 0.5 : 6.0;
             const stopLineBack = clamp(roadHalfW + 2.2, 6.2, 9.6);
             const stopDist = sig.dist - stopLineBack - myHL;
-            const yellowDilemma = sig.phase === 'yellow' && stopDist < 3.5 && spd > 8.5;
-            if (!yellowDilemma && stopDist > -1.5 && stopDist < bestGap) {
-              bestGap = Math.max(0.1, stopDist);
-              leadSpd = 0;
+            const comfBrakeDist = (spd * spd) / (2 * 4.5) + 1.5;
+
+            if (sig.phase === 'green') {
+              if (stopDist < 0.5) {
+                entry.committedSig = 'committed';
+                entry.committedSigTimer = 3.2;
+              } else {
+                entry.committedSig = 'approaching';
+              }
+            } else if (sig.phase === 'yellow') {
+              if (entry.committedSig === 'committed' || stopDist <= comfBrakeDist * 0.75) {
+                entry.committedSig = 'committed';
+                entry.committedSigTimer = 3.2;
+              } else if (stopDist > 0 && stopDist < 48) {
+                entry.committedSig = 'approaching';
+                redOrYellowAhead = stopDist < 22;
+                if (stopDist < bestGap) { bestGap = Math.max(0.1, stopDist); leadSpd = 0; }
+              }
+            } else {
+              // Red phase: never slam brakes if already committed past stop line
+              if (entry.committedSig !== 'committed' && stopDist > -1.2 && stopDist < 48) {
+                entry.committedSig = 'approaching';
+                redOrYellowAhead = stopDist < 22;
+                const g = Math.max(0.05, stopDist);
+                if (g < bestGap) { bestGap = g; leadSpd = 0; }
+              }
             }
+          } else if (entry.committedSig === 'committed') {
+            entry.committedSig = 'cleared';
+            entry.committedSigTimer = 0.4;
           }
         }
+
+        // Frontal corridor: other physics sims
         for (let i = 0; i < allSims.length; i++) {
           const o = allSims[i];
           if (!o || o === sim || !o.pos) continue;
@@ -486,6 +754,8 @@ import { clamp } from '../shared/math.js';
             }
           }
         }
+
+        // Frontal corridor: walkers
         if (walkers) {
           for (let i = 0; i < walkers.length; i++) {
             const w = walkers[i];
@@ -502,7 +772,8 @@ import { clamp } from '../shared/math.js';
             }
           }
         }
-        // PROP-82: Include ambient traffic cars in AI TRAFFIC IDM braking cone
+
+        // Frontal corridor: ambient traffic
         if (ambientTraffic && ambientTraffic.length) {
           for (let i = 0; i < ambientTraffic.length; i++) {
             const tc = ambientTraffic[i];
@@ -524,7 +795,8 @@ import { clamp } from '../shared/math.js';
             }
           }
         }
-        // PROP-82: Include curb-parked vehicles in AI TRAFFIC IDM braking cone
+
+        // Frontal corridor: curb-parked vehicles
         if (track && typeof track.collidersNear === 'function') {
           const nearCols = track.collidersNear(sim.pos.x, sim.pos.z);
           if (nearCols && nearCols.length) {
@@ -544,45 +816,53 @@ import { clamp } from '../shared/math.js';
           }
         }
 
-        let targetSpd = Math.abs(nav.err) > 0.65 ? 10.5 : 17.5;
-        let waitingForTraffic = false;
+        // PROP-036: Lateral TTC avoidance against cross-traffic (prevents T-boning at intersections)
+        const latTTCGap = evaluateLateralTTC(entry, sim, fxCar, fzCar, myHL, track, allSims, ambientTraffic);
+        if (latTTCGap < bestGap) {
+          bestGap = latTTCGap;
+          leadSpd = 0;
+        }
+
+        let targetSpd = Math.abs(nav.err) > 0.65 ? 10.0 : 17.5;
+        let waitingForTraffic = redOrYellowAhead || latTTCGap < 15.0;
         if (bestGap < Infinity) {
           const safeGap = Math.max(0, bestGap - (walkerGap === bestGap ? 2.8 : 1.6));
           const idmSpd = safeGap <= 0.5 ? 0 : Math.min(targetSpd, Math.sqrt(2 * 4.2 * safeGap) + leadSpd * 0.5);
           if (idmSpd < targetSpd) targetSpd = idmSpd;
-          if (bestGap < 8.5 && targetSpd < 1.5) waitingForTraffic = true;
+          // PROP-043: Queue hysteresis — any vehicle/pedestrian within 15 m frontal corridor counts as waiting in queue
+          if (bestGap < 15.0 && targetSpd < 2.2) waitingForTraffic = true;
         }
         if (walkerGap < 10.0 && spd > 1.2) {
-          return {
-            throttle: 0,
-            brake: clamp(0.45 + spd * 0.08, 0.45, 1.0),
-            steer: nav.steer,
-            handbrake: walkerGap < 4.0 && spd < 3.5 ? 1 : 0
-          };
+          return setInput(0, clamp(0.45 + spd * 0.08, 0.45, 1.0), nav.steer, walkerGap < 4.0 && spd < 3.5 ? 1 : 0);
         }
 
+        // PROP-043: Queue hysteresis on stuckTimer + rear clearance check before reversing
         if (!waitingForTraffic && spd < 1.0 && !sim.engineSeized) {
           entry.stuckTimer += dt;
-          if (entry.stuckTimer > 2.2) {
-            entry.reverseSign = -(entry.reverseSign || 1);
-            entry.reverseTimer = 1.8;
-            entry.stuckTimer = 0;
-            return { throttle: 0, brake: 0.9, steer: 0.85 * entry.reverseSign, handbrake: 0 };
+          if (entry.stuckTimer > 2.6) {
+            if (isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers)) {
+              entry.reverseSign = -(entry.reverseSign || 1);
+              entry.reverseTimer = 1.6;
+              entry.stuckTimer = 0;
+              return setInput(0, 0.9, 0.85 * entry.reverseSign, 0);
+            }
+            // Rear is blocked by a follower — hold patiently instead of backing into them
+            entry.stuckTimer = 1.8;
           }
         } else {
-          entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
+          entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2.0);
         }
 
         if (targetSpd < 0.8 && spd < 1.4) {
-          return { throttle: 0, brake: 0, steer: nav.steer, handbrake: 1 };
+          return setInput(0, 0, nav.steer, 1);
         }
         const overspeed = spd - targetSpd;
-        return {
-          throttle: overspeed < 0 ? clamp((-overspeed) * 0.12 + 0.18, 0.12, 0.72) : 0,
-          brake: overspeed > 0.8 ? clamp(overspeed * 0.14, 0.15, 0.92) : 0,
-          steer: nav.steer,
-          handbrake: 0
-        };
+        return setInput(
+          overspeed < 0 ? clamp((-overspeed) * 0.12 + 0.18, 0.12, 0.72) : 0,
+          overspeed > 0.8 ? clamp(overspeed * 0.14, 0.15, 0.92) : 0,
+          nav.steer,
+          0
+        );
       }
 
       if (spd < 1.0 && !sim.engineSeized) {
@@ -591,7 +871,7 @@ import { clamp } from '../shared/math.js';
           entry.reverseSign = -(entry.reverseSign || 1);
           entry.reverseTimer = 1.8;
           entry.stuckTimer = 0;
-          return { throttle: 0, brake: 0.9, steer: 0.85 * entry.reverseSign, handbrake: 0 };
+          return setInput(0, 0.9, 0.85 * entry.reverseSign, 0);
         }
       } else {
         entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
@@ -603,14 +883,14 @@ import { clamp } from '../shared/math.js';
         const tx = playerSim.pos.x + playerSim.vel.x * leadT;
         const tz = playerSim.pos.z + playerSim.vel.z * leadT;
         const goal = routeTarget(entry, track, tx, tz);
-        const nav = computeSteerToward(sim, goal.x, goal.z);
+        const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
         const sharp = Math.abs(nav.err) > 1.05;
-        return {
-          throttle: sharp ? 0.48 : 0.94,
-          brake: sharp && spd > 14 ? 0.45 : 0,
-          steer: nav.steer,
-          handbrake: (sharp && spd > 12) ? 1 : 0
-        };
+        return setInput(
+          sharp ? 0.48 : 0.94,
+          sharp && spd > 14 ? 0.45 : 0,
+          nav.steer,
+          (sharp && spd > 12) ? 1 : 0
+        );
       }
 
       if (mode === 'POLICE') {
@@ -623,25 +903,23 @@ import { clamp } from '../shared/math.js';
         const sideSign = entry.laneOffset >= 0 ? 1 : -1;
         let tx, tz;
         if (distP > 13.0) {
-          // Intercept phase with lead
           const leadT = clamp(distP / 32, 0.1, 1.0);
           tx = playerSim.pos.x + playerSim.vel.x * leadT + pRightX * sideSign * 2.3;
           tz = playerSim.pos.z + playerSim.vel.z * leadT + pRightZ * sideSign * 2.3;
         } else {
-          // PIT strike phase: aim directly at player's rear quarter panel to spin them out
           const pitLat = distP < 4.8 ? (sideSign * 0.45) : (sideSign * 1.95);
           tx = playerSim.pos.x - pFwdX * 1.45 + pRightX * pitLat + playerSim.vel.x * 0.14;
           tz = playerSim.pos.z - pFwdZ * 1.45 + pRightZ * pitLat + playerSim.vel.z * 0.14;
         }
         const goal = routeTarget(entry, track, tx, tz);
-        const nav = computeSteerToward(sim, goal.x, goal.z);
+        const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
         const sharp = Math.abs(nav.err) > 1.08;
-        return {
-          throttle: sharp ? 0.54 : 1.0,
-          brake: sharp && spd > 15 ? 0.40 : 0,
-          steer: nav.steer,
-          handbrake: (sharp && spd > 14) ? 1 : 0
-        };
+        return setInput(
+          sharp ? 0.54 : 1.0,
+          sharp && spd > 15 ? 0.40 : 0,
+          nav.steer,
+          (sharp && spd > 14) ? 1 : 0
+        );
       }
 
       // DERBY: hunt nearest active rival (player or another AI)
@@ -660,14 +938,14 @@ import { clamp } from '../shared/math.js';
       const leadT = clamp(bestDist / 28, 0.08, 0.85);
       const tx = bestTarget.pos.x + bestTarget.vel.x * leadT;
       const tz = bestTarget.pos.z + bestTarget.vel.z * leadT;
-      const nav = computeSteerToward(sim, tx, tz);
+      const nav = computeSteerToward(sim, tx, tz, _navScratch);
       const sharp = Math.abs(nav.err) > 1.1;
-      return {
-        throttle: sharp ? 0.52 : 0.98,
-        brake: sharp && spd > 15 ? 0.35 : 0,
-        steer: nav.steer,
-        handbrake: (sharp && spd > 14) ? 1 : 0
-      };
+      return setInput(
+        sharp ? 0.52 : 0.98,
+        sharp && spd > 15 ? 0.35 : 0,
+        nav.steer,
+        (sharp && spd > 14) ? 1 : 0
+      );
     }
 
     function stepAll(dt, playerSim, track, extraSims, walkers, ambientTraffic) {
@@ -687,8 +965,8 @@ import { clamp } from '../shared/math.js';
 
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
-        entry.routed = false; // set again by routeTarget when this frame follows roads
-        let inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers, ambientTraffic));
+        entry.routed = false;
+        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers, ambientTraffic));
         if (mode !== 'IDLE' && mode !== 'TRAFFIC' && walkers && walkers.length) {
           const s = entry.sim;
           const vSpd = Math.hypot(s.vel.x, s.vel.z);
@@ -698,26 +976,22 @@ import { clamp } from '../shared/math.js';
               if (!w) continue;
               const dx = w.x - s.pos.x, dz = w.z - s.pos.z;
               if (dx * dx + dz * dz > 16 * 16) continue;
-              const sw = computePedestrianSwerveSteer(s, w, inp.steer || 0);
+              const sw = computePedestrianSwerveSteerInternal(s, w, inp.steer || 0, _swerveScratch);
               if (sw.along <= 0 || sw.along > 14) continue;
               if (Math.abs(sw.signedLat) < 1.9) {
-                inp = {
-                  throttle: Math.min(inp.throttle, 0.25),
-                  brake: Math.max(inp.brake, sw.along < 8 ? 0.55 : 0.25),
-                  steer: sw.steer,
-                  handbrake: inp.handbrake || 0
-                };
+                inp.throttle = Math.min(inp.throttle, 0.25);
+                inp.brake = Math.max(inp.brake, sw.along < 8 ? 0.55 : 0.25);
+                inp.steer = sw.steer;
                 break;
               }
             }
           }
         }
-        // PROP-23: Enable castShadow on AI vehicles within Cascade 0 range (55 m)
+        // Enable castShadow on AI vehicles within Cascade 0 range (55 m)
         if (entry.visuals && typeof entry.visuals.setCastShadow === 'function') {
           const dxF = entry.sim.pos.x - focusX, dzF = entry.sim.pos.z - focusZ;
           entry.visuals.setCastShadow(dxF * dxF + dzF * dzF <= 55 * 55);
         }
-        // Pass all other vehicles (player + other AI + promoted traffic) for symmetric N-vs-N collisions
         othersScratch.length = 0;
         for (let j = 0; j < allSimsScratch.length; j++) {
           if (allSimsScratch[j] !== entry.sim) othersScratch.push(allSimsScratch[j]);
@@ -760,6 +1034,7 @@ import { clamp } from '../shared/math.js';
 
   registry.PSXAIFleet = {
     AI_MODES: AI_MODES,
+    ROAD_PRIORITY: ROAD_PRIORITY,
     createAIFleetManager: createAIFleetManager,
     getSpawnForIndex: getSpawnForIndex,
     computePedestrianSwerveSteer: computePedestrianSwerveSteer

@@ -131,8 +131,10 @@ import { clamp } from '../shared/math.js';
       this.lastDoorMs = 0;
       this.lastBodyHitMs = 0;
       this.lastNpcVoiceMs = 0;
+      this.lastAlertMs = 0;
       this.indoorFilter = null;
       this.outdoorGain = null;
+      this.ambIndoorFilter = null;
       this._ambInit = false;
       this.ambUrbanGain = null;
       this.ambUrbanFilter = null;
@@ -1131,7 +1133,7 @@ import { clamp } from '../shared/math.js';
       osc.stop(t + 0.06);
     }
 
-    // PROP-91: Car door latch/slam & interior shop/house door foley
+    // PROP-91 / Wave 4C: Procedural car, shop, house, enter, exit, locked & elevator door foley
     playDoorFoley(kind) {
       if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted) return;
       const nowMs = performance.now ? performance.now() : Date.now();
@@ -1139,17 +1141,75 @@ import { clamp } from '../shared/math.js';
       this.lastDoorMs = nowMs;
 
       const t = this.ctx.currentTime;
-      const k = kind || 'car_close';
+      const k = String(kind || 'car_close').toLowerCase();
+
+      if (k === 'locked' || k === 'closed') {
+        // Double metallic latch rattle click (clearly signals locked/closed door)
+        const clicks = [0, 0.065];
+        for (let i = 0; i < clicks.length; i++) {
+          const dt0 = clicks[i];
+          const src = this.ctx.createBufferSource();
+          src.buffer = this.noiseBuffer;
+          const bp = this.ctx.createBiquadFilter();
+          bp.type = 'bandpass';
+          bp.frequency.setValueAtTime(i === 0 ? 1850 : 1280, t + dt0);
+          bp.Q.value = 5.0;
+          const ng = this.ctx.createGain();
+          ng.gain.setValueAtTime(0.001, t + dt0);
+          ng.gain.linearRampToValueAtTime(0.18, t + dt0 + 0.005);
+          ng.gain.exponentialRampToValueAtTime(0.0001, t + dt0 + 0.048);
+          src.connect(bp);
+          bp.connect(ng);
+          ng.connect(this.compressor);
+          src.start(t + dt0);
+          src.stop(t + dt0 + 0.055);
+        }
+        return;
+      }
+
+      if (k === 'elevator') {
+        // Warm metallic elevator ding + soft pneumatic slide
+        const ding = this.ctx.createOscillator();
+        ding.type = 'sine';
+        ding.frequency.setValueAtTime(1046.5, t + 0.01);
+        const dg = this.ctx.createGain();
+        dg.gain.setValueAtTime(0.0001, t + 0.01);
+        dg.gain.linearRampToValueAtTime(0.11, t + 0.02);
+        dg.gain.exponentialRampToValueAtTime(0.0001, t + 0.52);
+        ding.connect(dg);
+        dg.connect(this.compressor);
+        ding.start(t + 0.01);
+        ding.stop(t + 0.55);
+
+        const slide = this.ctx.createBufferSource();
+        slide.buffer = this.noiseBuffer;
+        const sf = this.ctx.createBiquadFilter();
+        sf.type = 'bandpass';
+        sf.frequency.setValueAtTime(740, t + 0.05);
+        sf.frequency.exponentialRampToValueAtTime(360, t + 0.28);
+        sf.Q.value = 2.2;
+        const sg = this.ctx.createGain();
+        sg.gain.setValueAtTime(0.001, t + 0.05);
+        sg.gain.linearRampToValueAtTime(0.075, t + 0.09);
+        sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.30);
+        slide.connect(sf);
+        sf.connect(sg);
+        sg.connect(this.compressor);
+        slide.start(t + 0.05);
+        slide.stop(t + 0.32);
+        return;
+      }
 
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(k === 'car_open' ? 1950 : (k === 'shop_door' ? 1100 : 420), t);
-      bp.Q.value = k === 'car_open' ? 3.5 : 1.8;
+      const latchFreq = (k === 'car_open' || k === 'enter') ? 1950 : (k === 'shop_door' ? 1100 : (k === 'exit' ? 860 : 420));
+      bp.frequency.setValueAtTime(latchFreq, t);
+      bp.Q.value = (k === 'car_open' || k === 'enter') ? 3.5 : 1.8;
       const ng = this.ctx.createGain();
       ng.gain.setValueAtTime(0.001, t);
-      ng.gain.linearRampToValueAtTime(k === 'car_close' ? 0.22 : 0.14, t + 0.008);
+      ng.gain.linearRampToValueAtTime((k === 'car_close' || k === 'exit') ? 0.20 : 0.14, t + 0.008);
       ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       src.connect(bp);
       bp.connect(ng);
@@ -1157,13 +1217,13 @@ import { clamp } from '../shared/math.js';
       src.start(t);
       src.stop(t + 0.14);
 
-      if (k === 'car_close') {
+      if (k === 'car_close' || k === 'exit') {
         const osc = this.ctx.createOscillator();
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(125, t + 0.015);
+        osc.frequency.setValueAtTime(k === 'exit' ? 142 : 125, t + 0.015);
         osc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
         const og = this.ctx.createGain();
-        og.gain.setValueAtTime(0.24, t + 0.015);
+        og.gain.setValueAtTime(k === 'exit' ? 0.18 : 0.24, t + 0.015);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
         osc.connect(og);
         og.connect(this.compressor);
@@ -1186,6 +1246,7 @@ import { clamp } from '../shared/math.js';
           bell.stop(t + dt0 + 0.45);
         }
       } else {
+        // enter / house_door / car_open hinge creak
         const creak = this.ctx.createOscillator();
         creak.type = 'sawtooth';
         creak.frequency.setValueAtTime(240, t + 0.02);
@@ -1285,11 +1346,71 @@ import { clamp } from '../shared/math.js';
       glottal.stop(t + dur + 0.02);
     }
 
+    // Wave 4C: Procedural vocal bark / emergency radio alert / crisp UI cue synth
+    playAlertCue(kind) {
+      if (!this.unlocked || !this.ctx || this.muted) return;
+      const nowMs = performance.now ? performance.now() : Date.now();
+      if (nowMs - this.lastAlertMs < 140) return;
+      this.lastAlertMs = nowMs;
+
+      const t = this.ctx.currentTime;
+      const k = String(kind || 'alert').toLowerCase();
+
+      if (k === 'bark' || k === 'shout') {
+        this.playNpcReaction('startle', 0.92 + Math.random() * 0.24);
+        return;
+      }
+
+      if (k === 'ui_click') {
+        const osc = this.ctx.createOscillator();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(980, t);
+        osc.frequency.exponentialRampToValueAtTime(520, t + 0.032);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.06, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
+        osc.connect(g);
+        g.connect(this.compressor);
+        osc.start(t);
+        osc.stop(t + 0.04);
+        return;
+      }
+
+      // Subtle two-tone PSX radio dispatch / emergency alert cue
+      const notes = (k === 'emergency' || k === '911') ? [880, 1174.66] : [659.25, 880];
+      for (let i = 0; i < notes.length; i++) {
+        const dt0 = i * 0.085;
+        const osc = this.ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(notes[i], t + dt0);
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.value = notes[i] * 1.1;
+        bp.Q.value = 2.0;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t + dt0);
+        g.gain.linearRampToValueAtTime(0.09, t + dt0 + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dt0 + 0.08);
+        osc.connect(bp);
+        bp.connect(g);
+        g.connect(this.compressor);
+        osc.start(t + dt0);
+        osc.stop(t + dt0 + 0.09);
+      }
+    }
+
     // PROP-91: Living city/coastal/night/rain continuous ambience layer
     _ensureAmbienceLoops() {
       if (this._ambInit || !this.unlocked || !this.ctx || !this.noiseBuffer) return;
       this._ambInit = true;
       const ctx = this.ctx;
+
+      // Dedicated indoor low-pass bus for all city/weather ambience layers
+      this.ambIndoorFilter = ctx.createBiquadFilter();
+      this.ambIndoorFilter.type = 'lowpass';
+      this.ambIndoorFilter.frequency.value = 16000;
+      this.ambIndoorFilter.Q.value = 0.7;
+      this.ambIndoorFilter.connect(this.compressor);
 
       const urbanSrc = this._makeNoiseLoop();
       this.ambUrbanFilter = ctx.createBiquadFilter();
@@ -1299,7 +1420,7 @@ import { clamp } from '../shared/math.js';
       this.ambUrbanGain.gain.value = 0.0001;
       urbanSrc.connect(this.ambUrbanFilter);
       this.ambUrbanFilter.connect(this.ambUrbanGain);
-      this.ambUrbanGain.connect(this.compressor);
+      this.ambUrbanGain.connect(this.ambIndoorFilter);
 
       const rainSrc = this._makeNoiseLoop();
       this.ambRainFilter = ctx.createBiquadFilter();
@@ -1310,7 +1431,7 @@ import { clamp } from '../shared/math.js';
       this.ambRainGain.gain.value = 0.0001;
       rainSrc.connect(this.ambRainFilter);
       this.ambRainFilter.connect(this.ambRainGain);
-      this.ambRainGain.connect(this.compressor);
+      this.ambRainGain.connect(this.ambIndoorFilter);
 
       const coastSrc = this._makeNoiseLoop();
       const coastFilt = ctx.createBiquadFilter();
@@ -1321,7 +1442,7 @@ import { clamp } from '../shared/math.js';
       this.ambCoastGain.gain.value = 0.0001;
       coastSrc.connect(coastFilt);
       coastFilt.connect(this.ambCoastGain);
-      this.ambCoastGain.connect(this.compressor);
+      this.ambCoastGain.connect(this.ambIndoorFilter);
 
       this.ambNightOsc = ctx.createOscillator();
       this.ambNightOsc.type = 'sine';
@@ -1329,7 +1450,7 @@ import { clamp } from '../shared/math.js';
       this.ambNightGain = ctx.createGain();
       this.ambNightGain.gain.value = 0.0001;
       this.ambNightOsc.connect(this.ambNightGain);
-      this.ambNightGain.connect(this.compressor);
+      this.ambNightGain.connect(this.ambIndoorFilter);
       this.ambNightOsc.start();
     }
 
@@ -1353,6 +1474,14 @@ import { clamp } from '../shared/math.js';
         return;
       }
 
+      if (this.ambIndoorFilter) {
+        this.ambIndoorFilter.frequency.setTargetAtTime(indoor ? 380 : 16000, t, 0.12);
+      }
+      if (this.indoorFilter && this.outdoorGain && indoor !== this.indoorState) {
+        this.indoorState = indoor;
+        this.indoorFilter.frequency.setTargetAtTime(indoor ? 420 : 18000, t, 0.08);
+        this.outdoorGain.gain.setTargetAtTime(indoor ? 0.15 : 1.0, t, 0.08);
+      }
       this.ambUrbanFilter.frequency.setTargetAtTime(indoor ? 130 : 240, t, 0.15);
       this.ambUrbanGain.gain.setTargetAtTime(0.0001 + urban * (indoor ? 0.008 : 0.028) * (1 - night * 0.35), t, 0.15);
 

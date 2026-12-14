@@ -39,6 +39,7 @@ import { clamp } from '../shared/math.js';
       depthWrite: false
     });
 
+    if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) registry.PSXPipeline.applyPSXDitherToMaterial(shardMat, 'fx_shards');
     const shardMesh = new THREE.InstancedMesh(shardGeo, shardMat, MAX_SHARDS);
     shardMesh.count = 0;
     shardMesh.visible = false;
@@ -147,11 +148,18 @@ import { clamp } from '../shared/math.js';
     decalGeo.setAttribute('aAlpha', decalAlphaAttr);
     decalGeo.setAttribute('aUvOffset', decalUvAttr);
 
+    const bayerGlsl = (registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
+      ? registry.PSXPipeline.BAYER_GLSL
+      : 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
+
     const decalMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: decalAtlasTex },
-        uHasMap: { value: decalAtlasTex ? 1.0 : 0.0 }
-      },
+      uniforms: THREE.UniformsUtils.merge([
+        THREE.UniformsLib.fog,
+        {
+          uMap: { value: decalAtlasTex },
+          uHasMap: { value: decalAtlasTex ? 1.0 : 0.0 }
+        }
+      ]),
       vertexShader: [
         'attribute vec3 aColor;',
         'attribute float aAlpha;',
@@ -159,11 +167,14 @@ import { clamp } from '../shared/math.js';
         'varying vec2 vUv;',
         'varying vec3 vColor;',
         'varying float vAlpha;',
+        '#include <fog_pars_vertex>',
         'void main() {',
         '  vUv = vec2(uv.x * 0.5 + aUvOffset.x, uv.y);',
         '  vColor = aColor;',
         '  vAlpha = aAlpha;',
-        '  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
+        '  vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
+        '  gl_Position = projectionMatrix * mvPosition;',
+        '  #include <fog_vertex>',
         '}'
       ].join('\n'),
       fragmentShader: [
@@ -172,13 +183,19 @@ import { clamp } from '../shared/math.js';
         'varying vec2 vUv;',
         'varying vec3 vColor;',
         'varying float vAlpha;',
+        '#include <fog_pars_fragment>',
+        bayerGlsl,
         'void main() {',
         '  vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(1.0);',
         '  float a = tex.a * vAlpha;',
         '  if (a <= 0.01) discard;',
         '  gl_FragColor = vec4(tex.rgb * vColor, a);',
+        '  #include <fog_fragment>',
+        '  float psxDecalDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
+        '  gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxDecalDither + 0.5) / 31.0, 0.0, 1.0);',
         '}'
       ].join('\n'),
+      fog: true,
       transparent: true,
       depthWrite: false,
       polygonOffset: true,
@@ -196,6 +213,25 @@ import { clamp } from '../shared/math.js';
 
     let decalCursor = 0;
     let decalCount = 0;
+    let decalDirtyMin = Infinity;
+    let decalDirtyMax = -1;
+
+    function markAttrUpdateRange(attr, startSlot, slotCount, itemSize) {
+      const offset = startSlot * itemSize;
+      const count = slotCount * itemSize;
+      if (typeof attr.addUpdateRange === 'function') {
+        attr.addUpdateRange(offset, count);
+      } else if (attr.updateRange) {
+        attr.updateRange.offset = offset;
+        attr.updateRange.count = count;
+      }
+      attr.needsUpdate = true;
+    }
+
+    decalMesh.onAfterRender = function () {
+      decalDirtyMin = Infinity;
+      decalDirtyMax = -1;
+    };
 
     const _decalUp = new THREE.Vector3(0, 1, 0);
     const _decalNorm = new THREE.Vector3();
@@ -231,10 +267,14 @@ import { clamp } from '../shared/math.js';
       if (slot + 1 > decalCount) decalCount = slot + 1;
       decalMesh.count = decalCount;
       decalMesh.visible = true;
-      decalMesh.instanceMatrix.needsUpdate = true;
-      decalColorAttr.needsUpdate = true;
-      decalAlphaAttr.needsUpdate = true;
-      decalUvAttr.needsUpdate = true;
+      if (slot < decalDirtyMin) decalDirtyMin = slot;
+      if (slot > decalDirtyMax) decalDirtyMax = slot;
+      const dirtyStart = decalDirtyMin;
+      const dirtySlots = decalDirtyMax - decalDirtyMin + 1;
+      markAttrUpdateRange(decalMesh.instanceMatrix, dirtyStart, dirtySlots, 16);
+      markAttrUpdateRange(decalColorAttr, dirtyStart, dirtySlots, 3);
+      markAttrUpdateRange(decalAlphaAttr, dirtyStart, dirtySlots, 1);
+      markAttrUpdateRange(decalUvAttr, dirtyStart, dirtySlots, 2);
     }
 
     function spawnSkidmark(wx, wy, wz, yaw, surface, widthScale, normal) {
@@ -268,6 +308,7 @@ import { clamp } from '../shared/math.js';
     const flameMat = new THREE.MeshBasicMaterial({
       color: 0xffffff, transparent: true, opacity: 0.86, side: THREE.DoubleSide, depthWrite: false
     });
+    if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) registry.PSXPipeline.applyPSXDitherToMaterial(flameMat, 'fx_flames');
     const flameMesh = new THREE.InstancedMesh(flameGeo, flameMat, MAX_FLAMES);
     flameMesh.setColorAt(0, new THREE.Color(1, 0.5, 0.1));
     flameMesh.count = 0;
@@ -328,6 +369,7 @@ import { clamp } from '../shared/math.js';
     const splashMat = new THREE.MeshBasicMaterial({
       color: 0xdcf4ff, transparent: true, opacity: 0.82, depthWrite: false
     });
+    if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) registry.PSXPipeline.applyPSXDitherToMaterial(splashMat, 'fx_splash');
     const splashMesh = new THREE.InstancedMesh(splashGeo, splashMat, MAX_SPLASH);
     splashMesh.count = 0;
     splashMesh.visible = false;
@@ -565,6 +607,24 @@ import { clamp } from '../shared/math.js';
       splashMesh.count = 0; splashMesh.visible = false;
     }
 
+    function dispose() {
+      clear();
+      if (scene) scene.remove(group);
+      shardGeo.dispose();
+      shardMat.dispose();
+      if (typeof shardMesh.dispose === 'function') shardMesh.dispose();
+      decalGeo.dispose();
+      decalMat.dispose();
+      if (decalAtlasTex) decalAtlasTex.dispose();
+      if (typeof decalMesh.dispose === 'function') decalMesh.dispose();
+      flameGeo.dispose();
+      flameMat.dispose();
+      if (typeof flameMesh.dispose === 'function') flameMesh.dispose();
+      splashGeo.dispose();
+      splashMat.dispose();
+      if (typeof splashMesh.dispose === 'function') splashMesh.dispose();
+    }
+
     return {
       spawnGlassShatter: spawnGlassShatter,
       spawnSkidmark: spawnSkidmark,
@@ -573,7 +633,8 @@ import { clamp } from '../shared/math.js';
       spawnWaterSplash: spawnWaterSplash,
       updateVehiclesFX: updateVehiclesFX,
       step: step,
-      clear: clear
+      clear: clear,
+      dispose: dispose
     };
   }
 

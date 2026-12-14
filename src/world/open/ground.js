@@ -1,5 +1,19 @@
-import { makeCurbQuery } from './streetscape.js';
+import { makeCurbQuery, CURB } from './streetscape.js';
 import { ROAD_LIFT } from './bucket.js';
+
+/** PROP-070: Strictly distinct monotonic road layer heights (0.05..0.225 m, 25 mm steps). */
+export const ROAD_LAYER_LIFT = {
+  dirt: 0.05,
+  rural: 0.075,
+  street: 0.10,
+  avenue: 0.125,
+  ring: 0.15,
+  highway: 0.175,
+  junction: 0.20,
+  crossings: 0.225,
+};
+const roadLiftFor = (kind) => (kind && ROAD_LAYER_LIFT[kind] != null ? ROAD_LAYER_LIFT[kind] : ROAD_LIFT);
+const CURB_CHAMFER = 0.22; // PROP-051: 22 cm chamfered curb ramp width
 
 // Ground queries for the open world: terrain bent to the roads, house porches, surface type and grip.
 
@@ -148,6 +162,13 @@ export function makeGround(terrain, roads, lots) {
     return surfaceAfterRoad(x, z, base);
   }
 
+  function chamferedCurbLift(roadLift, curb, distIn) {
+    const sidewalkTop = ROAD_LIFT + CURB;
+    const rawFrac = Math.min(1, curb / CURB);
+    const ramp = distIn < CURB_CHAMFER ? Math.min(rawFrac, smooth(distIn / CURB_CHAMFER)) : rawFrac;
+    return roadLift + (sidewalkTop - roadLift) * ramp;
+  }
+
   function sampleSurfaceHeight(x, z) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
@@ -155,16 +176,40 @@ export function makeGround(terrain, roads, lots) {
     const porchY = porchAbsHeightAt(x, z);
     if (Number.isFinite(porchY)) return porchY;
     if (!rSeg) return h;
-    if (rD <= rSeg.hw) return h + ROAD_LIFT;
+    const roadLift = roadLiftFor(rSeg.kind);
+    if (rD <= rSeg.hw) return h + roadLift;
     const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
-    if (curb > 0) return h + ROAD_LIFT + curb;
     const shoulder = rD - rSeg.hw;
-    if (shoulder < 0.35) return h + ROAD_LIFT * (1 - smooth(shoulder / 0.35));
+    if (curb > 0) return h + chamferedCurbLift(roadLift, curb, shoulder);
+    if (shoulder < 0.35) return h + roadLift * (1 - smooth(shoulder / 0.35));
     return h;
   }
 
   const _groundScratch = { height: 0, normal: { x: 0, y: 1, z: 0 }, surface: 'dirt', grip: GRIP.dirt, inRoad: false };
+  // PROP-051: Zero-allocation 4-slot ring cache avoids redundant center/wheel ground lookups at identical (x, z)
+  const _giCache = [
+    { x: NaN, z: NaN, height: 0, nx: 0, ny: 1, nz: 0, surface: 'dirt', grip: GRIP.dirt, inRoad: false },
+    { x: NaN, z: NaN, height: 0, nx: 0, ny: 1, nz: 0, surface: 'dirt', grip: GRIP.dirt, inRoad: false },
+    { x: NaN, z: NaN, height: 0, nx: 0, ny: 1, nz: 0, surface: 'dirt', grip: GRIP.dirt, inRoad: false },
+    { x: NaN, z: NaN, height: 0, nx: 0, ny: 1, nz: 0, surface: 'dirt', grip: GRIP.dirt, inRoad: false },
+  ];
+  let _giCachePtr = 0;
+
   function getGroundInfo(x, z, out) {
+    for (let i = 0; i < 4; i++) {
+      const c = _giCache[i];
+      if (Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
+        const res = out || _groundScratch;
+        res.height = c.height;
+        res.normal.x = c.nx;
+        res.normal.y = c.ny;
+        res.normal.z = c.nz;
+        res.surface = c.surface;
+        res.grip = c.grip;
+        res.inRoad = c.inRoad;
+        return res;
+      }
+    }
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
     const onRoad = !!(rSeg && rD <= rSeg.hw);
@@ -179,19 +224,20 @@ export function makeGround(terrain, roads, lots) {
       surface = 'concrete';
       nearRoadOrCurb = true;
     } else if (rSeg) {
+      const roadLift = roadLiftFor(rSeg.kind);
       if (onRoad) {
-        lift = ROAD_LIFT;
+        lift = roadLift;
         nearRoadOrCurb = (rSeg.hw - rD) < 0.8;
       } else {
         const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
+        const shoulder = rD - rSeg.hw;
         if (curb > 0) {
-          lift = ROAD_LIFT + curb;
+          lift = chamferedCurbLift(roadLift, curb, shoulder);
           surface = 'concrete';
           nearRoadOrCurb = true;
         } else {
-          const shoulder = rD - rSeg.hw;
           if (shoulder < 0.35) {
-            lift = ROAD_LIFT * (1 - smooth(shoulder / 0.35));
+            lift = roadLift * (1 - smooth(shoulder / 0.35));
             nearRoadOrCurb = true;
           } else if (shoulder < 0.85) {
             nearRoadOrCurb = true;
@@ -207,13 +253,20 @@ export function makeGround(terrain, roads, lots) {
     const hz0 = sampleFn(x, z - e), hz1 = sampleFn(x, z + e);
     const nx = hx0 - hx1, ny = 2 * e, nz = hz0 - hz1;
     const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    const nxf = nx / len, nyf = ny / len, nzf = nz / len;
+    const grip = GRIP[surface];
+    const slot = _giCache[_giCachePtr];
+    _giCachePtr = (_giCachePtr + 1) & 3;
+    slot.x = x; slot.z = z; slot.height = height;
+    slot.nx = nxf; slot.ny = nyf; slot.nz = nzf;
+    slot.surface = surface; slot.grip = grip; slot.inRoad = onRoad;
     const res = out || _groundScratch;
     res.height = height;
-    res.normal.x = nx / len;
-    res.normal.y = ny / len;
-    res.normal.z = nz / len;
+    res.normal.x = nxf;
+    res.normal.y = nyf;
+    res.normal.z = nzf;
     res.surface = surface;
-    res.grip = GRIP[surface];
+    res.grip = grip;
     res.inRoad = onRoad;
     return res;
   }

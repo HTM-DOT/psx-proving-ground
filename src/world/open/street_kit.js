@@ -14,19 +14,76 @@ const C = {
 };
 const mul = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
 
-function tree(b, lawn) {
-  if (!lawn) { // PROP-75: iron grate with -0.18 m underground pedestal skirt
-    b.box(0, 0, -0.18, 0.02, 0.62, 0.62, 0, C.iron, UV);
-  }
-  b.prism(0, 0, -0.18, 2.7, 0.13, 5, C.bark, { r1: 0.08, uv: UV, cap: false });
+/** PROP-066: Organic layered foliage canopy (inner volume clusters + 4 angled alpha-cutout leaf cards). */
+function buildTreeCanopy(b, lawn) {
   const leaf = lawn ? [0.27, 0.42, 0.2] : C.leaf;
-  b.blob(0, 3.8, 0, 1.75, 1.35, 1.65, leaf, 0.35, 1);
-  b.blob(0.35, 4.9, -0.2, 1.25, 1.05, 1.2, mul(leaf, 1.12), 0.38, 2);
-  // Keep 3D urban tree UVs inside the opaque leafy core of mats.foliage (alphaTest = 0.5)
-  for (let i = 0; i < b.uv.length; i += 2) {
-    b.uv[i] = 0.28 + (((b.uv[i] % 1) + 1) % 1) * 0.44;
-    b.uv[i + 1] = 0.28 + (((b.uv[i + 1] % 1) + 1) % 1) * 0.44;
+  const startUv = b.vCount;
+  b.blob(0, 3.7, 0, 1.48, 1.12, 1.42, leaf, 0.36, 1);
+  b.blob(0.45, 4.55, -0.24, 1.12, 0.92, 1.08, mul(leaf, 1.12), 0.38, 2);
+  b.blob(-0.38, 4.3, 0.30, 1.04, 0.86, 1.02, mul(leaf, 0.94), 0.35, 3);
+  // Keep inner 3D cluster UVs inside the opaque leafy core of mats.foliage (alphaTest = 0.45)
+  for (let vi = startUv; vi < b.vCount; vi++) {
+    const ui = vi * 2;
+    b._uv[ui] = 0.28 + (((b._uv[ui] % 1) + 1) % 1) * 0.44;
+    b._uv[ui + 1] = 0.28 + (((b._uv[ui + 1] % 1) + 1) % 1) * 0.44;
   }
+  // 4 intersecting alpha-cutout foliage cards for an organic serrated silhouette
+  const lo = mul(leaf, 0.88), hi = mul(leaf, 1.14);
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI + (lawn ? 0.22 : 0.08);
+    const c = Math.cos(a) * 1.92, s = Math.sin(a) * 1.92;
+    const ox = Math.sin(a) * (k % 2 ? 0.14 : -0.14), oz = -Math.cos(a) * (k % 2 ? 0.14 : -0.14);
+    const v0 = b.v(-c + ox, 2.05, -s + oz, 0, 0, lo);
+    const v1 = b.v(c + ox, 2.05, s + oz, 1, 0, lo);
+    const v2 = b.v(c - ox * 0.5, 5.85, s - oz * 0.5, 1, 1, hi);
+    const v3 = b.v(-c - ox * 0.5, 5.85, -s - oz * 0.5, 0, 1, hi);
+    b.quad(v0, v1, v2, v3, -s, 0.15, c);
+  }
+}
+
+function tree(b, lawn) {
+  buildTreeCanopy(b, lawn);
+}
+
+const urbanTreeCache = new Map();
+/**
+ * PROP-062 & PROP-066: Split urban tree geometry into [trunkGeo, grateGeo, canopyGeo]
+ * so bark trunk -> mats.bark, iron grate -> mats.street, and layered canopy -> mats.foliage.
+ */
+export function urbanTreeGeometry(lawn = false) {
+  const key = lawn ? 'lawn' : 'street';
+  if (urbanTreeCache.has(key)) return urbanTreeCache.get(key);
+  const trunk = new Bucket();
+  const barkTint = [0.94, 0.90, 0.85];
+  // Root flare + 6-sided tapered trunk
+  trunk.prism(0, 0, -0.18, 0.38, 0.20, 6, mul(barkTint, 0.82), { r1: 0.145, uv: 1.0, cap: false });
+  trunk.prism(0, 0, 0.38, 2.85, 0.145, 6, barkTint, { r1: 0.085, uv: 1.2, cap: false });
+  // 3 short upper branches anchoring the crown
+  for (let k = 0; k < 3; k++) {
+    const a = (k / 3) * Math.PI * 2 + 0.4;
+    const bx = Math.cos(a) * 0.36, bz = Math.sin(a) * 0.36;
+    trunk.prism(bx, bz, 2.45, 3.45, 0.065, 5, mul(barkTint, 0.88), { r1: 0.035, uv: 1.0, cap: false });
+  }
+  const trunkGeo = trunk.geometry();
+  trunkGeo.userData.shared = true;
+
+  let grateGeo = null;
+  if (!lawn) {
+    const grate = new Bucket();
+    grate.box(0, 0, -0.18, 0.025, 0.62, 0.62, 0, C.iron, UV);
+    grate.box(0, 0, 0.025, 0.038, 0.46, 0.46, 0, C.soil, UV);
+    grateGeo = grate.geometry();
+    grateGeo.userData.shared = true;
+  }
+
+  const canopy = new Bucket();
+  buildTreeCanopy(canopy, lawn);
+  const canopyGeo = canopy.geometry();
+  canopyGeo.userData.shared = true;
+
+  const out = [trunkGeo, grateGeo, canopyGeo];
+  urbanTreeCache.set(key, out);
+  return out;
 }
 
 const BUILDERS = {
@@ -93,28 +150,39 @@ const BUILDERS = {
     for (let k = 0; k < 5; k++) { const x = -1.6 + k * 0.75 + (v % 2) * 0.2, z = [-0.4, 0, 0.4][(k + v) % 3]; b.box(x, z, 1.05 + (k % 2) * 0.2, 1.74, 0.22 + (k % 3) * 0.06, 0.01, 0, cl[(k + v) % 5]); }
   },
   streetlight: (b) => {
-    // PROP-59: 4-sided tapered pole + cantilever arm + sodium lamp head
-    b.prism(0, 0, -0.18, 7.1, 0.12, 4, C.steel, { r1: 0.065, cap: false, uv: UV });
-    b.box(0, 0.65, 6.98, 7.1, 0.055, 0.72, 0, C.steel);
-    b.box(0, 1.35, 6.94, 7.14, 0.22, 0.36, 0, C.iron);
-    b.face([-0.17, 6.93, 1.07], [0.17, 6.93, 1.07], [0.17, 6.93, 1.63], [-0.17, 6.93, 1.63], [0, -1, 0], [1.45, 1.35, 1.05]);
+    // PROP-067: 6-sided tapered pole with base flange + cantilever arm + diagonal brace + sodium lamp head
+    b.prism(0, 0, -0.18, 0.28, 0.175, 6, C.iron, { r1: 0.135, uv: UV });
+    b.prism(0, 0, 0.28, 7.1, 0.12, 6, C.steel, { r1: 0.065, cap: false, uv: UV });
+    b.box(0, 0.65, 6.98, 7.1, 0.055, 0.72, 0, C.steel, UV);
+    b.face([-0.03, 6.35, 0.08], [0.03, 6.35, 0.08], [0.03, 6.98, 0.78], [-0.03, 6.98, 0.78], [0, -0.7, 0.7], C.steel);
+    b.box(0, 1.35, 6.94, 7.14, 0.22, 0.36, 0, C.iron, UV);
+    b.face([-0.17, 6.92, 1.07], [0.17, 6.92, 1.07], [0.17, 6.92, 1.63], [-0.17, 6.92, 1.63], [0, -1, 0], [1.45, 1.35, 1.05]);
   },
   trafficlight: (b) => {
-    // PROP-59: 4-sided pole + mast arm + 2 signal heads (dynamic InstancedMesh lights the active lens)
-    b.prism(0, 0, -0.18, 5.65, 0.13, 4, C.iron, { r1: 0.085, cap: false, uv: UV });
-    b.box(-1.35, 0, 5.35, 5.5, 1.4, 0.07, 0, C.iron);
+    // PROP-067: 6-sided pole with base flange + mast arm + gusset brace + visored signal heads
+    b.prism(0, 0, -0.18, 0.28, 0.185, 6, C.iron, { r1: 0.145, uv: UV });
+    b.prism(0, 0, 0.28, 5.65, 0.13, 6, C.iron, { r1: 0.085, cap: false, uv: UV });
+    b.box(-1.35, 0, 5.35, 5.5, 1.4, 0.07, 0, C.iron, UV);
+    b.face([-0.10, 4.75, -0.04], [-0.10, 4.75, 0.04], [-0.95, 5.35, 0.04], [-0.95, 5.35, -0.04], [-0.6, -0.8, 0], C.iron);
     for (const [hx, y0] of [[-2.3, 4.35], [0, 3.1]]) {
-      b.box(hx, 0.05, y0, y0 + 1.08, 0.22, 0.18, 0, C.dark);
+      b.box(hx, 0.05, y0, y0 + 1.08, 0.22, 0.18, 0, C.dark, UV);
+      b.box(hx, 0.25, y0 + 1.02, y0 + 1.08, 0.21, 0.09, 0, C.iron);
     }
   },
   tree: (b) => tree(b, false),
   lawnTree: (b) => tree(b, true),
   hydrant: (b) => {
-    b.prism(0, 0, -0.18, 0.66, 0.13, 5, C.red, { dome: 0.08, uv: UV });
+    // PROP-067: 8-sided hydrant with base flange, domed bonnet, top nut, and side nozzles
+    b.prism(0, 0, -0.18, 0.10, 0.165, 8, mul(C.red, 0.85), { uv: UV });
+    b.prism(0, 0, 0.10, 0.66, 0.13, 8, C.red, { dome: 0.08, uv: UV });
+    b.prism(0, 0, 0.72, 0.79, 0.045, 6, C.steel, { uv: UV });
     b.box(0, 0, 0.38, 0.48, 0.21, 0.06, 0, mul(C.red, 0.9));
   },
   bollard: (b) => {
-    b.prism(0, 0, -0.18, 0.9, 0.1, 4, C.iron, { dome: 0.05, uv: UV });
+    // PROP-067: 6-sided cylindrical bollard with base collar & reflective top band
+    b.prism(0, 0, -0.18, 0.08, 0.125, 6, C.dark, { uv: UV });
+    b.prism(0, 0, 0.08, 0.9, 0.10, 6, C.iron, { dome: 0.05, uv: UV });
+    b.prism(0, 0, 0.72, 0.80, 0.106, 6, C.yellow, { cap: false, uv: UV });
   },
   meter: (b) => {
     b.box(0, 0, -0.18, 1.05, 0.035, 0.035, 0, C.steel);
@@ -122,7 +190,8 @@ const BUILDERS = {
   },
   mailbox: (b) => {
     b.box(0, 0, -0.18, 1.06, 0.25, 0.22, 0, C.blue, UV);
-    b.face([-0.14, 0.44, 0.23], [0.14, 0.44, 0.23], [0.14, 0.68, 0.23], [-0.14, 0.68, 0.23], [0, 0, 1], C.white);
+    // PROP-076: >= 22 mm clearance from front face (z = 0.22) to prevent Z-fighting
+    b.face([-0.14, 0.44, 0.242], [0.14, 0.44, 0.242], [0.14, 0.68, 0.242], [-0.14, 0.68, 0.242], [0, 0, 1], C.white);
   },
   mailboxPost: (b) => {
     b.box(0, 0, -0.18, 1.0, 0.05, 0.05, 0, C.wood, UV);
@@ -132,7 +201,7 @@ const BUILDERS = {
   phone: (b) => {
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.box(sx * 0.42, sz * 0.42, -0.18, 2.3, 0.04, 0.04, 0, C.steel);
     b.box(0, 0, 2.15, 2.35, 0.46, 0.46, 0, [0.7, 0.72, 0.74], UV);
-    b.box(0, 0.488, 2.18, 2.32, 0.38, 0.015, 0, [0.9, 0.8, 0.25]); // lit header
+    b.box(0, 0.495, 2.18, 2.32, 0.38, 0.015, 0, [0.9, 0.8, 0.25]); // lit header (>= 20 mm proud of z=0.46)
     for (const [x, z, hx, hz] of [[-0.43, 0, 0.005, 0.38], [0.43, 0, 0.005, 0.38], [0, -0.43, 0.38, 0.005]]) b.box(x, z, 0.25, 2.1, hx, hz, 0, C.glass);
     b.box(0, -0.38, 1.1, 1.5, 0.12, 0.05, 0, C.dark); // the phone
     b.box(0, 0, -0.18, 0.04, 0.46, 0.46, 0, C.concrete);
@@ -152,14 +221,14 @@ const BUILDERS = {
   busSign: (b) => {
     b.prism(0, 0, -0.18, 2.8, 0.035, 5, C.steel, { cap: false });
     b.box(0, 0, 2.2, 2.75, 0.24, 0.02, 0, C.white);
-    b.box(0, 0.045, 2.5, 2.7, 0.2, 0.012, 0, [0.15, 0.45, 0.3]);
-    b.box(0, 0.045, 2.25, 2.45, 0.08, 0.012, 0, [0.15, 0.3, 0.55]);
+    b.box(0, 0.052, 2.5, 2.7, 0.2, 0.012, 0, [0.15, 0.45, 0.3]);
+    b.box(0, 0.052, 2.25, 2.45, 0.08, 0.012, 0, [0.15, 0.3, 0.55]);
   },
   stopSign: (b) => {
     b.prism(0, 0, -0.18, 2.05, 0.035, 5, C.steel, { cap: false });
     const oct = (r, z, col) => {
       const c = b.v(0, 2.05, z, 0.5, 0.5, col), ring = [];
-      for (let k = 0; k <= 6; k++) { const a = (k / 6) * Math.PI * 2 + Math.PI / 8; ring.push(b.v(Math.cos(a) * r, 2.05 + Math.sin(a) * r, z, 0, 0, col)); }
+      for (let k = 0; k <= 8; k++) { const a = (k / 8) * Math.PI * 2 + Math.PI / 8; ring.push(b.v(Math.cos(a) * r, 2.05 + Math.sin(a) * r, z, 0, 0, col)); }
       for (let k = 0; k < 8; k++) b.tri(c, ring[k], ring[k + 1], 0, 0, z > 0 ? 1 : -1);
     };
     oct(0.33, 0.05, C.white);
@@ -174,13 +243,16 @@ const BUILDERS = {
     b.box(0, -0.22, 0.55, 0.84, 0.9, 0.035, 0, mul(C.wood, 0.95), UV);
   },
   bin: (b) => {
-    b.prism(0, 0, -0.18, 0.94, 0.27, 5, [0.18, 0.3, 0.2], { cap: true, uv: UV, r1: 0.31, top: [0.05, 0.05, 0.05] });
+    // PROP-067: 8-sided tapered trash bin with rolled top rim collar
+    b.prism(0, 0, -0.18, 0.94, 0.27, 8, [0.18, 0.3, 0.2], { cap: true, uv: UV, r1: 0.31, top: [0.05, 0.05, 0.05] });
+    b.prism(0, 0, 0.88, 0.94, 0.325, 8, C.dark, { cap: false, uv: UV });
   },
   newsbox: (b, v) => {
     const col = [[0.75, 0.15, 0.12], [0.15, 0.32, 0.62], [0.88, 0.7, 0.15], [0.85, 0.85, 0.82]][v || 0];
     b.box(0, 0, -0.18, 0.45, 0.06, 0.06, 0, C.iron);
     b.box(0, 0, 0.45, 1.04, 0.22, 0.2, 0, col, UV);
-    b.face([-0.16, 0.68, 0.21], [0.16, 0.68, 0.21], [0.16, 0.92, 0.21], [-0.16, 0.92, 0.21], [0, 0, 1], [0.78, 0.78, 0.74]);
+    // PROP-076: >= 22 mm clearance from front face (z = 0.20) to eliminate Z-fighting
+    b.face([-0.16, 0.68, 0.222], [0.16, 0.68, 0.222], [0.16, 0.92, 0.222], [-0.16, 0.92, 0.222], [0, 0, 1], [0.78, 0.78, 0.74]);
   },
   planter: (b, v) => {
     const pot = [C.concrete, [0.62, 0.34, 0.22], [0.45, 0.32, 0.2]][v || 0];
@@ -291,8 +363,8 @@ export function parkedCarGeometry(shape) {
   paint.box(0, 0, 0.32, 0.86, W, Lh, 0, body, UV);
   if (shape === 2) {
     paint.box(0, 0.35, 0.86, 1.95, W * 0.97, Lh - 0.55, 0, body, UV);
-    trim.box(0, -Lh + 0.3, 0.95, 1.6, W * 0.9, 0.04, 0, glass); // windshield
-    for (const sx of [-1, 1]) trim.box(sx * W * 0.975, -Lh + 0.95, 1.05, 1.6, 0.01, 0.55, 0, glass);
+    trim.box(0, -1.57, 0.95, 1.6, W * 0.9, 0.02, 0, glass); // windshield flush on cabin front (-1.55)
+    for (const sx of [-1, 1]) trim.box(sx * (W * 0.97 + 0.02), -1.00, 1.05, 1.6, 0.01, 0.45, 0, glass);
   } else {
     const cabZ = shape === 1 ? 0.35 : 0.15, cabL = shape === 1 ? 1.25 : 1.05, roof = 1.42;
     // cabin as a trapezoid: slanted screens front and back
@@ -315,12 +387,30 @@ export function parkedCarGeometry(shape) {
   trim.box(0, -Lh - 0.045, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
   trim.box(0, Lh + 0.045, 0.3, 0.46, W * 0.98, 0.05, 0, [0.15, 0.15, 0.16]);
   trim.box(0, Lh + 0.098, 0.5, 0.6, 0.22, 0.01, 0, [0.9, 0.9, 0.85]);
-  // PROP-59: Low-poly PSX tyres (10 tris/wheel instead of 36)
+  // PROP-065 & PROP-076: Octagonal grounded wheels (bottom flat tread at y = 0.0) + hubcap >= 20 mm proud of outer sidewall
+  const wRad = 0.32 / Math.cos(Math.PI / 8), wCy = 0.32, hRad = 0.175;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     const x = sx * (W - 0.08), z = sz * (Lh - 0.72);
-    trim.box(x, z, 0.02, 0.64, 0.11, 0.31, 0, tyre);
-    const cx = x + sx * 0.115;
-    trim.face([cx, 0.17, z - 0.16], [cx, 0.17, z + 0.16], [cx, 0.49, z + 0.16], [cx, 0.49, z - 0.16], [sx, 0, 0], hub);
+    const xIn = x - sx * 0.11, xOut = x + sx * 0.11, xHub = x + sx * 0.130;
+    const rIn = [], rOut = [], rHub = [];
+    for (let k = 0; k < 8; k++) {
+      const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
+      const py = wCy + Math.sin(a) * wRad, pz = z + Math.cos(a) * wRad;
+      rIn.push(trim.v(xIn, py, pz, 0, k / 8, tyre));
+      rOut.push(trim.v(xOut, py, pz, 0.25, k / 8, tyre));
+      rHub.push(trim.v(xHub, wCy + Math.sin(a) * hRad, z + Math.cos(a) * hRad, 0.5 + Math.cos(a) * 0.4, 0.5 + Math.sin(a) * 0.4, hub));
+    }
+    const cOut = trim.v(xOut, wCy, z, 0.5, 0.5, tyre);
+    const cIn = trim.v(xIn, wCy, z, 0.5, 0.5, tyre);
+    const cHub = trim.v(xHub, wCy, z, 0.5, 0.5, mul(hub, 1.08));
+    for (let k = 0; k < 8; k++) {
+      const kn = (k + 1) & 7;
+      const am = ((k + 0.5) / 8) * Math.PI * 2 + Math.PI / 8;
+      trim.quad(rIn[k], rIn[kn], rOut[kn], rOut[k], 0, Math.sin(am), Math.cos(am));
+      trim.tri(cOut, rOut[k], rOut[kn], sx, 0, 0);
+      trim.tri(cIn, rIn[k], rIn[kn], -sx, 0, 0);
+      trim.tri(cHub, rHub[k], rHub[kn], sx, 0, 0);
+    }
   }
   const out = [paint.geometry(), trim.geometry()];
   out.forEach((g) => { g.userData.shared = true; });

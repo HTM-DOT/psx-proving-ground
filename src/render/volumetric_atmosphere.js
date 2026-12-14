@@ -166,10 +166,11 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     const state = {
-      timeMode: 'day', // 'day' | 'sunset' | 'night' | 'auto'
+      timeMode: 'day', // 'day' | 'sunset' | 'night' | 'fog' | 'auto'
       cycleT: 0.0,     // 0=day, 0.33=sunset, 0.66=night
       rainActive: false,
       rainIntensity: 0.0,
+      fogActive: false,
       isDark: false
     };
 
@@ -303,7 +304,17 @@ import { clamp, lerp } from '../shared/math.js';
     const rainMats = [];
     const rainCapMats = [];
     const innerRainMeshes = [];
+    const rainGeos = [];
     const sprayPool = [];
+    let sprayGeo = null;
+    let sprayMat = null;
+    let sprayTex = null;
+    let sprayInstMesh = null;
+    const MAX_SPRAYS = 24;
+    const _spMat = (typeof THREE !== 'undefined') ? new THREE.Matrix4() : null;
+    const _spPos = (typeof THREE !== 'undefined') ? new THREE.Vector3() : null;
+    const _spScale = (typeof THREE !== 'undefined') ? new THREE.Vector3() : null;
+    const _spQuat = (typeof THREE !== 'undefined') ? new THREE.Quaternion() : null;
 
     if (group && rainGroup && typeof THREE !== 'undefined') {
       rainGroup.name = 'VolumetricRain';
@@ -327,7 +338,9 @@ import { clamp, lerp } from '../shared/math.js';
           registry.PSXPipeline.applyPSXDitherToMaterial(mat, 'rain');
         }
         rainMats.push({ mat: mat, tex: tex, speed: 2.8 + i * 0.8 });
-        const cyl = new THREE.Mesh(new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 16, 1, true), mat);
+        const cylGeo = new THREE.CylinderGeometry(radii[i], radii[i], heights[i], 16, 1, true);
+        rainGeos.push(cylGeo);
+        const cyl = new THREE.Mesh(cylGeo, mat);
         cyl.position.y = 0;
         // PROP-59: Back-to-front sorting across 3 concentric rain cylinders starting at 8 (sea=1, decals=2, smoke=5, rain=8..10)
         cyl.renderOrder = 8 + (radii.length - 1 - i);
@@ -344,7 +357,9 @@ import { clamp, lerp } from '../shared/math.js';
           side: THREE.FrontSide
         });
         rainCapMats.push({ mat: capMat, baseOp: 0.28 - i * 0.05 });
-        const cap = new THREE.Mesh(new THREE.CircleGeometry(radii[i] * 1.04, 16), capMat);
+        const capGeo = new THREE.CircleGeometry(radii[i] * 1.04, 16);
+        rainGeos.push(capGeo);
+        const cap = new THREE.Mesh(capGeo, capMat);
         cap.rotation.x = Math.PI * 0.5;
         cap.position.y = heights[i] * 0.5;
         cap.renderOrder = cyl.renderOrder;
@@ -353,22 +368,29 @@ import { clamp, lerp } from '../shared/math.js';
       }
       group.add(rainGroup);
 
-      // Pooled volumetric wheel-spray mist plumes
-      const sprayMat = new THREE.MeshBasicMaterial({
-        map: makeSprayPuffTex(),
+      // PROP-102: Merged volumetric wheel-spray mist plumes (24 separate meshes -> 1 InstancedMesh)
+      sprayTex = makeSprayPuffTex();
+      sprayGeo = new THREE.PlaneGeometry(1.4, 1.2);
+      sprayMat = new THREE.MeshBasicMaterial({
+        map: sprayTex,
         transparent: true,
         opacity: 0.48,
         depthWrite: false,
+        fog: true,
         side: THREE.DoubleSide
       });
       if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
         registry.PSXPipeline.applyPSXDitherToMaterial(sprayMat, 'spray');
       }
-      for (let i = 0; i < 24; i++) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 1.2), sprayMat);
-        m.visible = false;
-        group.add(m);
-        sprayPool.push({ mesh: m, life: 0, maxLife: 0.45, vx: 0, vy: 0, vz: 0 });
+      sprayInstMesh = new THREE.InstancedMesh(sprayGeo, sprayMat, MAX_SPRAYS);
+      sprayInstMesh.name = 'VolumetricWheelSpray';
+      sprayInstMesh.count = 0;
+      sprayInstMesh.visible = false;
+      sprayInstMesh.frustumCulled = false;
+      sprayInstMesh.renderOrder = 7;
+      group.add(sprayInstMesh);
+      for (let i = 0; i < MAX_SPRAYS; i++) {
+        sprayPool.push({ active: false, x: 0, y: 0, z: 0, life: 0, maxLife: 0.45, vx: 0, vy: 0, vz: 0 });
       }
     }
     let sprayCursor = 0;
@@ -379,8 +401,9 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     function setTimeMode(mode) {
-      if (mode === 'day' || mode === 'sunset' || mode === 'night' || mode === 'auto') {
+      if (mode === 'day' || mode === 'sunset' || mode === 'night' || mode === 'fog' || mode === 'auto') {
         state.timeMode = mode;
+        state.fogActive = (mode === 'fog');
       }
       return state.timeMode;
     }
@@ -424,7 +447,20 @@ import { clamp, lerp } from '../shared/math.js';
           scene.fog.far = lerp(scene.userData.weatherFogFar, scene.userData.weatherFogFar * 0.72, rainK);
         }
         const isPresetRain = scene.userData.weatherPreset === 'rain';
-        const effWet = Math.max(rainK, isPresetRain ? 0.85 : 0.0);
+        const isPresetFog = scene.userData.weatherPreset === 'fog' || state.timeMode === 'fog';
+        state.fogActive = isPresetFog;
+        if (isPresetFog && scene.fog) {
+          const baseNear = typeof scene.userData.weatherFogNear === 'number'
+            ? scene.userData.weatherFogNear
+            : (typeof scene.userData.baseFogNear === 'number' ? scene.userData.baseFogNear : 48);
+          const baseFar = typeof scene.userData.weatherFogFar === 'number'
+            ? scene.userData.weatherFogFar
+            : (typeof scene.userData.baseFogFar === 'number' ? scene.userData.baseFogFar : 195);
+          scene.fog.near = Math.min(scene.fog.near, baseNear * 0.45);
+          scene.fog.far = Math.min(scene.fog.far, baseFar * 0.55);
+          if (cloudMat) cloudMat.opacity = 0.90;
+        }
+        const effWet = Math.max(rainK, isPresetRain ? 0.85 : (isPresetFog ? 0.22 : 0.0));
         const effNight = scene.userData.weatherPreset === 'night' ? 1.0 : (scene.userData.weatherPreset === 'sunset' ? 0.35 : 0.0);
         if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
           registry.PSXPipeline.setAtmosphereUniforms({
@@ -469,10 +505,15 @@ import { clamp, lerp } from '../shared/math.js';
       _cSky.setRGB(skyR, skyG, skyB);
       if (scene.background && scene.background.copy) scene.background.copy(_cSky);
       const isFogMode = state.timeMode === 'fog';
+      state.fogActive = isFogMode;
       if (isFogMode) {
-        skyR = lerp(skyR, 0.60, 0.72);
-        skyG = lerp(skyG, 0.64, 0.72);
-        skyB = lerp(skyB, 0.67, 0.72);
+        skyR = lerp(skyR, 0.62, 0.78);
+        skyG = lerp(skyG, 0.66, 0.78);
+        skyB = lerp(skyB, 0.70, 0.78);
+        sunInt *= 0.62;
+        cloudR = lerp(cloudR, 0.74, 0.75);
+        cloudG = lerp(cloudG, 0.78, 0.75);
+        cloudB = lerp(cloudB, 0.82, 0.75);
         _cSky.setRGB(skyR, skyG, skyB);
         if (scene.background && scene.background.copy) scene.background.copy(_cSky);
       }
@@ -528,12 +569,25 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     function isSheltered(x, y, z, track) {
-      if (!track || typeof track.collidersNear !== 'function') return false;
-      const cols = track.collidersNear(x, z);
+      if (!track) return false;
+      const cols = typeof track.collidersNear === 'function'
+        ? track.collidersNear(x, z)
+        : (track.colliders || null);
+      if (!cols || !cols.length) return false;
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i];
         if (!c) continue;
-        if (Math.abs(x - c.cx) <= c.hx && Math.abs(z - c.cz) <= c.hz) {
+        // PROP-106: Rotated OBB local-space check (respects collider yaw for bridges/awnings/overhangs)
+        const dx = x - c.cx;
+        const dz = z - c.cz;
+        const yaw = c.yaw || 0;
+        let lx = dx, lz = dz;
+        if (yaw !== 0) {
+          const co = Math.cos(yaw), si = Math.sin(yaw);
+          lx = dx * co - dz * si;
+          lz = dx * si + dz * co;
+        }
+        if (Math.abs(lx) <= c.hx && Math.abs(lz) <= c.hz) {
           const roofBot = c.cy - c.hy;
           const roofTop = c.cy + c.hy;
           if (roofBot > y + 0.35 && roofBot < y + 32 && roofTop > y + 1.0) {
@@ -627,8 +681,8 @@ import { clamp, lerp } from '../shared/math.js';
         }
       }
 
-      // Volumetric wheel-spray mist plumes in rain
-      if (playerSim && state.rainIntensity > 0.15 && sprayPool.length > 0) {
+      // PROP-102: Volumetric wheel-spray mist plumes in rain packed into 1 InstancedMesh
+      if (playerSim && state.rainIntensity > 0.15 && sprayPool.length > 0 && sprayInstMesh) {
         const spd = Math.hypot(playerSim.vel.x, playerSim.vel.z);
         if (spd > 5.0 && Math.random() < clamp(spd / 22.0, 0.2, 0.9)) {
           const wi = (Math.random() < 0.5) ? 2 : 3;
@@ -636,37 +690,87 @@ import { clamp, lerp } from '../shared/math.js';
             const wp = playerSim.wheelWorldPos[wi];
             const sp = sprayPool[sprayCursor];
             sprayCursor = (sprayCursor + 1) % sprayPool.length;
+            sp.active = true;
             sp.life = sp.maxLife;
-            sp.mesh.position.set(wp.x, wp.y + 0.32, wp.z);
+            sp.x = wp.x;
+            sp.y = wp.y + 0.32;
+            sp.z = wp.z;
             sp.vx = playerSim.vel.x * 0.25 + (Math.random() - 0.5) * 1.6;
             sp.vy = 1.6 + Math.min(3.5, spd * 0.14);
             sp.vz = playerSim.vel.z * 0.25 + (Math.random() - 0.5) * 1.6;
-            sp.mesh.visible = true;
           }
         }
       }
-      for (let i = 0; i < sprayPool.length; i++) {
-        const sp = sprayPool[i];
-        if (sp.life > 0) {
+      if (sprayInstMesh && _spMat) {
+        if (camera && camera.quaternion) _spQuat.copy(camera.quaternion);
+        else _spQuat.set(0, 0, 0, 1);
+        let activeSprays = 0;
+        for (let i = 0; i < sprayPool.length; i++) {
+          const sp = sprayPool[i];
+          if (!sp.active) continue;
           sp.life -= stepDt;
           if (sp.life <= 0) {
-            sp.mesh.visible = false;
-          } else {
-            sp.mesh.position.x += sp.vx * stepDt;
-            sp.mesh.position.y += sp.vy * stepDt;
-            sp.mesh.position.z += sp.vz * stepDt;
-            sp.vy -= 4.2 * stepDt;
-            const f = 1.0 - sp.life / sp.maxLife;
-            const sc = 0.7 + f * 1.9;
-            sp.mesh.scale.set(sc, sc, 1);
-            if (camera && camera.quaternion) sp.mesh.quaternion.copy(camera.quaternion);
+            sp.active = false;
+            continue;
           }
+          sp.x += sp.vx * stepDt;
+          sp.y += sp.vy * stepDt;
+          sp.z += sp.vz * stepDt;
+          sp.vy -= 4.2 * stepDt;
+          const f = 1.0 - sp.life / sp.maxLife;
+          const sc = 0.7 + f * 1.9;
+          _spMat.compose(_spPos.set(sp.x, sp.y, sp.z), _spQuat, _spScale.set(sc, sc, 1));
+          sprayInstMesh.setMatrixAt(activeSprays++, _spMat);
+        }
+        if (activeSprays > 0) {
+          sprayInstMesh.count = activeSprays;
+          sprayInstMesh.visible = true;
+          sprayInstMesh.instanceMatrix.needsUpdate = true;
+        } else {
+          sprayInstMesh.count = 0;
+          sprayInstMesh.visible = false;
         }
       }
 
       // Skidmarks & oil stains handled exclusively by realism_fx.js (VIS-02)
 
       return state;
+    }
+
+    function dispose() {
+      if (cloudInstMesh) {
+        if (group) group.remove(cloudInstMesh);
+        if (cloudInstMesh.geometry) cloudInstMesh.geometry.dispose();
+        if (typeof cloudInstMesh.dispose === 'function') cloudInstMesh.dispose();
+        cloudInstMesh = null;
+      }
+      if (cloudMat) {
+        if (cloudMat.map) cloudMat.map.dispose();
+        cloudMat.dispose();
+      }
+      for (let i = 0; i < rainGeos.length; i++) rainGeos[i].dispose();
+      rainGeos.length = 0;
+      for (let i = 0; i < rainMats.length; i++) {
+        if (rainMats[i].mat) rainMats[i].mat.dispose();
+      }
+      rainMats.length = 0;
+      for (let i = 0; i < rainCapMats.length; i++) {
+        if (rainCapMats[i].mat) rainCapMats[i].mat.dispose();
+      }
+      rainCapMats.length = 0;
+      if (rainTex) rainTex.dispose();
+      if (rainTexFar) rainTexFar.dispose();
+      if (rainTexOuter) rainTexOuter.dispose();
+      if (rainCapTex) rainCapTex.dispose();
+      if (sprayInstMesh) {
+        if (group) group.remove(sprayInstMesh);
+        if (typeof sprayInstMesh.dispose === 'function') sprayInstMesh.dispose();
+        sprayInstMesh = null;
+      }
+      if (sprayGeo) { sprayGeo.dispose(); sprayGeo = null; }
+      if (sprayTex) { sprayTex.dispose(); sprayTex = null; }
+      if (sprayMat) { sprayMat.dispose(); sprayMat = null; }
+      if (group && scene) scene.remove(group);
     }
 
     return {
@@ -676,6 +780,7 @@ import { clamp, lerp } from '../shared/math.js';
       isSheltered: isSheltered,
       clearDecals: clearDecals,
       update: update,
+      dispose: dispose,
       getState: function () { return state; }
     };
   }

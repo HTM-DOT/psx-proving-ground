@@ -1,6 +1,7 @@
 // The player on foot: 2.5D walking, running with stamina, jumping with gravity & ceiling clip,
+// automatic 0.35 m step-up & 0.40-1.35 m low wall/fence mantle/vault, bench sitting,
 // climbable vehicle hoods/roofs & ledges, airborne cliff blocking, shoreline blocking,
-// swept vehicle collision with HP/knockdown, raycasted safe vehicle exit/entry.
+// swept vehicle collision with HP/knockdown, raycasted safe vehicle exit/entry with door-step animation.
 // Pure state and maths; zero per-frame heap allocations in step().
 
 const R = 0.32; // body radius
@@ -8,6 +9,9 @@ const PLAYER_H = 1.75; // player standing height
 const WALK = 1.7, RUN = 5.2;
 const STEP_UP = 0.35; // a curb, porch, or low ledge is a step; anything taller is a wall
 const STEP_DOWN = 0.35; // curb or downhill step-down snap threshold (avoids airborne flicker)
+const MANTLE_MIN = 0.38; // minimum ledge height above feet to trigger mantle/vault
+const MANTLE_MAX = 1.35; // maximum low wall/fence/ledge height for mantle/vault (PROP-093)
+const MANTLE_DUR = 0.30; // seconds for mantle/vault arc
 const GRAVITY = 22.0; // m/s^2
 const JUMP_VEL = 7.2; // m/s
 const WATER_LIMIT = -0.45; // below this depth is impassable water on open-world maps
@@ -143,8 +147,29 @@ export function createOnFoot() {
     lookYaw: 0,
     umbrella: false,
     doorOpenTimer: 0,
+    exitSide: -1, // -1 left/driver, +1 right/passenger (PROP-091)
+    exitAnimT: 0,
+    exitStartX: 0,
+    exitStartZ: 0,
+    exitEndX: 0,
+    exitEndZ: 0,
     exitRoll: false,
     onVehicleRoof: false,
+    // PROP-090: Bench sitting state
+    seated: false,
+    seatX: 0,
+    seatY: 0,
+    seatZ: 0,
+    seatYaw: 0,
+    // PROP-093: Low wall/fence mantle/vault state
+    mantling: false,
+    mantleT: 0,
+    mantleStartX: 0,
+    mantleStartY: 0,
+    mantleStartZ: 0,
+    mantleEndX: 0,
+    mantleEndY: 0,
+    mantleEndZ: 0,
   };
 
   // Pre-allocated scratch objects for zero per-frame GC in step()
@@ -154,10 +179,12 @@ export function createOnFoot() {
   const _hitEvent = { type: 'hit', speed: 0, damage: 0, hp: 100 };
   const _fatalEvent = { type: 'fatal_hit', speed: 0, hp: 0 };
   const _waterEvent = { type: 'water_respawn' };
+  const _mantleEvent = { type: 'mantle', height: 0 };
   const _giFallback = { height: 0, surface: 'tarmac' };
   const _sweptOut = { hit: false, hitX: 0, hitZ: 0, lx: 0, lz: 0, co: 1, si: 0 };
   const _ptScratch = { x: 0, z: 0 };
-  const _enterResult = { car: null, doorX: 0, doorZ: 0, dist: Infinity, isPlayerCar: false };
+  const _enterResult = { car: null, doorX: 0, doorZ: 0, dist: Infinity, isPlayerCar: false, side: -1 };
+  const _mantleCand = { found: false, endX: 0, endY: 0, endZ: 0, ledgeH: 0 };
 
   function sampleGround(track, x, z) {
     if (track && track.getGroundInfo) {
@@ -224,23 +251,81 @@ export function createOnFoot() {
     return true;
   }
 
-  /** PROP-60 & PROP-61: Step out beside a clear door (raycasted), engage auto-handbrake or moving-car roll, align yaw forward. */
+  /**
+   * PROP-093: Probe directly ahead of the walker for a climbable low wall/fence/ledge
+   * (height in [MANTLE_MIN, MANTLE_MAX]) with clear headroom on top. Zero allocations.
+   */
+  function findMantleTarget(track, cols, dirX, dirZ) {
+    _mantleCand.found = false;
+    if (!cols || !cols.length) return false;
+    const probeDist = R + 0.46;
+    const probeX = st.pos.x + dirX * probeDist;
+    const probeZ = st.pos.z + dirZ * probeDist;
+    const footY = st.pos.y;
+    let bestTop = -Infinity;
+    let bestCollider = null;
+
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (!c || !c.solid) continue;
+      if (c.label === 'wall' && (c.hy || 0) > 1.0) continue;
+      const top = c.cy + c.hy;
+      const ledgeH = top - footY;
+      if (ledgeH < MANTLE_MIN || ledgeH > MANTLE_MAX) continue;
+      if (c.cy - c.hy > footY + 0.85) continue;
+      if (!pointInOBB(probeX, probeZ, c, R * 0.65)) continue;
+      if (top > bestTop) {
+        bestTop = top;
+        bestCollider = c;
+      }
+    }
+    if (!bestCollider) return false;
+
+    // Choose landing point: on top of the ledge (or vaulted just over a thin fence <= 0.35 m thick)
+    const minHalf = Math.min(bestCollider.hx || 0.4, bestCollider.hz || 0.4);
+    const isThinFence = minHalf <= 0.24;
+    const forwardStep = isThinFence ? (R + minHalf * 2 + 0.42) : (R + 0.42);
+    const endX = st.pos.x + dirX * forwardStep;
+    const endZ = st.pos.z + dirZ * forwardStep;
+    const giEnd = sampleGround(track, endX, endZ);
+    if (isDeepWater(giEnd, track)) return false;
+    const endY = isThinFence ? Math.max(giEnd.height, bestTop - 0.1) : bestTop;
+
+    // Verify headroom & no tall wall blocking the landing spot
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      if (!c || !c.solid || c === bestCollider) continue;
+      const top = c.cy + c.hy;
+      const bot = c.cy - c.hy;
+      if (top <= endY + 0.15 || bot >= endY + PLAYER_H) continue;
+      if (pointInOBB(endX, endZ, c, R * 0.85)) return false;
+    }
+
+    _mantleCand.found = true;
+    _mantleCand.endX = endX;
+    _mantleCand.endY = endY;
+    _mantleCand.endZ = endZ;
+    _mantleCand.ledgeH = bestTop - footY;
+    return true;
+  }
+
+  /** PROP-60, PROP-61 & PROP-091: Step out beside a clear door (raycasted) with 0.35 s door-open step animation. */
   function exitCar(sim, track, cars, props) {
     const yaw = sim.yaw, fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
     const hw = (sim.spec && sim.spec.halfWidth) || 0.9, hl = (sim.spec && sim.spec.halfLength) || 2.2;
     const carGi = sampleGround(track, sim.pos.x, sim.pos.z);
     const refY = Math.min(sim.pos.y, carGi.height);
     const tries = [
-      [-(hw + 0.55), -0.2], [-(hw + 0.95), -0.2],
-      [hw + 0.55, -0.2], [hw + 0.95, -0.2],
-      [0, hl + 0.75], [0, -(hl + 0.75)],
-      [-(hw + 0.65), hl + 0.4], [hw + 0.65, hl + 0.4],
+      [-(hw + 0.58), -0.18], [-(hw + 0.98), -0.18],
+      [hw + 0.58, -0.18], [hw + 0.98, -0.18],
+      [0, hl + 0.78], [0, -(hl + 0.78)],
+      [-(hw + 0.68), hl + 0.4], [hw + 0.68, hl + 0.4],
     ];
     let spot = null;
     for (let i = 0; i < tries.length; i++) {
       const lat = tries[i][0], lon = tries[i][1];
       const x = sim.pos.x + rx * lat + fx * lon, z = sim.pos.z + rz * lat + fz * lon;
-      if (freeAt(track, x, z, refY, cars, props, sim.pos.x, sim.pos.z)) { spot = { x, z, lat }; break; }
+      if (freeAt(track, x, z, refY, cars, props, sim.pos.x, sim.pos.z)) { spot = { x, z, lat, lon }; break; }
     }
     if (!spot) return false;
     const gi = sampleGround(track, spot.x, spot.z);
@@ -249,7 +334,9 @@ export function createOnFoot() {
     const carSpd = Math.hypot(vx, vz);
 
     st.active = true;
-    st.pos.x = spot.x; st.pos.z = spot.z; st.pos.y = gi.height;
+    st.seated = false;
+    st.mantling = false;
+    st.exitSide = spot.lat > 0.1 ? 1 : -1;
     st.lastSafeX = spot.x; st.lastSafeZ = spot.z;
     st.doorOpenTimer = 0.35;
     st.onVehicleRoof = false;
@@ -257,6 +344,16 @@ export function createOnFoot() {
     st.yaw = yaw;
 
     if (carSpd <= 3.0) {
+      // PROP-091: Smooth 0.35 s step-out from open door sill to clear sidewalk spot
+      const sillLat = st.exitSide * (hw + 0.12);
+      st.exitStartX = sim.pos.x + rx * sillLat + fx * -0.12;
+      st.exitStartZ = sim.pos.z + rz * sillLat + fz * -0.12;
+      st.exitEndX = spot.x;
+      st.exitEndZ = spot.z;
+      st.exitAnimT = 0.35;
+      st.pos.x = st.exitStartX;
+      st.pos.z = st.exitStartZ;
+      st.pos.y = gi.height;
       // PROP-60: Engage automatic parking handbrake when exiting at low speed
       sim.parkedHandbrake = true;
       st.vel.x = 0; st.vel.z = 0; st.vy = 0;
@@ -264,6 +361,8 @@ export function createOnFoot() {
       st.speed = 0; st.down = 0; st.exitRoll = false;
     } else {
       // PROP-60: Moving-car eject — inherit 45% vehicle velocity + roll animation
+      st.exitAnimT = 0;
+      st.pos.x = spot.x; st.pos.z = spot.z; st.pos.y = gi.height;
       sim.parkedHandbrake = false;
       st.vel.x = vx * 0.45; st.vel.z = vz * 0.45;
       st.vy = Math.min(4.2, 2.2 + carSpd * 0.08);
@@ -281,22 +380,22 @@ export function createOnFoot() {
     const rx = Math.cos(yaw || 0), rz = -Math.sin(yaw || 0);
     const off = (hw || 0.9) + 0.5;
     const cols = (track && (track.collidersNear ? track.collidersNear(st.pos.x, st.pos.z) : track.colliders)) || null;
-    let bestD = maxDist, bestX = 0, bestZ = 0, found = false;
+    let bestD = maxDist, bestX = 0, bestZ = 0, bestSide = -1, found = false;
     for (let s = -1; s <= 1; s += 2) {
       const dx = cx + rx * off * s;
       const dz = cz + rz * off * s;
       const d = Math.hypot(st.pos.x - dx, st.pos.z - dz);
       if (d >= bestD) continue;
       if (cols && segmentBlocked(st.pos.x, st.pos.z, dx, dz, st.pos.y, cols, 0.12)) continue;
-      bestD = d; bestX = dx; bestZ = dz; found = true;
+      bestD = d; bestX = dx; bestZ = dz; bestSide = s; found = true;
     }
     if (!found) return null;
-    return { x: bestX, z: bestZ, dist: bestD };
+    return { x: bestX, z: bestZ, dist: bestD, side: bestSide };
   }
 
   /** PROP-64: Close enough (< 1.85 m) to a valid, unoccluded left/right door anchor of an upright, slow car? */
   function canEnter(sim, track) {
-    if (!st.active || st.down > 0 || !sim || !sim.pos) return false;
+    if (!st.active || st.down > 0 || st.exitAnimT > 0 || !sim || !sim.pos) return false;
     if (Math.abs(sim.pos.y - st.pos.y) >= 1.8) return false;
     if (Math.abs(sim.roll || 0) >= 0.9 || Math.abs(sim.pitch || 0) >= 0.9) return false;
     const vx = (sim.vel && sim.vel.x) || 0, vz = (sim.vel && sim.vel.z) || 0;
@@ -306,10 +405,20 @@ export function createOnFoot() {
   }
 
   /** PROP-64: Find nearest enterable vehicle (player car OR any stopped/parked traffic/AI car) with clear door LOS. */
-  function findEnterableCar(playerSim, cars, track) {
+  function findEnterableCar(playerSimOrCars, carsOrTrack, maybeTrack) {
+    // Support both (playerSim, cars, track) and legacy (cars, track) call signatures
+    let playerSim = playerSimOrCars;
+    let cars = carsOrTrack;
+    let track = maybeTrack;
+    if (Array.isArray(playerSimOrCars)) {
+      playerSim = null;
+      cars = playerSimOrCars;
+      track = carsOrTrack;
+    }
     _enterResult.car = null;
     _enterResult.dist = Infinity;
     _enterResult.isPlayerCar = false;
+    _enterResult.side = -1;
     if (!st.active || st.down > 0) return null;
     if (playerSim && playerSim.pos && canEnter(playerSim, track)) {
       const hw = (playerSim.spec && playerSim.spec.halfWidth) || 0.9;
@@ -320,27 +429,65 @@ export function createOnFoot() {
         _enterResult.doorZ = anc.z;
         _enterResult.dist = anc.dist;
         _enterResult.isPlayerCar = true;
+        _enterResult.side = anc.side;
       }
     }
     if (cars && cars.length) {
       for (let i = 0; i < cars.length; i++) {
         const car = cars[i];
         if (!car) continue;
-        const spd = Math.hypot(car.vx || 0, car.vz || 0);
+        const cx = car.pos ? car.pos.x : car.x;
+        const cz = car.pos ? car.pos.z : car.z;
+        const cy = car.pos ? car.pos.y : (car.y != null ? car.y : st.pos.y);
+        const cvx = car.vel ? (car.vel.x || 0) : (car.vx || 0);
+        const cvz = car.vel ? (car.vel.z || 0) : (car.vz || 0);
+        const spd = Math.hypot(cvx, cvz);
         if (spd >= 3.5) continue;
-        const cy = car.y != null ? car.y : st.pos.y;
         if (Math.abs(cy - st.pos.y) >= 1.8) continue;
-        const anc = doorAnchorFor(car.x, car.z, cy, car.yaw || 0, car.hw || 0.9, track, Math.min(1.85, _enterResult.dist));
+        const chw = (car.spec && car.spec.halfWidth) || car.hw || 0.9;
+        const anc = doorAnchorFor(cx, cz, cy, car.yaw || 0, chw, track, Math.min(1.85, _enterResult.dist));
         if (anc) {
           _enterResult.car = car;
           _enterResult.doorX = anc.x;
           _enterResult.doorZ = anc.z;
           _enterResult.dist = anc.dist;
           _enterResult.isPlayerCar = false;
+          _enterResult.side = anc.side;
         }
       }
     }
     return _enterResult.car ? _enterResult : null;
+  }
+
+  /** PROP-090: Sit down on a public bench or indoor chair. */
+  function sitAt(x, y, z, yaw) {
+    st.seated = true;
+    st.mantling = false;
+    st.seatX = x;
+    st.seatY = y;
+    st.seatZ = z;
+    st.seatYaw = yaw;
+    st.pos.x = x;
+    st.pos.y = y;
+    st.pos.z = z;
+    st.yaw = yaw;
+    st.vel.x = 0;
+    st.vel.z = 0;
+    st.vy = 0;
+    st.speed = 0;
+    st.grounded = true;
+    st.airborne = false;
+  }
+
+  /** PROP-090: Stand up from a bench or chair. */
+  function standUp() {
+    if (!st.seated) return;
+    st.seated = false;
+    // Step slightly forward off the bench seat
+    st.pos.x -= Math.sin(st.seatYaw) * 0.42;
+    st.pos.z -= Math.cos(st.seatYaw) * 0.42;
+    st.vel.x = 0;
+    st.vel.z = 0;
   }
 
   /**
@@ -356,6 +503,64 @@ export function createOnFoot() {
     const safeDt = Math.max(dt, 1e-4);
     if (st.doorOpenTimer > 0) st.doorOpenTimer = Math.max(0, st.doorOpenTimer - dt);
     if (st.staggerT > 0) st.staggerT = Math.max(0, st.staggerT - dt);
+
+    // PROP-091: Smooth 0.35 s step-out animation from vehicle door sill
+    if (st.exitAnimT > 0) {
+      st.exitAnimT = Math.max(0, st.exitAnimT - dt);
+      const u = 1 - st.exitAnimT / 0.35;
+      const s = u * u * (3 - 2 * u);
+      st.pos.x = st.exitStartX + (st.exitEndX - st.exitStartX) * s;
+      st.pos.z = st.exitStartZ + (st.exitEndZ - st.exitStartZ) * s;
+      const giExit = sampleGround(track, st.pos.x, st.pos.z);
+      st.pos.y = giExit.height;
+      st.speed = 1.6;
+      st.phase += dt * 6.5;
+      st.grounded = true;
+      st.airborne = false;
+      return null;
+    }
+
+    // PROP-090: Bench sitting idle & gentle HP/stamina recovery; moving or jumping stands up
+    if (st.seated) {
+      const mLen = Math.hypot(move.x, move.z);
+      if (mLen > 0.25 || move.jump || st.down > 0) {
+        standUp();
+      } else {
+        st.pos.x = st.seatX;
+        st.pos.y = st.seatY;
+        st.pos.z = st.seatZ;
+        st.yaw = st.seatYaw;
+        st.speed = 0;
+        st.stamina = Math.min(1, st.stamina + dt * 0.35);
+        st.hp = Math.min(st.maxHp, st.hp + dt * 4.0);
+        return null;
+      }
+    }
+
+    // PROP-093: Smooth low-wall / fence mantle/vault arc (0.30 s)
+    if (st.mantling) {
+      st.mantleT += dt;
+      const u = Math.min(1, st.mantleT / MANTLE_DUR);
+      const s = u * u * (3 - 2 * u);
+      st.pos.x = st.mantleStartX + (st.mantleEndX - st.mantleStartX) * s;
+      st.pos.z = st.mantleStartZ + (st.mantleEndZ - st.mantleStartZ) * s;
+      // Vertical curve rises quickly in the first 60% then settles onto the ledge
+      const vyU = Math.min(1, u * 1.45);
+      const vyS = vyU * (2 - vyU);
+      st.pos.y = st.mantleStartY + (st.mantleEndY - st.mantleStartY) * vyS + Math.sin(u * Math.PI) * 0.14;
+      st.vel.x = 0; st.vel.z = 0; st.vy = 0;
+      st.speed = 2.2;
+      st.phase += dt * 7.5;
+      st.grounded = u >= 1;
+      st.airborne = !st.grounded;
+      if (u >= 1) {
+        st.mantling = false;
+        st.pos.y = st.mantleEndY;
+        st.grounded = true;
+        st.airborne = false;
+      }
+      return null;
+    }
 
     if (st.down > 0) {
       st.down -= dt;
@@ -375,6 +580,7 @@ export function createOnFoot() {
     }
     const maxSpd = wantsRun ? RUN : WALK;
     const want = len * maxSpd;
+    const colsPre = (track && (track.collidersNear ? track.collidersNear(st.pos.x, st.pos.z) : track.colliders)) || [];
     if (st.down <= 0) {
       const tx = len > 0.01 ? (move.x / Math.max(len, 1e-6)) * want : 0;
       const tz = len > 0.01 ? (move.z / Math.max(len, 1e-6)) * want : 0;
@@ -388,10 +594,30 @@ export function createOnFoot() {
         while (d < -Math.PI) d += Math.PI * 2;
         st.yaw += d * Math.min(1, dt * 11);
       }
-      if (move.jump && st.grounded) {
-        st.vy = JUMP_VEL;
-        st.grounded = false;
-        st.airborne = true;
+      if (move.jump && (st.grounded || st.vy > -1.2)) {
+        // PROP-093: Check for low wall / fence mantle (0.38–1.35 m) ahead before standard jump
+        const dirX = len > 0.1 ? (move.x / len) : -Math.sin(st.yaw);
+        const dirZ = len > 0.1 ? (move.z / len) : -Math.cos(st.yaw);
+        if (findMantleTarget(track, colsPre, dirX, dirZ)) {
+          st.mantling = true;
+          st.mantleT = 0;
+          st.mantleStartX = st.pos.x;
+          st.mantleStartY = st.pos.y;
+          st.mantleStartZ = st.pos.z;
+          st.mantleEndX = _mantleCand.endX;
+          st.mantleEndY = _mantleCand.endY;
+          st.mantleEndZ = _mantleCand.endZ;
+          st.grounded = false;
+          st.airborne = true;
+          st.stamina = Math.max(0, st.stamina - 0.10);
+          _mantleEvent.height = _mantleCand.ledgeH;
+          return _mantleEvent;
+        }
+        if (st.grounded) {
+          st.vy = JUMP_VEL;
+          st.grounded = false;
+          st.airborne = true;
+        }
       }
     }
 
@@ -417,8 +643,8 @@ export function createOnFoot() {
         const c = cols[i];
         const top = c.cy + c.hy;
         const bot = c.cy - c.hy;
-        // Climbable surface support (low walls, curbs, porches, parked cars in static colliders)
-        if (top <= footY + STEP_UP + 0.12) {
+        // PROP-093: Automatic 0.35 m curb/stair step-up support (no horizontal pushback)
+        if (top <= footY + STEP_UP + 0.04) {
           if (pass === 1 && pointInOBB(p.x, p.z, c, R * 0.55) && top > objSupportY) {
             objSupportY = top;
             if (c.label === 'parked') st.onVehicleRoof = true;
@@ -451,7 +677,7 @@ export function createOnFoot() {
         _propBox.hx = rad;
         _propBox.hz = rad;
         _propBox.yaw = (pr.rot ? pr.rot.y : (pr.yaw || 0));
-        if (prTop <= footY + STEP_UP + 0.12) {
+        if (prTop <= footY + STEP_UP + 0.08) {
           if (pointInOBB(p.x, p.z, _propBox, R * 0.5) && prTop > objSupportY) objSupportY = prTop;
           continue;
         }
@@ -588,9 +814,13 @@ export function createOnFoot() {
     // Effective 2.5D support height = max(terrain ground, climbable OBB/car/prop top)
     const supportY = Math.max(gy, objSupportY);
     const dySupport = supportY - st.pos.y;
-    if (st.grounded && st.vy <= 0 && dySupport <= STEP_UP + 0.2 && dySupport >= -STEP_DOWN) {
-      // Smooth curb / porch / low-step snap without airborne flicker
-      st.pos.y = supportY;
+    if (st.grounded && st.vy <= 0 && dySupport <= STEP_UP + 0.05 && dySupport >= -STEP_DOWN) {
+      // PROP-093: Smooth curb / stair / porch step-up & step-down without airborne flicker
+      if (dySupport > 0.04) {
+        st.pos.y += Math.min(dySupport, Math.max(0.06, dt * 4.5));
+      } else {
+        st.pos.y = supportY;
+      }
       st.vy = 0;
       st.grounded = true;
     } else {
@@ -619,7 +849,11 @@ export function createOnFoot() {
   }
 
   /** How much of a stride to show: 0 standing, 1 full run. */
-  function gait() { return st.grounded ? Math.min(1, st.speed / RUN * 1.6) : 0.25; }
+  function gait() {
+    if (st.seated) return 0;
+    if (st.mantling) return 0.55;
+    return st.grounded ? Math.min(1, st.speed / RUN * 1.6) : 0.25;
+  }
 
   function heal(amount = 100) {
     st.hp = Math.min(st.maxHp, st.hp + amount);
@@ -628,5 +862,16 @@ export function createOnFoot() {
     st.staggerT = 0;
   }
 
-  return { state: st, exitCar, canEnter, findEnterableCar, step, gait, heal, leave() { st.active = false; } };
+  return {
+    state: st,
+    exitCar,
+    canEnter,
+    findEnterableCar,
+    sitAt,
+    standUp,
+    step,
+    gait,
+    heal,
+    leave() { st.active = false; st.seated = false; st.mantling = false; st.exitAnimT = 0; }
+  };
 }

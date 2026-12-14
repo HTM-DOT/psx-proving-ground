@@ -1006,7 +1006,7 @@ import { clamp, lerp } from '../shared/math.js';
       map: tf.glass || null,
       color: 0x8eb4cc,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.44,
       usePhong: true,
       shininess: 118,
       specular: 0xeef8ff,
@@ -1555,11 +1555,18 @@ import { clamp, lerp } from '../shared/math.js';
     dashGeo.rotateY(Math.PI * 0.5);
     dashGeo.translate(-hw * 0.74, yBelt - 0.26, zCowl + 0.34);
     interiorGroup.add(new THREE.Mesh(dashGeo, interiorMat));
+    // Solid cowl-to-dash deck seal so no under-hood metal peeks through windshield base
+    const cowlSeal = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.62, 0.08, 0.42), interiorMat);
+    cowlSeal.position.set(0, yBelt - 0.02, zCowl + 0.14);
+    interiorGroup.add(cowlSeal);
 
-    // Steering column + wheel (left-hand drive at -X)
+    // Steering column + animated 3D wheel assembly (left-hand drive at -X, PROP-048)
+    const driverX = -hw * 0.38;
+    const steerWheelY = yBelt - 0.02;
+    const steerWheelZ = zCowl + 0.50;
     const steerColCurve = new THREE.LineCurve3(
-      new THREE.Vector3(-hw * 0.38, yBelt - 0.12, zCowl + 0.18),
-      new THREE.Vector3(-hw * 0.38, yBelt - 0.02, zCowl + 0.52)
+      new THREE.Vector3(driverX, yBelt - 0.12, zCowl + 0.18),
+      new THREE.Vector3(driverX, steerWheelY, steerWheelZ)
     );
     interiorGroup.add(new THREE.Mesh(new THREE.TubeGeometry(steerColCurve, 4, 0.022, 6, false), rubberMat));
     const steerRimCurve = new THREE.CatmullRomCurve3(
@@ -1569,10 +1576,84 @@ import { clamp, lerp } from '../shared/math.js';
       }),
       true
     );
-    const steerWheel = new THREE.Mesh(new THREE.TubeGeometry(steerRimCurve, 16, 0.018, 6, true), rubberMat);
-    steerWheel.position.set(-hw * 0.38, yBelt - 0.02, zCowl + 0.52);
+    const steerWheel = new THREE.Group();
+    steerWheel.name = 'interior_steerWheel';
+    steerWheel.position.set(driverX, steerWheelY, steerWheelZ);
+    steerWheel.rotation.order = 'XYZ';
     steerWheel.rotation.x = -0.35;
+    steerWheel.add(new THREE.Mesh(new THREE.TubeGeometry(steerRimCurve, 16, 0.018, 6, true), rubberMat));
+    // Metallic 3-spoke core + horn pad so wheel rotation is crisp and readable in 3D cockpit
+    const spokeH = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.022, 0.016), chromeMat);
+    spokeH.position.set(0, -0.01, -0.005);
+    steerWheel.add(spokeH);
+    const spokeV = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.145, 0.016), chromeMat);
+    spokeV.position.set(0, -0.08, -0.005);
+    steerWheel.add(spokeV);
+    const hornHub = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.026, 8), interiorMat);
+    hornHub.rotation.x = Math.PI * 0.5;
+    steerWheel.add(hornHub);
+    if (isCoupe || isRally || specKey === 'monster99' || specKey === 'buggy04') {
+      const topMarkerMat = makePSX({
+        color: isRally ? 0xf2c830 : (isCoupe ? 0xe83828 : 0xffca2c),
+        emissive: isRally ? 0x604c08 : 0x481008,
+        emissiveIntensity: 0.45
+      });
+      const topMarker = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.042, 0.042), topMarkerMat);
+      topMarker.position.set(0, 0.16, 0);
+      steerWheel.add(topMarker);
+    }
     interiorGroup.add(steerWheel);
+    internals.steerWheel = steerWheel;
+
+    // 3D Instrument Cluster Screen (256x128 dynamic CanvasTexture bound by cockpit_view.js, PROP-048)
+    const gaugeBinnacle = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.19, 0.05), interiorMat);
+    gaugeBinnacle.position.set(driverX, yBelt + 0.02, zCowl + 0.32);
+    gaugeBinnacle.rotation.x = -0.18;
+    interiorGroup.add(gaugeBinnacle);
+
+    const gaugeClusterMat = new THREE.MeshBasicMaterial({ color: 0x182028 });
+    const gaugeClusterMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.16), gaugeClusterMat);
+    gaugeClusterMesh.name = 'interior_gaugeCluster';
+    gaugeClusterMesh.position.set(driverX, yBelt + 0.02, zCowl + 0.348);
+    gaugeClusterMesh.rotation.x = -0.18;
+    interiorGroup.add(gaugeClusterMesh);
+    internals.gaugeCluster = gaugeClusterMesh;
+
+    // 3D Interior Rearview Mirror with horizontally mirrored UVs (192x64 RT bound by cockpit_view.js, PROP-049)
+    const rearviewGroup = new THREE.Group();
+    rearviewGroup.name = 'interior_rearviewMirrorGroup';
+    const mirrorY = Math.max(yBelt + 0.24, yRoof - 0.105);
+    const mirrorZ = zRoofFront + 0.04;
+    rearviewGroup.position.set(0, mirrorY, mirrorZ);
+    const mirrorStalk = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.010, 0.085, 5), trimMat);
+    mirrorStalk.position.set(0, 0.05, -0.01);
+    rearviewGroup.add(mirrorStalk);
+    const mirrorHousing = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.078, 0.024), trimMat);
+    rearviewGroup.add(mirrorHousing);
+    const mirrorPlateGeo = new THREE.PlaneGeometry(0.216, 0.064);
+    const mUv = mirrorPlateGeo.attributes.uv;
+    if (mUv) {
+      for (let ui = 0; ui < mUv.count; ui++) {
+        mUv.setX(ui, 1.0 - mUv.getX(ui));
+      }
+      mUv.needsUpdate = true;
+    }
+    const mirrorPlateMat = new THREE.MeshBasicMaterial({ color: 0x26323e });
+    const mirrorPlateMesh = new THREE.Mesh(mirrorPlateGeo, mirrorPlateMat);
+    mirrorPlateMesh.name = 'interior_rearviewMirror';
+    mirrorPlateMesh.position.set(0, 0, 0.013);
+    rearviewGroup.add(mirrorPlateMesh);
+    interiorGroup.add(rearviewGroup);
+    internals.rearviewMirror = mirrorPlateMesh;
+    internals.rearviewMirrorGroup = rearviewGroup;
+
+    // Calibrated 3D Cockpit Eye Anchor inside cabin (clear of windshield, hood & roof, PROP-048)
+    const cockpitEyeLocal = new THREE.Vector3(
+      driverX,
+      Math.min(yRoof - 0.14, yBelt + 0.24),
+      Math.max(steerWheelZ + 0.44, zCowl + 0.94)
+    );
+    internals.cockpitEyeLocal = cockpitEyeLocal;
 
     // Two sculpted bucket seats (ExtrudeGeometry side profile)
     const seatShape = new THREE.Shape();
@@ -1589,11 +1670,48 @@ import { clamp, lerp } from '../shared/math.js';
     seatGeo.rotateY(-Math.PI * 0.5);
     seatGeo.translate(0.21, 0, 0);
 
+    const driverSeatZ = Math.max(zCowl + 1.06, steerWheelZ + 0.56);
     for (let s = -1; s <= 1; s += 2) {
       const seat = new THREE.Mesh(seatGeo, seatAccentMat);
-      seat.position.set(s * (hw * 0.38), ySill + 0.12, zBPillar - 0.16);
+      seat.position.set(s * (hw * 0.38), ySill + 0.12, driverSeatZ);
       interiorGroup.add(seat);
     }
+
+    // PROP-039: Low-poly Driver Silhouette (~36 tris) seated in occupied cabins (hidden in cockpit view)
+    const driverSilhouette = new THREE.Group();
+    driverSilhouette.name = 'driverSilhouette';
+    const driverSuitMat = makePSX({ color: 0x262c34, shininess: 8 });
+    const driverSkinMat = makePSX({ color: 0xc29876, shininess: 6 });
+    const driverSeatBaseY = ySill + 0.22;
+    const driverTorso = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.155, 0.38, 6), driverSuitMat);
+    driverTorso.position.set(driverX, driverSeatBaseY + 0.20, driverSeatZ + 0.02);
+    driverTorso.rotation.x = 0.12;
+    driverSilhouette.add(driverTorso);
+
+    const driverHead = new THREE.Group();
+    driverHead.name = 'driverHead';
+    driverHead.position.set(driverX, Math.min(yRoof - 0.15, driverSeatBaseY + 0.48), driverSeatZ + 0.04);
+    const headMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.080, 0.088, 0.16, 6), driverSkinMat);
+    driverHead.add(headMesh);
+    const capMesh = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.055, 0.185), trimMat);
+    capMesh.position.set(0, 0.06, -0.01);
+    driverHead.add(capMesh);
+    driverSilhouette.add(driverHead);
+
+    // Driver arms reaching forward to grip the steering wheel rim
+    const armLen = Math.max(0.22, Math.hypot(steerWheelZ - driverSeatZ, (steerWheelY - (driverSeatBaseY + 0.32))));
+    const armMidZ = (driverSeatZ + steerWheelZ) * 0.5;
+    const armMidY = (driverSeatBaseY + 0.32 + steerWheelY) * 0.5;
+    const armPitch = Math.atan2(steerWheelY - (driverSeatBaseY + 0.32), driverSeatZ - steerWheelZ);
+    for (let s = -1; s <= 1; s += 2) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.055, armLen), driverSuitMat);
+      arm.position.set(driverX + s * 0.145, armMidY, armMidZ);
+      arm.rotation.x = armPitch;
+      driverSilhouette.add(arm);
+    }
+    interiorGroup.add(driverSilhouette);
+    internals.driverSilhouette = driverSilhouette;
+    internals.driverHead = driverHead;
 
     // Roll bar in coupeGT, rear bench in sedan90
     if (isCoupe) {
@@ -2197,9 +2315,11 @@ import { clamp, lerp } from '../shared/math.js';
       }
     }
 
-    if (isCoupe) {
-      // Sculpted GT rear wing spoiler attached to trunk
-      const wingSpan = hw * 1.66;
+    if (isCoupe || isRally) {
+      // Sculpted GT / Rally rear wing spoiler anchored cleanly to the trunk deck (PROP-047)
+      const wingSpan = hw * (isRally ? 1.56 : 1.66);
+      const wingY = isRally ? 0.22 : 0.21;
+      const wingZ = isRally ? 0.16 : 0.14;
       const foilShape = new THREE.Shape();
       foilShape.moveTo(-0.11, 0.015);
       foilShape.lineTo(0.11, 0.042);
@@ -2208,33 +2328,41 @@ import { clamp, lerp } from '../shared/math.js';
       foilShape.closePath();
       const foilGeo = new THREE.ExtrudeGeometry(foilShape, { depth: wingSpan, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.006, bevelSegments: 1 });
       foilGeo.rotateY(Math.PI * 0.5);
-      foilGeo.translate(-wingSpan * 0.5, 0.21, 0.14);
-      trunkPanel.mesh.add(new THREE.Mesh(foilGeo, bodyMat));
+      foilGeo.translate(-wingSpan * 0.5, wingY, wingZ);
+      const lowerFoil = new THREE.Mesh(foilGeo, bodyMat);
+      lowerFoil.name = isRally ? 'rally_spoiler_lower' : 'coupe_spoiler_wing';
+      trunkPanel.mesh.add(lowerFoil);
 
-      // Twin wing uprights + endplates
+      // Twin wing uprights + endplates (bases embedded cleanly into trunk deck at y = -0.015)
+      const pylonX = hw * (isRally ? 0.56 : 0.52);
+      const pylonTopY = isRally ? (wingY + 0.105) : wingY;
       for (let s = -1; s <= 1; s += 2) {
         const pylonCurve = new THREE.LineCurve3(
-          new THREE.Vector3(s * hw * 0.52, 0.01, 0.10),
-          new THREE.Vector3(s * hw * 0.52, 0.21, 0.14)
+          new THREE.Vector3(s * pylonX, -0.015, wingZ - 0.03),
+          new THREE.Vector3(s * pylonX, pylonTopY, wingZ + (isRally ? 0.02 : 0.0))
         );
-        trunkPanel.mesh.add(new THREE.Mesh(new THREE.TubeGeometry(pylonCurve, 2, 0.018, 5, false), trimMat));
+        const pylon = new THREE.Mesh(new THREE.TubeGeometry(pylonCurve, 2, 0.018, 5, false), trimMat);
+        pylon.name = s < 0 ? 'spoiler_pylon_L' : 'spoiler_pylon_R';
+        trunkPanel.mesh.add(pylon);
 
         const endShape = new THREE.Shape();
         endShape.moveTo(-0.13, -0.03);
         endShape.lineTo(0.13, -0.02);
-        endShape.lineTo(0.14, 0.08);
-        endShape.lineTo(-0.11, 0.05);
+        endShape.lineTo(0.14, isRally ? 0.15 : 0.08);
+        endShape.lineTo(-0.11, isRally ? 0.12 : 0.05);
         endShape.closePath();
         const endGeo = new THREE.ExtrudeGeometry(endShape, { depth: 0.014, bevelEnabled: false });
         endGeo.rotateY(Math.PI * 0.5);
         const endplate = new THREE.Mesh(endGeo, trimMat);
-        endplate.position.set(s * (wingSpan * 0.5), 0.21, 0.14);
+        endplate.name = s < 0 ? 'spoiler_endplate_L' : 'spoiler_endplate_R';
+        endplate.position.set(s * (wingSpan * 0.5), wingY, wingZ);
         trunkPanel.mesh.add(endplate);
       }
       if (isRally) {
-        // Upper twin-plane rally wing element
-        const upperFoil = new THREE.Mesh(foilGeo, bodyMat);
-        upperFoil.position.set(0, 0.10, 0.03);
+        // Upper twin-plane rally wing element supported by extended uprights & endplates
+        const upperFoil = new THREE.Mesh(foilGeo.clone(), bodyMat);
+        upperFoil.name = 'rally_spoiler_upper';
+        upperFoil.position.set(0, 0.10, 0.02);
         trunkPanel.mesh.add(upperFoil);
       }
     }
@@ -2277,6 +2405,7 @@ import { clamp, lerp } from '../shared/math.js';
 
     // White reverse light lenses inboard of the taillights (lit when ls.reverse > 0.5)
     const reverseLightMats = [];
+    const reverseLightMeshes = [];
     for (let side = -1; side <= 1; side += 2) {
       const revMat = trackExteriorMat(makePSX({
         color: 0xd8dde4,
@@ -2290,6 +2419,7 @@ import { clamp, lerp } from '../shared/math.js';
       revLens.name = side < 0 ? 'reverseLightL' : 'reverseLightR';
       chassisGroup.add(revLens);
       reverseLightMats.push(revMat);
+      reverseLightMeshes.push(revLens);
     }
 
     // Front Grille (zone 'FC')
@@ -2433,6 +2563,30 @@ import { clamp, lerp } from '../shared/math.js';
       chassisGroup.rotation.y = chassisBendVisual * 0.085;
     }
 
+    function cloneSubtreeOwned(srcObj, skipList, namePrefix) {
+      if (!srcObj) return null;
+      if (skipList && skipList.indexOf(srcObj) !== -1) return null;
+      let cloned;
+      if (srcObj.isMesh && srcObj.geometry) {
+        const clonedGeo = typeof srcObj.geometry.clone === 'function' ? srcObj.geometry.clone() : srcObj.geometry;
+        cloned = new THREE.Mesh(clonedGeo, srcObj.material);
+      } else {
+        cloned = new THREE.Group();
+      }
+      cloned.name = namePrefix ? (namePrefix + (srcObj.name || 'part')) : (srcObj.name || '');
+      cloned.position.copy(srcObj.position);
+      cloned.rotation.copy(srcObj.rotation);
+      cloned.scale.copy(srcObj.scale);
+      cloned.visible = true;
+      for (let i = 0; i < srcObj.children.length; i++) {
+        const child = srcObj.children[i];
+        if (skipList && skipList.indexOf(child) !== -1) continue;
+        const cClone = cloneSubtreeOwned(child, skipList, namePrefix);
+        if (cClone) cloned.add(cClone);
+      }
+      return cloned;
+    }
+
     function clearSplitRearDebris() {
       if (splitRearDebris && splitRearDebris.group) {
         if (splitRearDebris.group.parent) splitRearDebris.group.parent.remove(splitRearDebris.group);
@@ -2443,60 +2597,113 @@ import { clamp, lerp } from '../shared/math.js';
       splitRearDebris = null;
     }
 
-    function splitVehicleHalf(worldVel) {
-      if (isSplitHalf) return;
+    const SPLIT_REAR_PANEL_IDS = ['trunk', 'bumperRear', 'taillightL', 'taillightR', 'quarterL', 'quarterR'];
+
+    function splitVehicleHalf() {
+      if (isSplitHalf) return null;
       isSplitHalf = true;
-      ['trunk', 'rearBumper', 'tailL', 'tailR'].forEach(function (pid) {
-        const p = panels.get(pid);
-        if (p && p.mesh) {
-          p.mesh.visible = false;
-          p.detached = true;
-        }
-      });
-      detachWheel(2);
-      detachWheel(3);
-      if (root.parent) {
-        clearSplitRearDebris();
-        const grp = new THREE.Group();
-        const rearBody = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.9, hh * 0.85, hl * 0.78), bodyMat);
-        rearBody.position.set(0, 0.08, 0);
-        grp.add(rearBody);
-        const rearBump = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.92, 0.24, 0.18), trimMat);
-        rearBump.position.set(0, -0.18, hl * 0.41);
-        grp.add(rearBump);
-        const axle = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.85, 0.12, 0.14), frameMat);
-        axle.position.set(0, -0.32, 0.05);
-        grp.add(axle);
-        const wGeo = new THREE.CylinderGeometry(spec.wheelRadius * 0.94, spec.wheelRadius * 0.94, 0.24, 10);
-        wGeo.rotateZ(Math.PI * 0.5);
-        const wL = new THREE.Mesh(wGeo, rubberMat);
-        wL.position.set(-xTrack, -0.32, 0.05);
-        grp.add(wL);
-        const wR = new THREE.Mesh(wGeo, rubberMat);
-        wR.position.set(xTrack, -0.32, 0.05);
-        grp.add(wR);
 
-        // Place behind current vehicle world transform
-        const rearLocal = new THREE.Vector3(0, 0.12, hl * 0.58);
-        rearLocal.applyQuaternion(root.quaternion);
-        grp.position.copy(root.position).add(rearLocal);
-        grp.quaternion.copy(root.quaternion);
-        root.parent.add(grp);
-
-        const bv = worldVel || { x: 0, y: 0, z: 0 };
-        const backDir = new THREE.Vector3(0, 0, 1).applyQuaternion(root.quaternion);
-        splitRearDebris = {
-          group: grp,
-          vx: (bv.x || 0) * 0.65 + backDir.x * 5.2 + (Math.random() - 0.5) * 2.4,
-          vy: Math.max(2.6, (bv.y || 0) * 0.5 + 3.2),
-          vz: (bv.z || 0) * 0.65 + backDir.z * 5.2 + (Math.random() - 0.5) * 2.4,
-          ax: (Math.random() - 0.5) * 5.2,
-          ay: (Math.random() - 0.5) * 4.8,
-          az: (Math.random() - 0.5) * 5.2,
-          baseGroundY: Math.max(0, root.position.y - 0.55),
-          life: 24.0
-        };
+      if (typeof root.updateMatrixWorld === 'function') {
+        root.updateMatrixWorld(true);
       }
+
+      const rearLocalCenter = new THREE.Vector3(0, ySill + hh * 0.35, zRear);
+      const rearHalfGroup = new THREE.Group();
+      rearHalfGroup.name = 'debris_split_rear_' + specKey;
+      const clonedPanelIds = [];
+
+      // Clone deformed real rear panels with distinct IDs and hide originals on chassis
+      for (let i = 0; i < SPLIT_REAR_PANEL_IDS.length; i++) {
+        const pid = SPLIT_REAR_PANEL_IDS[i];
+        const p = panels.get(pid);
+        if (!p || !p.mesh || p.detached) continue;
+        p.detached = true;
+        p.mesh.visible = false;
+        const clonedPanel = cloneSubtreeOwned(p.mesh, xrayWireframes, 'split_rear_');
+        if (clonedPanel) {
+          clonedPanel.name = 'split_rear_' + pid;
+          clonedPanel.position.sub(rearLocalCenter);
+          clonedPanel.userData = { panelId: pid, sourcePanelId: pid };
+          rearHalfGroup.add(clonedPanel);
+          clonedPanelIds.push(pid);
+        }
+      }
+
+      // Hide & clone reverseLightL / reverseLightR into the detached rear half
+      for (let i = 0; i < reverseLightMeshes.length; i++) {
+        const revMesh = reverseLightMeshes[i];
+        if (!revMesh || !revMesh.visible) continue;
+        revMesh.visible = false;
+        const revClone = cloneSubtreeOwned(revMesh, xrayWireframes, 'split_rear_');
+        if (revClone) {
+          revClone.name = 'split_rear_' + revMesh.name;
+          revClone.position.sub(rearLocalCenter);
+          revClone.userData = { panelId: revMesh.name, sourcePanelId: revMesh.name };
+          rearHalfGroup.add(revClone);
+          clonedPanelIds.push(revMesh.name);
+        }
+      }
+
+      // Hide & clone rear differential/axle + rear fuel tank
+      if (diffGroup && diffGroup.visible) {
+        diffGroup.visible = false;
+        const diffClone = cloneSubtreeOwned(diffGroup, xrayWireframes, 'split_rear_');
+        if (diffClone) {
+          diffClone.name = 'split_rear_rearAxle';
+          diffClone.position.sub(rearLocalCenter);
+          diffClone.userData = { panelId: 'rearAxle' };
+          rearHalfGroup.add(diffClone);
+        }
+      }
+      if (fuelTankGroup && fuelTankGroup.visible) {
+        fuelTankGroup.visible = false;
+        const tankClone = cloneSubtreeOwned(fuelTankGroup, xrayWireframes, 'split_rear_');
+        if (tankClone) {
+          tankClone.name = 'split_rear_fuelTank';
+          tankClone.position.sub(rearLocalCenter);
+          tankClone.userData = { panelId: 'fuelTank' };
+          rearHalfGroup.add(tankClone);
+        }
+      }
+
+      // Detach rear wheels [2, 3] and attach cloned wheel assemblies to the rear-half axle
+      for (let wi = 2; wi <= 3; wi++) {
+        const w = wheels[wi];
+        if (!w || w.detached) continue;
+        w.detached = true;
+        w.group.visible = false;
+        const wheelClone = cloneSubtreeOwned(w.spinGroup, xrayWireframes, 'split_rear_w' + wi + '_');
+        if (wheelClone) {
+          wheelClone.name = 'split_rear_wheel_' + wi;
+          wheelClone.position.copy(w.group.position).sub(rearLocalCenter);
+          wheelClone.rotation.set(w.spinAngle || 0, 0, 0);
+          wheelClone.userData = { panelId: 'wheel_' + wi };
+          rearHalfGroup.add(wheelClone);
+        }
+      }
+
+      // Transform rearHalfGroup to world space for DetachedDebrisManager
+      const worldCenter = rearLocalCenter.clone();
+      if (typeof chassisGroup.localToWorld === 'function') {
+        chassisGroup.localToWorld(worldCenter);
+      } else if (typeof root.localToWorld === 'function') {
+        root.localToWorld(worldCenter);
+      } else {
+        worldCenter.applyQuaternion(root.quaternion).add(root.position);
+      }
+      rearHalfGroup.position.copy(worldCenter);
+      if (typeof chassisGroup.getWorldQuaternion === 'function') {
+        chassisGroup.getWorldQuaternion(rearHalfGroup.quaternion);
+      } else {
+        rearHalfGroup.quaternion.copy(root.quaternion);
+      }
+      rearHalfGroup.userData = {
+        panelId: 'split_rear_half',
+        clonedPanelIds: clonedPanelIds,
+        mass: Math.round(spec.mass * 0.34),
+        halfExtents: [hw, hh * 0.85, hl * 0.5]
+      };
+      return rearHalfGroup;
     }
 
     function setHeadlights(on) {
@@ -2954,6 +3161,12 @@ import { clamp, lerp } from '../shared/math.js';
       const dsOmega = (speedMs / spec.wheelRadius) * spec.finalDrive * 0.45;
       driveshaftGroup.rotation.z += dsOmega * step;
 
+      // PROP-048: Animate 3D steering wheel & PROP-039 driver head anticipation smoothly with live steering
+      steerWheel.rotation.z = -steerAngle * 3.1;
+      if (driverHead) {
+        driverHead.rotation.y = clamp(steerAngle * 0.48, -0.38, 0.38);
+      }
+
       // Update 4 wheels and articulating suspension arms/springs
       for (let i = 0; i < 4; i++) {
         const w = wheels[i];
@@ -3065,34 +3278,6 @@ import { clamp, lerp } from '../shared/math.js';
         pBarWhiteMat.emissiveIntensity = (Math.sin(policeFlashT * 34) > 0.6) ? 1.8 : 0.12;
       }
 
-      // Detached rear-half tumbling physics when split in half
-      if (splitRearDebris && splitRearDebris.group) {
-        const sd = splitRearDebris;
-        const stepDt = Math.min(0.05, dt || 0.016);
-        sd.life -= stepDt;
-        sd.vy -= 14.5 * stepDt;
-        sd.group.position.x += sd.vx * stepDt;
-        sd.group.position.y += sd.vy * stepDt;
-        sd.group.position.z += sd.vz * stepDt;
-        sd.group.rotation.x += sd.ax * stepDt;
-        sd.group.rotation.y += sd.ay * stepDt;
-        sd.group.rotation.z += sd.az * stepDt;
-        const sampledGroundY = (typeof s.groundSampler === 'function')
-          ? s.groundSampler(sd.group.position.x, sd.group.position.z)
-          : (typeof s.groundY === 'number' && Number.isFinite(s.groundY) ? s.groundY : (sd.baseGroundY !== undefined ? sd.baseGroundY : 0));
-        const floorY = Math.max(0.42, sampledGroundY + 0.42);
-        if (sd.group.position.y < floorY) {
-          sd.group.position.y = floorY;
-          sd.vy = Math.abs(sd.vy) * 0.26;
-          sd.vx *= 0.84;
-          sd.vz *= 0.84;
-          sd.ax *= 0.78;
-          sd.ay *= 0.78;
-          sd.az *= 0.78;
-        }
-        if (sd.life <= 0) clearSplitRearDebris();
-      }
-
       // Per-lamp destructible short-circuit flicker, brake-light & reverse-light modulation
       if (s.lightStates) {
         const ls = s.lightStates;
@@ -3140,27 +3325,28 @@ import { clamp, lerp } from '../shared/math.js';
         const x = lerp(-hw * 0.96, hw * 0.96, u);
         const z = lerp(busZMin, busZMax, v);
         const crown = Math.sin(u * Math.PI) * 0.08;
-        return [x, busYTop + crown, z];
+        return [x, busYTop + crown, z, 0, 1, 0];
       }, false);
       registerPanel('busRoof', 'ROOF', busDeckRoof, bodyMat, 0.95, 140, true);
 
       for (let side = -1; side <= 1; side += 2) {
         const sideTag = side < 0 ? 'L' : 'R';
         const sideZone = side < 0 ? 'ML' : 'MR';
+        // PROP-047: flipWinding = side < 0 & explicit outward normal [side, 0, 0] so bus panels face outward
         const busSideLower = createSculptedPanel(8, 3, 0.05, function (u, v) {
           const z = lerp(busZMin, busZMax, u);
           const y = lerp(busYBot, busYBot + 0.26, v);
           const x = side * (hw * 0.97 - v * 0.01);
-          return [x, y, z];
-        }, side > 0);
+          return [x, y, z, side, 0, 0];
+        }, side < 0);
         registerPanel('busSideLower' + sideTag, sideZone, busSideLower, bodyMat, 0.92, 90, true);
 
         const busSideHeader = createSculptedPanel(8, 2, 0.05, function (u, v) {
           const z = lerp(busZMin, busZMax, u);
           const y = lerp(busYTop - 0.16, busYTop, v);
           const x = side * (hw * 0.96 - v * 0.02);
-          return [x, y, z];
-        }, side > 0);
+          return [x, y, z, side, 0, 0];
+        }, side < 0);
         registerPanel('busSideHeader' + sideTag, 'ROOF', busSideHeader, bodyMat, 0.92, 65, true);
 
         for (let wi = 0; wi < 6; wi++) {
@@ -3312,34 +3498,52 @@ import { clamp, lerp } from '../shared/math.js';
     }
 
     let engineEjectedVisual = false;
+    let rearAxleDetachedVisual = false;
     function ejectEngine() {
       if (engineEjectedVisual) return null;
       engineEjectedVisual = true;
+      if (typeof root.updateMatrixWorld === 'function') root.updateMatrixWorld(true);
       engineGroup.visible = false;
-      const g = new THREE.Group();
-      const blk = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.56, 0.78), engineMat);
-      g.add(blk);
-      const vc = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.16, 0.68), valveCoverMat);
-      vc.position.y = 0.34;
-      g.add(vc);
-      root.updateMatrixWorld(true);
+      const g = cloneSubtreeOwned(engineGroup, xrayWireframes, 'debris_engine_');
+      if (!g) return null;
+      g.name = 'debris_engine_' + specKey;
       const wp = new THREE.Vector3();
-      engineGroup.getWorldPosition(wp);
+      if (typeof engineGroup.getWorldPosition === 'function') {
+        engineGroup.getWorldPosition(wp);
+      } else {
+        wp.copy(engineGroup.position);
+      }
       g.position.copy(wp);
+      if (typeof engineGroup.getWorldQuaternion === 'function') {
+        engineGroup.getWorldQuaternion(g.quaternion);
+      } else {
+        g.quaternion.copy(root.quaternion);
+      }
+      g.userData = { panelId: 'engine', mass: 185, halfExtents: [0.36, 0.32, 0.42] };
       return g;
     }
 
     function detachRearAxle() {
-      const g = new THREE.Group();
-      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, hw * 1.85, 6), steelTubeMat);
-      tube.rotation.z = Math.PI * 0.5;
-      g.add(tube);
-      const diff = new THREE.Mesh(new THREE.SphereGeometry(0.17, 6, 6), steelTubeMat);
-      g.add(diff);
-      root.updateMatrixWorld(true);
-      const wp = new THREE.Vector3(0, -hh * 0.45, hl * 0.58);
-      root.localToWorld(wp);
+      if (rearAxleDetachedVisual) return null;
+      rearAxleDetachedVisual = true;
+      if (typeof root.updateMatrixWorld === 'function') root.updateMatrixWorld(true);
+      diffGroup.visible = false;
+      const g = cloneSubtreeOwned(diffGroup, xrayWireframes, 'debris_axle_');
+      if (!g) return null;
+      g.name = 'debris_rear_axle_' + specKey;
+      const wp = new THREE.Vector3();
+      if (typeof diffGroup.getWorldPosition === 'function') {
+        diffGroup.getWorldPosition(wp);
+      } else {
+        wp.copy(diffGroup.position);
+      }
       g.position.copy(wp);
+      if (typeof diffGroup.getWorldQuaternion === 'function') {
+        diffGroup.getWorldQuaternion(g.quaternion);
+      } else {
+        g.quaternion.copy(root.quaternion);
+      }
+      g.userData = { panelId: 'rear_axle', mass: 68, halfExtents: [hw * 0.9, 0.22, 0.25] };
       return g;
     }
 
@@ -3419,12 +3623,20 @@ import { clamp, lerp } from '../shared/math.js';
       applyCurrentPaint();
 
       engineEjectedVisual = false;
+      rearAxleDetachedVisual = false;
       engineGroup.visible = true;
+      diffGroup.visible = true;
+      fuelTankGroup.visible = true;
+      for (let i = 0; i < reverseLightMeshes.length; i++) {
+        reverseLightMeshes[i].visible = true;
+      }
 
-      // Reset spinning internals angles
+      // Reset spinning & steering internals angles
       pulleyGroup.rotation.set(0, 0, 0);
       fanGroup.rotation.set(0, 0, 0);
       driveshaftGroup.rotation.set(0, 0, 0);
+      steerWheel.rotation.z = 0;
+      if (driverHead) driverHead.rotation.y = 0;
     }
 
     const shadow = makeContactShadow(spec, root);
@@ -3476,6 +3688,29 @@ import { clamp, lerp } from '../shared/math.js';
       setGlassStage: setGlassStage,
       ejectEngine: ejectEngine,
       detachRearAxle: detachRearAxle,
+      setDriverVisible: function setDriverVisible(v) {
+        if (driverSilhouette) driverSilhouette.visible = Boolean(v);
+        if (glassMat) {
+          glassMat.opacity = v ? 0.44 : 0.20;
+        }
+      },
+      setClusterTexture: function setClusterTexture(tex) {
+        if (gaugeClusterMat) {
+          gaugeClusterMat.map = tex || null;
+          gaugeClusterMat.color.setHex(tex ? 0xffffff : 0x182028);
+          gaugeClusterMat.needsUpdate = true;
+        }
+      },
+      setRearviewTexture: function setRearviewTexture(tex) {
+        if (mirrorPlateMat) {
+          mirrorPlateMat.map = tex || null;
+          mirrorPlateMat.color.setHex(tex ? 0xffffff : 0x26323e);
+          mirrorPlateMat.needsUpdate = true;
+        }
+      },
+      getCockpitCameraOffset: function getCockpitCameraOffset() {
+        return cockpitEyeLocal.clone();
+      },
       updateDynamicParts: updateDynamicParts,
       resetVisuals: resetVisuals,
       dispose: function dispose() {

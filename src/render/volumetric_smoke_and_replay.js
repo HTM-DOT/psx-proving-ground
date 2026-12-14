@@ -195,12 +195,31 @@ import { clamp, lerp } from '../shared/math.js';
       geo.setAttribute('aColor', aColor);
       geo.setAttribute('aAlpha', aAlpha);
       geo.setAttribute('aUvOffset', aUvOffset);
+      const bayerGlsl = (registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
+        ? registry.PSXPipeline.BAYER_GLSL
+        : 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
+      const fogSnippet = isAdditive
+        ? [
+            '#ifdef USE_FOG',
+            '  #ifdef FOG_EXP2',
+            '    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );',
+            '  #else',
+            '    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );',
+            '  #endif',
+            '  gl_FragColor.rgb *= (1.0 - fogFactor);',
+            '  gl_FragColor.a *= (1.0 - fogFactor);',
+            '#endif'
+          ].join('\n')
+        : '#include <fog_fragment>';
       const mat = new THREE.ShaderMaterial({
-        uniforms: {
-          uMap: { value: puffAtlasTex },
-          uCellSize: { value: new THREE.Vector2(0.25, 1.0 / 3.0) },
-          uHasMap: { value: puffAtlasTex ? 1.0 : 0.0 }
-        },
+        uniforms: THREE.UniformsUtils.merge([
+          THREE.UniformsLib.fog,
+          {
+            uMap: { value: puffAtlasTex },
+            uCellSize: { value: new THREE.Vector2(0.25, 1.0 / 3.0) },
+            uHasMap: { value: puffAtlasTex ? 1.0 : 0.0 }
+          }
+        ]),
         vertexShader: [
           'attribute vec3 aColor;',
           'attribute float aAlpha;',
@@ -209,12 +228,14 @@ import { clamp, lerp } from '../shared/math.js';
           'varying vec3 vColor;',
           'varying float vAlpha;',
           'uniform vec2 uCellSize;',
+          '#include <fog_pars_vertex>',
           'void main() {',
           '  vUv = uv * uCellSize + aUvOffset;',
           '  vColor = aColor;',
           '  vAlpha = aAlpha;',
-          '  vec4 mvPos = modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
-          '  gl_Position = projectionMatrix * mvPos;',
+          '  vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
+          '  gl_Position = projectionMatrix * mvPosition;',
+          '  #include <fog_vertex>',
           '}'
         ].join('\n'),
         fragmentShader: [
@@ -223,13 +244,19 @@ import { clamp, lerp } from '../shared/math.js';
           'varying vec2 vUv;',
           'varying vec3 vColor;',
           'varying float vAlpha;',
+          '#include <fog_pars_fragment>',
+          bayerGlsl,
           'void main() {',
           '  vec4 tex = uHasMap > 0.5 ? texture2D(uMap, vUv) : vec4(1.0);',
           '  float alpha = tex.a * vAlpha;',
           '  if (alpha <= 0.008) discard;',
           '  gl_FragColor = vec4(tex.rgb * vColor, alpha);',
+          fogSnippet,
+          '  float psxSmokeDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
+          '  gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxSmokeDither + 0.5) / 31.0, 0.0, 1.0);',
           '}'
         ].join('\n'),
+        fog: true,
         transparent: true,
         depthWrite: false,
         blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
@@ -249,7 +276,8 @@ import { clamp, lerp } from '../shared/math.js';
     const additivePool = makeInstancedPuffPool(MAX_ADDITIVE_PUFFS, true, 'instanced-smoke-additive');
 
     const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.24);
-    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd268 });
+    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd268, fog: true });
+    if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) registry.PSXPipeline.applyPSXDitherToMaterial(sparkMat, 'fx_sparks');
     const sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
     sparkMesh.count = 0;
     sparkMesh.visible = false;
@@ -883,6 +911,22 @@ import { clamp, lerp } from '../shared/math.js';
       if (fireLight) fireLight.intensity = 0;
     }
 
+    function dispose() {
+      clear();
+      if (scene) scene.remove(group);
+      if (normalPool.mesh.geometry) normalPool.mesh.geometry.dispose();
+      if (normalPool.mesh.material) normalPool.mesh.material.dispose();
+      if (typeof normalPool.mesh.dispose === 'function') normalPool.mesh.dispose();
+      if (additivePool.mesh.geometry) additivePool.mesh.geometry.dispose();
+      if (additivePool.mesh.material) additivePool.mesh.material.dispose();
+      if (typeof additivePool.mesh.dispose === 'function') additivePool.mesh.dispose();
+      if (puffAtlasTex) puffAtlasTex.dispose();
+      sparkGeo.dispose();
+      sparkMat.dispose();
+      if (typeof sparkMesh.dispose === 'function') sparkMesh.dispose();
+      if (fireLight) group.remove(fireLight);
+    }
+
     return {
       emit: emit,
       emitSparkBurst: emitSparkBurst,
@@ -892,7 +936,8 @@ import { clamp, lerp } from '../shared/math.js';
       emitExplosionVolumetric: emitExplosionVolumetric,
       emitWaterSplash: emitWaterSplash,
       step: step,
-      clear: clear
+      clear: clear,
+      dispose: dispose
     };
   }
 
@@ -1242,7 +1287,13 @@ import { clamp, lerp } from '../shared/math.js';
       exit: exit,
       rotateFreeCam: rotateFreeCam,
       stepReplay: stepReplay,
-      clear: clear
+      clear: clear,
+      dispose: function () {
+        if (active) exit();
+        clear();
+        savedTransforms.length = 0;
+        if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+      }
     };
   }
 

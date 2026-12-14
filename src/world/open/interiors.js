@@ -4,8 +4,9 @@ import { makeRng } from './rng.js';
 import { segmentBlocked } from '../../game/on_foot.js';
 
 // Rooms behind the doors of the open city. Built on demand in a pocket far below the map;
-// deterministic from the door, with baked corner AO, real point-light shadows, non-overlapping
-// responsive furniture slots, functional tower elevators, living keepers/patrons, and exterior-view windows.
+// deterministic from the door, with baked corner AO, 512x512 point-light shadows, discrete
+// ceiling fixtures, 8+ distinct modular layouts, parallax/snapshot exterior windows,
+// functional tower elevators + PANORAMIC OFFICE + rooftop return penthouse, and living patrons.
 
 export const POCKET_DEPTH = 400; // metres below the street
 
@@ -14,24 +15,26 @@ const C = {
   darkMetal: [0.3, 0.31, 0.33], red: [0.72, 0.2, 0.16], vinyl: [0.62, 0.16, 0.14], black: [0.12, 0.12, 0.13],
   green: [0.3, 0.5, 0.3], cream: [0.9, 0.84, 0.7], blue: [0.24, 0.36, 0.56], sofa: [0.42, 0.5, 0.36],
   hay: [0.78, 0.66, 0.32], crate: [0.64, 0.48, 0.28], oil: [0.18, 0.42, 0.66], amber: [0.88, 0.62, 0.18],
-  bed: [0.76, 0.82, 0.88],
+  bed: [0.76, 0.82, 0.88], felt: [0.14, 0.46, 0.24], teal: [0.22, 0.56, 0.54], brass: [0.78, 0.64, 0.28],
+  marble: [0.86, 0.85, 0.82], glass: [0.62, 0.78, 0.88],
 };
 const WALL_TINT = {
-  diner: [1.0, 0.92, 0.86], grocery: [0.92, 1.0, 0.94], pharmacy: [0.94, 0.98, 1.0], laundry: [0.9, 0.96, 1.0],
-  hardware: [1.0, 0.96, 0.86], barber: [0.86, 0.94, 1.0], bar: [0.62, 0.5, 0.46], video: [0.74, 0.7, 0.9],
-  books: [0.96, 0.9, 0.8], cafe: [1.0, 0.94, 0.84], home: [0.96, 0.92, 0.84], lobby: [0.9, 0.9, 0.88],
-  station: [0.94, 0.96, 0.92], warehouse: [0.78, 0.8, 0.82], barn: [0.68, 0.5, 0.36], garage: [0.8, 0.82, 0.8],
+  diner: [1.0, 0.90, 0.82], grocery: [0.92, 1.0, 0.94], pharmacy: [0.92, 0.98, 1.0], laundry: [0.88, 0.95, 1.0],
+  hardware: [1.0, 0.95, 0.84], barber: [0.88, 0.94, 0.98], bar: [0.54, 0.42, 0.38], video: [0.72, 0.68, 0.90],
+  books: [0.94, 0.88, 0.78], cafe: [0.98, 0.92, 0.80], home: [0.96, 0.92, 0.84], lobby: [0.90, 0.89, 0.86],
+  panoramic_office: [0.86, 0.90, 0.94],
+  station: [0.94, 0.96, 0.92], warehouse: [0.78, 0.80, 0.82], barn: [0.68, 0.50, 0.36], garage: [0.80, 0.82, 0.80],
 };
 const GOODS = {
   grocery: [[0.85, 0.2, 0.15], [0.95, 0.8, 0.2], [0.3, 0.6, 0.25], [0.9, 0.9, 0.85], [0.9, 0.5, 0.15]],
-  pharmacy: [[0.95, 0.95, 0.95], [0.4, 0.6, 0.9], [0.9, 0.4, 0.5], [0.5, 0.8, 0.6]],
+  pharmacy: [[0.95, 0.95, 0.95], [0.4, 0.6, 0.9], [0.9, 0.4, 0.5], [0.4, 0.82, 0.55]],
   hardware: [[0.85, 0.5, 0.1], [0.35, 0.35, 0.38], [0.7, 0.15, 0.1], [0.2, 0.35, 0.6], [0.8, 0.75, 0.3]],
   video: [[0.12, 0.12, 0.14], [0.8, 0.2, 0.2], [0.2, 0.3, 0.7], [0.9, 0.8, 0.2]],
   books: [[0.55, 0.15, 0.12], [0.18, 0.3, 0.5], [0.25, 0.45, 0.25], [0.8, 0.7, 0.5], [0.3, 0.2, 0.15]],
   station: [[0.9, 0.2, 0.16], [0.2, 0.5, 0.85], [0.95, 0.8, 0.18], [0.25, 0.65, 0.3], [0.92, 0.92, 0.9]],
 };
 
-// PROP-69: Rich contextual keeper roles, real gameplay services, and multi-line dialogue pools
+// PROP-69 / PROP-090: Rich contextual keeper roles, real gameplay services, and multi-line dialogue pools
 const KEEPER_META = {
   station: {
     role: 'ATTENDANT', service: 'repair',
@@ -126,7 +129,7 @@ const KEEPER_META = {
   hardware: {
     role: 'CLERK', service: 'gadgets',
     lines: [
-      'CLERK: GADGETS RELOADED — BARRELS, SPIKES & WINCH READY!',
+      'CLERK: GEAR RESTOCKED — UMBRELLA & ROAD KIT READY!',
       'CLERK: FRESH STEEL CABLE FOR YOUR WINCH AND EXTRA STRIPS.',
       'CLERK: HEAVY-DUTY GEAR RESTOCKED FOR THE ROAD.',
       'CLERK: RAINPROOFED YOUR TOOLS — READY TO DEPLOY.',
@@ -146,11 +149,21 @@ const KEEPER_META = {
   lobby: {
     role: 'RECEPTION', service: 'chat',
     lines: [
-      'RECEPTION: ALL FLOORS CLEAR — USE THE ELEVATOR FOR THE ROOFTOP.',
-      'RECEPTION: GREAT VIEW FROM THE ROOFTOP HELIPAD TODAY.',
+      'RECEPTION: ALL FLOORS CLEAR — ELEVATOR SERVES PANORAMIC OFFICE & ROOFTOP.',
+      'RECEPTION: GREAT VIEW FROM THE PANORAMIC SUITE AND ROOFTOP TODAY.',
       'RECEPTION: BUILDING SECURITY IS ONLINE ON ALL LEVELS.',
       'RECEPTION: STEP OVER TO THE LIFT DOORS TO RIDE UP.',
       'RECEPTION: WELCOME TO THE TOWER LOBBY.',
+    ],
+  },
+  panoramic_office: {
+    role: 'DIRECTOR', service: 'heal',
+    lines: [
+      'DIRECTOR: ENJOY THE SKYLINE VIEW — ESPRESSO ON THE HOUSE.',
+      'DIRECTOR: YOU CAN SEE THE ENTIRE RING ROAD FROM UP HERE.',
+      'DIRECTOR: TAKE THE ELEVATOR ONE FLOOR UP FOR THE HELIPAD.',
+      'DIRECTOR: LATE NIGHT AT THE TOWER — COFFEE KEEPS US GOING.',
+      'DIRECTOR: WELCOME TO THE EXECUTIVE PANORAMIC SUITE.',
     ],
   },
   books: {
@@ -196,7 +209,7 @@ export function getKeeperLine(kind, ctx = {}) {
   return lines[idx];
 }
 
-/** PROP-68: Shop opening hours check (shops 07:00-22:00, bars 16:00-03:00, others 24h). */
+/** PROP-68 / PROP-087: Shop opening hours check (shops 07:00-22:00, bars 16:00-03:00, others 24h). */
 export function isDoorOpen(door, gameMinute = 720) {
   if (!door) return false;
   if (door.use !== 'shop' || !door.shop) return true;
@@ -205,47 +218,234 @@ export function isDoorOpen(door, gameMinute = 720) {
   return h >= 7 && h < 22;
 }
 
-/** PROP-70: Procedural street-view window texture (sky gradient + opposite building facade silhouette). */
+/** PROP-087: Detailed door schedule info for diegetic closed prompts. */
+export function getDoorScheduleInfo(door, gameMinute = 720) {
+  const open = isDoorOpen(door, gameMinute);
+  if (!door || door.use !== 'shop' || !door.shop) {
+    return { open: true, opensAt: '00:00', closesAt: '24:00', closedPrompt: '' };
+  }
+  const isBar = door.shop.type === 'bar';
+  const opensAt = isBar ? '16:00' : '07:00';
+  const closesAt = isBar ? '03:00' : '22:00';
+  const label = door.label || (door.shop.type ? door.shop.type.toUpperCase() : 'SHOP');
+  return {
+    open,
+    opensAt,
+    closesAt,
+    closedPrompt: open ? '' : `${label} — CLOSED (OPENS AT ${opensAt})`,
+  };
+}
+
+/**
+ * PROP-085: Procedural parallax-capable street-view / panoramic-skyline window texture (256x256).
+ * Uses RepeatWrapping so updateWindowParallax() can smoothly shift UVs with camera angle.
+ */
 let _sharedWinTex = null;
-function getInteriorWindowTexture() {
-  if (_sharedWinTex) return _sharedWinTex;
+let _sharedPanoramicWinTex = null;
+function getInteriorWindowTexture(isPanoramic = false) {
+  if (isPanoramic && _sharedPanoramicWinTex) return _sharedPanoramicWinTex;
+  if (!isPanoramic && _sharedWinTex) return _sharedWinTex;
   if (typeof document === 'undefined') return null;
   const cv = document.createElement('canvas');
-  cv.width = 128; cv.height = 128;
+  cv.width = 256; cv.height = 256;
   const g = cv.getContext('2d');
   if (!g) return null;
-  // Sky gradient
-  const sky = g.createLinearGradient(0, 0, 0, 128);
-  sky.addColorStop(0, '#5c88b8');
-  sky.addColorStop(0.55, '#9dbad4');
-  sky.addColorStop(1, '#686e74');
-  g.fillStyle = sky;
-  g.fillRect(0, 0, 128, 128);
-  // Opposite street skyline silhouette
-  g.fillStyle = '#525b66';
-  g.fillRect(0, 44, 34, 62);
-  g.fillRect(38, 28, 46, 78);
-  g.fillRect(88, 52, 40, 54);
-  // Subtle opposite facade windows
-  g.fillStyle = '#8fa6ba';
-  for (let y = 36; y < 96; y += 12) {
-    for (let x = 6; x < 122; x += 10) {
-      if (x === 36 || x === 86) continue;
-      g.fillRect(x, y, 5, 7);
+
+  if (isPanoramic) {
+    // High-altitude 360° city skyline view for PANORAMIC OFFICE
+    const sky = g.createLinearGradient(0, 0, 0, 256);
+    sky.addColorStop(0, '#3a6aa8');
+    sky.addColorStop(0.48, '#88b4dc');
+    sky.addColorStop(0.72, '#c8d6e2');
+    sky.addColorStop(1, '#4c5868');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, 256, 256);
+    // Distant mountain ridge
+    g.fillStyle = '#607890';
+    g.beginPath();
+    g.moveTo(0, 178); g.lineTo(44, 148); g.lineTo(96, 166); g.lineTo(158, 138); g.lineTo(212, 160); g.lineTo(256, 146); g.lineTo(256, 256); g.lineTo(0, 256);
+    g.fill();
+    // Midground skyscrapers
+    const towers = [
+      [8, 118, 30, 138], [42, 92, 34, 164], [82, 132, 28, 124],
+      [116, 84, 38, 172], [160, 110, 32, 146], [198, 126, 24, 130], [226, 98, 28, 158],
+    ];
+    for (let i = 0; i < towers.length; i++) {
+      const [tx, ty, tw, th] = towers[i];
+      g.fillStyle = i % 2 === 0 ? '#455264' : '#526074';
+      g.fillRect(tx, ty, tw, th);
+      g.fillStyle = '#9ec4e2';
+      for (let wy = ty + 8; wy < 240; wy += 10) {
+        for (let wx = tx + 4; wx < tx + tw - 5; wx += 7) {
+          if ((wx + wy) % 3 !== 0) g.fillRect(wx, wy, 4, 5);
+        }
+      }
     }
+    // Thin glass curtain-wall mullions
+    g.fillStyle = '#252b34';
+    g.fillRect(126, 0, 4, 256);
+    g.fillRect(0, 198, 256, 4);
+  } else {
+    // Street-level view: sky, opposite buildings with lit windows, trees, sidewalk & street
+    const sky = g.createLinearGradient(0, 0, 0, 256);
+    sky.addColorStop(0, '#5280b6');
+    sky.addColorStop(0.52, '#9ec0dc');
+    sky.addColorStop(1, '#58606a');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, 256, 256);
+    // Distant skyline layer
+    g.fillStyle = '#627080';
+    g.fillRect(0, 74, 52, 130);
+    g.fillRect(58, 52, 68, 152);
+    g.fillRect(134, 82, 54, 122);
+    g.fillRect(194, 60, 62, 144);
+    // Closer opposite street facades
+    g.fillStyle = '#4c5460';
+    g.fillRect(4, 96, 62, 114);
+    g.fillRect(74, 78, 84, 132);
+    g.fillRect(166, 92, 82, 118);
+    // Opposite facade windows (warm/cool reflections)
+    for (let y = 88; y < 194; y += 18) {
+      for (let x = 12; x < 244; x += 16) {
+        if (x > 62 && x < 76) continue;
+        if (x > 154 && x < 168) continue;
+        g.fillStyle = ((x + y) % 5 === 0) ? '#e8d4a0' : '#8cb0cc';
+        g.fillRect(x, y, 8, 11);
+      }
+    }
+    // Street trees & awning band
+    g.fillStyle = '#3c5a3e';
+    g.beginPath(); g.arc(40, 194, 18, 0, Math.PI * 2); g.arc(204, 192, 20, 0, Math.PI * 2); g.fill();
+    // Sidewalk & tarmac street horizon
+    g.fillStyle = '#787b80';
+    g.fillRect(0, 204, 256, 14);
+    g.fillStyle = '#383c42';
+    g.fillRect(0, 218, 256, 38);
+    g.fillStyle = '#c8b868';
+    g.fillRect(16, 234, 42, 4);
+    g.fillRect(96, 234, 42, 4);
+    g.fillRect(176, 234, 42, 4);
+    // Crisp window mullions
+    g.fillStyle = '#24282e';
+    g.fillRect(126, 0, 5, 256);
+    g.fillRect(0, 126, 256, 5);
   }
-  // Street horizon & mullions
-  g.fillStyle = '#3b3f44';
-  g.fillRect(0, 104, 128, 24);
-  g.fillStyle = '#2a2c30';
-  g.fillRect(62, 0, 4, 128);
-  g.fillRect(0, 62, 128, 4);
+
   const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
-  _sharedWinTex = tex;
+  if (isPanoramic) _sharedPanoramicWinTex = tex;
+  else _sharedWinTex = tex;
   return tex;
+}
+
+/**
+ * PROP-082: Build a rooftop penthouse stairwell/elevator return box + solid roof floor slab
+ * on top of a tower so the player NEVER falls or gets trapped on the roof crown.
+ * Spawn coordinates are strictly inset away from decorative parapet/crown geometry.
+ */
+export function buildRoofAccessBox(door, mats, groundY) {
+  const b = (door && door.building) || { hx: 8, hz: 8, h: 24, x: door ? door.x : 0, z: door ? door.z : 0 };
+  const roofY = groundY + (b.h || 24);
+  const bx = b.x != null ? b.x : (door ? door.x : 0);
+  const bz = b.z != null ? b.z : (door ? door.z : 0);
+  // Keep roof deck well inside the building footprint & clear of outer decorative crown
+  const deckHX = Math.max(3.4, (b.hx || 7) - 0.8);
+  const deckHZ = Math.max(3.4, (b.hz || 7) - 0.8);
+
+  const group = new THREE.Group();
+  group.name = 'roof-access-penthouse';
+  group.position.set(bx, roofY, bz);
+
+  const slab = new Bucket(), boxB = new Bucket(), glow = new Bucket(), doorB = new Bucket();
+  const colliders = [];
+
+  // Solid walkable roof pad (with slight raised helipad trim so it never Z-fights tower roof)
+  slab.box(0, 0, -0.25, 0.04, deckHX, deckHZ, 0, [0.46, 0.48, 0.50]);
+  // Helipad circle / H-marker accent on the clear side of the roof
+  const padX = Math.min(1.6, deckHX * 0.35);
+  slab.box(padX, 0, 0.04, 0.055, 1.35, 1.35, 0, [0.34, 0.36, 0.40]);
+  glow.face([padX - 0.55, 0.062, -0.65], [padX - 0.35, 0.062, -0.65], [padX - 0.35, 0.062, 0.65], [padX - 0.55, 0.062, 0.65], [0, 1, 0], [0.95, 0.82, 0.25]);
+  glow.face([padX + 0.35, 0.062, -0.65], [padX + 0.55, 0.062, -0.65], [padX + 0.55, 0.062, 0.65], [padX + 0.35, 0.062, 0.65], [0, 1, 0], [0.95, 0.82, 0.25]);
+  glow.face([padX - 0.35, 0.062, -0.10], [padX + 0.35, 0.062, -0.10], [padX + 0.35, 0.062, 0.10], [padX - 0.35, 0.062, 0.10], [0, 1, 0], [0.95, 0.82, 0.25]);
+
+  // Safety parapet rails around the deck perimeter (1.05 m high)
+  const parH = 1.05, parT = 0.16;
+  boxB.box(0, -deckHZ + parT, 0.04, parH, deckHX, parT, 0, C.darkMetal);
+  boxB.box(0, deckHZ - parT, 0.04, parH, deckHX, parT, 0, C.darkMetal);
+  boxB.box(-deckHX + parT, 0, 0.04, parH, parT, deckHZ, 0, C.darkMetal);
+  boxB.box(deckHX - parT, 0, 0.04, parH, parT, deckHZ, 0, C.darkMetal);
+
+  // Machine room / stairwell penthouse box on the -X side of the roof, well inside the parapet
+  const houseX = -Math.max(1.2, deckHX * 0.42);
+  const houseZ = 0;
+  const houseHX = 1.15, houseHZ = 1.35, houseH = 2.85;
+  boxB.box(houseX, houseZ, 0.04, houseH, houseHX, houseHZ, 0, [0.74, 0.75, 0.77]);
+  boxB.box(houseX, houseZ, houseH, houseH + 0.14, houseHX + 0.12, houseHZ + 0.12, 0, C.darkMetal);
+
+  // Return elevator/stairwell door on the +X face of the penthouse box
+  const doorFaceX = houseX + houseHX + 0.025;
+  doorB.face(
+    [doorFaceX, 0.04, -0.58], [doorFaceX, 0.04, 0.58],
+    [doorFaceX, 2.24, 0.58], [doorFaceX, 2.24, -0.58],
+    [1, 0, 0], [1, 1, 1]
+  );
+  // Illuminated green EXIT / ELEVATOR indicator above return door
+  glow.face(
+    [doorFaceX + 0.01, 2.36, -0.45], [doorFaceX + 0.01, 2.36, 0.45],
+    [doorFaceX + 0.01, 2.58, 0.45], [doorFaceX + 0.01, 2.58, -0.45],
+    [1, 0, 0], [0.25, 0.96, 0.45]
+  );
+
+  // Solid colliders: walkable roof deck + penthouse housing + perimeter guardrails
+  colliders.push({ cx: bx, cz: bz, cy: roofY - 0.105, hy: 0.145, hx: deckHX, hz: deckHZ, yaw: 0, solid: true, label: 'roof_floor' });
+  colliders.push({ cx: bx + houseX, cz: bz + houseZ, cy: roofY + houseH * 0.5, hy: houseH * 0.5, hx: houseHX, hz: houseHZ, yaw: 0, solid: true, label: 'roof_house' });
+  colliders.push({ cx: bx, cz: bz - deckHZ + parT, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: deckHX, hz: parT, yaw: 0, solid: true, label: 'roof_parapet' });
+  colliders.push({ cx: bx, cz: bz + deckHZ - parT, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: deckHX, hz: parT, yaw: 0, solid: true, label: 'roof_parapet' });
+  colliders.push({ cx: bx - deckHX + parT, cz: bz, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: parT, hz: deckHZ, yaw: 0, solid: true, label: 'roof_parapet' });
+  colliders.push({ cx: bx + deckHX - parT, cz: bz, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: parT, hz: deckHZ, yaw: 0, solid: true, label: 'roof_parapet' });
+
+  const addMesh = (B, mat, name) => {
+    if (B.empty()) return;
+    const m = new THREE.Mesh(B.geometry(), mat);
+    m.name = name;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    group.add(m);
+  };
+  addMesh(slab, (mats && (mats.concrete || mats.floorTile)) || new THREE.MeshLambertMaterial({ color: 0x777b80 }), 'roof-deck');
+  addMesh(boxB, (mats && (mats.interiorProps || mats.props || mats.wall)) || new THREE.MeshLambertMaterial({ color: 0x999ea4 }), 'roof-penthouse');
+  addMesh(doorB, (mats && (mats.doorLobby || mats.doorShop)) || new THREE.MeshLambertMaterial({ color: 0x444850 }), 'roof-return-door');
+  addMesh(glow, (mats && mats.glow) || new THREE.MeshBasicMaterial({ vertexColors: true }), 'roof-glow');
+
+  // Clear spawn point directly in front of the penthouse return door, facing the skyline (+X)
+  const spawnX = bx + houseX + houseHX + 1.05;
+  const spawnZ = bz;
+  const exitDoor = {
+    x: bx + doorFaceX + 0.35,
+    y: roofY + 0.04,
+    z: bz,
+    label: 'ROOF ACCESS — RETURN TO TOWER',
+  };
+
+  return {
+    group,
+    door,
+    roofY: roofY + 0.04,
+    deckBounds: { minX: bx - deckHX + 0.3, maxX: bx + deckHX - 0.3, minZ: bz - deckHZ + 0.3, maxZ: bz + deckHZ - 0.3 },
+    spawn: { x: spawnX, y: roofY + 0.06, z: spawnZ, yaw: -Math.PI / 2 },
+    exitDoor,
+    colliders,
+    dispose() {
+      group.traverse((o) => {
+        const m = /** @type {any} */ (o);
+        if (m.isMesh && m.geometry) m.geometry.dispose();
+      });
+    },
+  };
 }
 
 /**
@@ -253,28 +453,39 @@ function getInteriorWindowTexture() {
  * @param {any} door a door from streetscape() (x, z, nx, nz, use, shop, building)
  * @param {any} mats open-world materials
  * @param {number} groundY
+ * @param {{ floorIdx?: number, exteriorTexture?: any }} [opts]
  */
-export function buildInterior(door, mats, groundY) {
+export function buildInterior(door, mats, groundY, opts = {}) {
   const b = door.building || { hx: 5, hz: 5, h: 12, x: door.x, z: door.z, kind: 'shop' };
   const rng = makeRng(((door.id || 1) * 2654435761) >>> 0);
-  const kind = door.use === 'shop' ? door.shop.type
+  const floorIdx = (opts && typeof opts.floorIdx === 'number') ? opts.floorIdx : 0;
+
+  let kind = door.use === 'shop' ? door.shop.type
     : door.use === 'station' ? 'station'
       : door.use === 'warehouse' ? 'warehouse'
         : door.use === 'barn' ? 'barn'
           : door.use === 'garage' ? 'garage'
             : door.use === 'home' && b.kind === 'house' ? 'home'
               : 'lobby';
-  const isLarge = kind === 'warehouse' || kind === 'barn';
+  if (floorIdx === 1) kind = 'panoramic_office';
+
+  const isPanoramic = kind === 'panoramic_office';
+  const isLarge = kind === 'warehouse' || kind === 'barn' || isPanoramic;
   const W = kind === 'garage'
-    ? Math.max(2.8, Math.min(4.2, (b.hx || 2.8) + 0.8))
-    : Math.max(3.2, Math.min(isLarge ? 8.5 : 7.5, (b.hx || 5) - 0.4));
+    ? Math.max(3.2, Math.min(4.6, (b.hx || 3.2) + 0.8))
+    : isPanoramic
+      ? Math.max(5.6, Math.min(7.8, (b.hx || 6.5) - 0.2))
+      : Math.max(3.4, Math.min(isLarge ? 8.5 : 7.5, (b.hx || 5) - 0.4));
   const D = kind === 'garage'
-    ? Math.max(3.4, Math.min(5.2, (b.hz || 3.4) + 0.6))
-    : Math.max(3.2, Math.min(isLarge ? 7.8 : 7.0, (b.hz || 5) - 0.4));
-  const H = isLarge ? 4.2 : kind === 'lobby' || kind === 'station' ? 3.5 : 3.0;
-  const floorY = groundY - POCKET_DEPTH;
+    ? Math.max(3.8, Math.min(5.6, (b.hz || 3.8) + 0.6))
+    : isPanoramic
+      ? Math.max(5.2, Math.min(7.2, (b.hz || 6.2) - 0.2))
+      : Math.max(3.4, Math.min(isLarge ? 7.8 : 7.0, (b.hz || 5) - 0.4));
+  const H = isLarge ? 4.0 : kind === 'lobby' || kind === 'station' ? 3.5 : 3.0;
+  const floorY = groundY - POCKET_DEPTH + (isPanoramic ? 24 : 0);
   const group = new THREE.Group();
-  group.name = 'interior';
+  group.name = isPanoramic ? 'interior-panoramic-office' : 'interior';
+
   // local frame: the door in the +Z wall facing out (+Z), x across the room
   const yaw = Math.atan2(door.nx, door.nz); // turns local +Z onto the door's outward normal
   const ox = door.x - door.nx * D, oz = door.z - door.nz * D; // room centre, so the door sits in its wall
@@ -310,13 +521,14 @@ export function buildInterior(door, mats, groundY) {
   };
 
   // PROP-65: Real floor surface material (never 'tarmac')
-  const fm = (kind === 'home' || kind === 'barn') ? 'wood'
-    : (kind === 'lobby' || kind === 'bar' || kind === 'video') ? 'carpet'
+  const fm = (kind === 'home' || kind === 'barn' || kind === 'cafe' || kind === 'books') ? 'wood'
+    : (kind === 'lobby' || kind === 'bar' || kind === 'video' || kind === 'panoramic_office') ? 'carpet'
       : (kind === 'warehouse' || kind === 'garage' || kind === 'station') ? 'concrete'
         : 'tile';
 
-  // Baked corner AO on floor (center brighter, perimeter darkened 0.76)
-  const fCenter = [0.78, 0.76, 0.72], fEdge = [0.58, 0.56, 0.53];
+  // Baked corner AO on floor (center brighter, perimeter darkened)
+  const fCenter = isPanoramic ? [0.76, 0.78, 0.82] : [0.78, 0.76, 0.72];
+  const fEdge = isPanoramic ? [0.54, 0.56, 0.60] : [0.58, 0.56, 0.53];
   const vc = floor.v(0, 0, 0, W / 3, D / 3, fCenter);
   const v00 = floor.v(-W, 0, -D, 0, 0, fEdge);
   const v10 = floor.v(W, 0, -D, W / 1.5, 0, fEdge);
@@ -327,8 +539,12 @@ export function buildInterior(door, mats, groundY) {
   floor.tri(vc, v11, v01, 0, 1, 0);
   floor.tri(vc, v01, v00, 0, 1, 0);
 
-  // Ceiling (softly lit, not flat blinding)
-  glow.face([-W, H, -D], [W, H, -D], [W, H, D], [-W, H, D], [0, -1, 0], [0.44, 0.43, 0.40]);
+  // Solid floor collider so physics & cameras always have a verified floor plane
+  colliders.push({ cx: ox, cz: oz, cy: floorY - 0.15, hy: 0.15, hx: W + 0.3, hz: D + 0.3, yaw, solid: true, label: 'floor' });
+
+  // PROP-088: Matte non-emissive ceiling in walls bucket (eliminates washed-out full-plane glow!)
+  const ceilCol = (WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.62);
+  walls.face([-W, H, -D], [W, H, -D], [W, H, D], [-W, H, D], [0, -1, 0], ceilCol);
 
   // Baked floor-wall junction AO on all 4 walls (0..0.85 m darkened by 0.72 -> 1.0)
   const tint = (WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.88);
@@ -353,37 +569,88 @@ export function buildInterior(door, mats, groundY) {
     solid(x, z, hx, hz, H, 'wall');
   }
 
-  // Ceiling light fixtures
-  for (let x = -W + 2; x <= W - 2; x += 4) for (let z = -D + 2; z <= D - 2; z += 4) {
-    glow.face([x - 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z - 0.25], [x + 0.5, H - 0.02, z + 0.25], [x - 0.5, H - 0.02, z + 0.25], [0, -1, 0], [1, 0.98, 0.9]);
+  // PROP-088: Discrete ceiling/lamp fixture meshes (warm pendants in intimate venues, fluorescent troffers in shops/offices)
+  const isWarmIntimate = kind === 'bar' || kind === 'cafe' || kind === 'home' || kind === 'diner';
+  for (let x = -W + 2.0; x <= W - 1.8; x += 3.8) {
+    for (let z = -D + 2.0; z <= D - 1.8; z += 3.8) {
+      if (isWarmIntimate) {
+        // Hanging pendant rod + metal shade + warm bulb diffuser
+        stuff.prism(x, z, H - 0.42, H, 0.025, 6, C.darkMetal);
+        stuff.prism(x, z, H - 0.52, H - 0.40, 0.24, 8, kind === 'bar' ? C.brass : C.darkMetal);
+        glow.face(
+          [x - 0.14, H - 0.53, z - 0.14], [x + 0.14, H - 0.53, z - 0.14],
+          [x + 0.14, H - 0.53, z + 0.14], [x - 0.14, H - 0.53, z + 0.14],
+          [0, -1, 0], [1.0, 0.88, 0.65]
+        );
+      } else {
+        // Crisp recessed fluorescent fixture housing + slim glowing diffuser tube
+        stuff.box(x, z, H - 0.07, H, 0.58, 0.22, 0, C.metal);
+        glow.face(
+          [x - 0.48, H - 0.075, z - 0.12], [x + 0.48, H - 0.075, z - 0.12],
+          [x + 0.48, H - 0.075, z + 0.12], [x - 0.48, H - 0.075, z + 0.12],
+          [0, -1, 0], [0.98, 0.98, 0.92]
+        );
+      }
+    }
   }
-  if (kind !== 'home' && kind !== 'warehouse' && kind !== 'barn' && kind !== 'garage') {
+
+  // PROP-085: Exterior windows (360° panoramic curtain walls for PANORAMIC OFFICE, street frontage for shops/homes)
+  if (isPanoramic) {
+    // Wide panoramic windows on 3 outer walls (+Z, -X, +X) and flanking the elevators on -Z
+    win.face([-W + 0.35, 0.65, D - 0.03], [W - 0.35, 0.65, D - 0.03], [W - 0.35, H - 0.35, D - 0.03], [-W + 0.35, H - 0.35, D - 0.03], [0, 0, -1], [1, 1, 1]);
+    win.face([-W + 0.03, 0.65, -D + 0.35], [-W + 0.03, 0.65, D - 0.35], [-W + 0.03, H - 0.35, D - 0.35], [-W + 0.03, H - 0.35, -D + 0.35], [1, 0, 0], [1, 1, 1]);
+    win.face([W - 0.03, 0.65, D - 0.35], [W - 0.03, 0.65, -D + 0.35], [W - 0.03, H - 0.35, -D + 0.35], [W - 0.03, H - 0.35, D - 0.35], [-1, 0, 0], [1, 1, 1]);
+  } else if (kind !== 'home' && kind !== 'warehouse' && kind !== 'barn' && kind !== 'garage') {
     for (const sg of [-1, 1]) {
-      const x0 = sg * 1.4, x1 = sg * (W - 0.4);
-      if (Math.abs(x1) - Math.abs(x0) > 0.8) {
+      const x0 = sg * 1.35, x1 = sg * (W - 0.35);
+      if (Math.abs(x1) - Math.abs(x0) > 0.75) {
         const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
         win.face([xa, 0.6, D - 0.02], [xb, 0.6, D - 0.02], [xb, 2.6, D - 0.02], [xa, 2.6, D - 0.02], [0, 0, -1], [1, 1, 1]);
       }
     }
   } else if (kind === 'home') {
     for (const sg of [-1, 1]) {
-      const x0 = sg * 1.8, x1 = sg * 3.0;
-      if (W > 3.4) {
+      const x0 = sg * 1.6, x1 = sg * Math.min(3.0, W - 0.4);
+      if (Math.abs(x1) - Math.abs(x0) > 0.6) {
         const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
         win.face([xa, 1.0, D - 0.02], [xb, 1.0, D - 0.02], [xb, 2.2, D - 0.02], [xa, 2.2, D - 0.02], [0, 0, -1], [1, 1, 1]);
       }
     }
   }
 
-  // Exit door + doormat
-  const dw = kind === 'home' ? 0.5 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 1.1 : 0.9;
-  const dh = kind === 'home' ? 2.1 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 2.6 : 2.5;
-  dr.face([dw, 0, D - 0.03], [-dw, 0, D - 0.03], [-dw, dh, D - 0.03], [dw, dh, D - 0.03], [0, 0, -1], [1, 1, 1]);
-  stuff.box(0, D - 0.4, 0.002, 0.012, dw + 0.3, 0.4, 0, [0.3, 0.26, 0.22]); // doormat
+  // Exit door + doormat (except panoramic_office, which uses the elevator to return)
+  if (!isPanoramic) {
+    const dw = kind === 'home' ? 0.5 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 1.1 : 0.9;
+    const dh = kind === 'home' ? 2.1 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 2.6 : 2.5;
+    dr.face([dw, 0, D - 0.03], [-dw, 0, D - 0.03], [-dw, dh, D - 0.03], [dw, dh, D - 0.03], [0, 0, -1], [1, 1, 1]);
+    stuff.box(0, D - 0.4, 0.02, 0.032, dw + 0.3, 0.4, 0, [0.3, 0.26, 0.22]); // doormat (>= 20 mm floor clearance)
+  }
 
   let keeper = null;
-  const patrons = []; // PROP-66: Interior seated/browsing NPCs
-  const elevators = []; // PROP-66: Interactive elevators in towers/midrises
+  const patrons = []; // PROP-086: Seated (real sit=1 pose) & browsing (waypoint patrol) NPCs
+  const elevators = []; // PROP-082: Multi-floor tower elevators (Lobby <-> Panoramic Office <-> Rooftop)
+  const interactables = []; // PROP-090: Jukeboxes, vending machines, indoor resting benches
+
+  // Helper to register a browsing patron with 2-3 validated collision-free waypoints
+  const addBrowsingPatron = (localSpots, seedOffset) => {
+    const valid = [];
+    for (let i = 0; i < localSpots.length; i++) {
+      const [px, pz, pyaw] = localSpots[i];
+      if (canPlace(px, pz, 0.34, 0.34, 0.06)) {
+        valid.push({ ...toWorld(px, pz), yaw: (pyaw || 0) + yaw });
+      }
+    }
+    if (!valid.length) return false;
+    patrons.push({
+      x: valid[0].x,
+      z: valid[0].z,
+      yaw: valid[0].yaw,
+      look: (door.id || 1) * 5 + patrons.length * 3 + seedOffset,
+      seated: false,
+      waypoints: valid,
+    });
+    return true;
+  };
 
   const goods = GOODS[kind];
   const shelfRow = (x, z, hx, hz, h, alongX) => {
@@ -407,24 +674,50 @@ export function buildInterior(door, mats, groundY) {
   };
   const chair = (x, z, col, face) => {
     if (!canPlace(x, z, 0.22, 0.22, 0.04)) return false;
-    stuff.box(x, z, 0, 0.45, 0.2, 0.2, 0, C.darkWood); stuff.box(x, z, 0.42, 0.48, 0.22, 0.22, 0, col);
+    stuff.box(x, z, 0, 0.45, 0.2, 0.2, 0, C.darkWood);
+    stuff.box(x, z, 0.42, 0.48, 0.22, 0.22, 0, col);
     stuff.box(x + Math.sin(face) * 0.2, z + Math.cos(face) * 0.2, 0.48, 0.95, Math.abs(Math.cos(face)) * 0.22 + 0.03, Math.abs(Math.sin(face)) * 0.22 + 0.03, 0, col);
     solid(x, z, 0.22, 0.22, 0.9);
     return true;
   };
   const table = (x, z, r, top) => {
     if (!canPlace(x, z, r * 0.8, r * 0.8, 0.04)) return false;
-    stuff.prism(x, z, 0, 0.72, 0.06, 6, C.darkMetal); stuff.prism(x, z, 0.72, 0.76, r, 8, top || C.white);
+    stuff.prism(x, z, 0, 0.72, 0.06, 6, C.darkMetal);
+    stuff.prism(x, z, 0.72, 0.76, r, 8, top || C.white);
     solid(x, z, r * 0.8, r * 0.8, 0.76);
     return true;
   };
 
-  if (goods) {
-    // Counter by the door with the till, aisles of shelving down the room (shops & service stations)
+  // =========================================================================
+  // PROP-084: 8+ Genuinely Distinct Modular Interior Layouts
+  // =========================================================================
+  if (kind === 'pharmacy') {
+    // LAYOUT 1 — PHARMACY: Partitioned rear dispensary counter + glowing green cross + 2 narrow gondola aisles + waiting bench
+    const dispZ = -D + 1.55;
+    box(0, dispZ, 0, 1.02, Math.max(1.2, W - 1.1), 0.42, C.white);
+    // Privacy wing partition separating the prescription bay
+    box(-W + 1.15, dispZ + 0.65, 0, 2.25, 0.08, 0.55, C.teal, true, 'partition');
+    // Rear medicine cabinet wall + glowing green pharmacy cross
+    box(0, -D + 0.34, 0, 2.2, W - 0.5, 0.28, C.white);
+    glow.face([-0.14, 1.75, -D + 0.65], [0.14, 1.75, -D + 0.65], [0.14, 2.55, -D + 0.65], [-0.14, 2.55, -D + 0.65], [0, 0, 1], [0.22, 0.95, 0.46]);
+    glow.face([-0.40, 2.02, -D + 0.65], [0.40, 2.02, -D + 0.65], [0.40, 2.28, -D + 0.65], [-0.40, 2.28, -D + 0.65], [0, 0, 1], [0.22, 0.95, 0.46]);
+    keeper = { x: 0.2, z: dispZ - 0.82, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
+    // Twin narrow OTC gondolas
+    const shz = Math.max(0.65, Math.min(D * 0.34, D - 2.4));
+    shelfRow(-W * 0.38, 0.25, 0.24, shz, 1.65, false);
+    shelfRow(W * 0.38, 0.25, 0.24, shz, 1.65, false);
+    // Waiting bench near front right window
+    if (box(W - 0.55, D - 1.7, 0, 0.48, 0.30, 0.90, C.teal)) {
+      interactables.push({ type: 'bench', ...toWorld(W - 0.55, D - 1.7), yaw: Math.PI / 2 + yaw, label: 'WAITING BENCH' });
+      patrons.push({ ...toWorld(W - 0.55, D - 1.95), yaw: Math.PI / 2 + yaw, look: (door.id || 1) * 7 + 4, seated: true });
+    }
+    addBrowsingPatron([[0.0, dispZ + 1.15, 0], [0.0, 0.3, Math.PI / 2], [-W * 0.38 + 0.75, 0.3, -Math.PI / 2]], 2);
+  } else if (kind === 'grocery' || kind === 'station') {
+    // LAYOUT 2 — CONVENIENCE STORE / MARKET: Front checkout + glass beverage coolers + produce island + parallel aisles
     const cx = -W + 1.15, cz = Math.max(-D + 1.8, D - 2.0);
     if (box(cx, cz, 0, 1.0, Math.min(0.85, W * 0.28), 0.42, kind === 'station' ? C.red : C.counter)) {
       stuff.box(cx, cz, 1.0, 1.25, 0.25, 0.2, 0, C.darkMetal);
-      glow.face([cx - 0.18, 1.12, cz + 0.205], [cx + 0.18, 1.12, cz + 0.205], [cx + 0.18, 1.22, cz + 0.205], [cx - 0.18, 1.22, cz + 0.205], [0, 0, 1], [0.4, 1, 0.5]);
+      glow.face([cx - 0.18, 1.12, cz + 0.222], [cx + 0.18, 1.12, cz + 0.222], [cx + 0.18, 1.22, cz + 0.222], [cx - 0.18, 1.22, cz + 0.222], [0, 0, 1], [0.4, 1, 0.5]);
       keeper = { x: cx - 0.1, z: cz - 0.85, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
     }
     shelfRow(0, -D + 0.48, Math.max(0.8, W - 1.1), 0.28, 2.1, true);
@@ -435,11 +728,10 @@ export function buildInterior(door, mats, groundY) {
       const shz = Math.max(0.65, Math.min(D * 0.42, D - 2.0));
       shelfRow(x, -0.5, 0.28, shz, 1.75, false);
     }
-    if (kind === 'grocery' || kind === 'station') {
-      for (let z = -D + 1.6; z < D - 2.2; z += 1.35) {
-        if (box(W - 0.48, z, 0, 2.0, 0.40, 0.56, C.white)) {
-          glow.face([W - 0.90, 0.2, z - 0.52], [W - 0.90, 0.2, z + 0.52], [W - 0.90, 1.85, z + 0.52], [W - 0.90, 1.85, z - 0.52], [-1, 0, 0], [0.7, 0.9, 1]);
-        }
+    // Chilled glass-front drink coolers along +X wall
+    for (let z = -D + 1.6; z < D - 2.2; z += 1.35) {
+      if (box(W - 0.48, z, 0, 2.0, 0.40, 0.56, C.white)) {
+        glow.face([W - 0.902, 0.2, z - 0.52], [W - 0.902, 0.2, z + 0.52], [W - 0.902, 1.85, z + 0.52], [W - 0.902, 1.85, z - 0.52], [-1, 0, 0], [0.7, 0.9, 1]);
       }
     }
     if (kind === 'station') {
@@ -447,16 +739,233 @@ export function buildInterior(door, mats, groundY) {
         for (let t = 0; t < 3; t++) stuff.prism(-W + 0.65, -D + 1.35 + t * 0.85, 0, 0.72, 0.32, 8, C.black);
         solid(-W + 0.65, -D + 2.2, 0.4, 1.1, 0.75);
       }
+    } else {
+      // Produce wooden crate island near front-right
+      box(W - 1.7, D - 1.9, 0, 0.82, 0.52, 0.42, C.crate);
     }
-    if (kind === 'grocery') {
-      // PROP-66: 2 browsing shoppers in open aisle spots
-      for (const [px, pz, pyaw] of [[W - 1.65, -0.4, -Math.PI / 2], [0.9, -D + 1.5, 0]]) {
-        if (canPlace(px, pz, 0.36, 0.36, 0.08)) {
-          patrons.push({ ...toWorld(px, pz), yaw: pyaw + yaw, look: (door.id || 1) * 5 + patrons.length + 2, seated: false });
-          solid(px, pz, 0.34, 0.34, 1.7, 'patron');
+    addBrowsingPatron([[W - 1.45, -0.4, -Math.PI / 2], [W - 1.45, -D + 1.7, 0], [0.6, -D + 1.5, 0]], 2);
+    addBrowsingPatron([[-0.2, 0.4, Math.PI / 2], [0.9, -0.8, 0], [-0.4, D - 2.3, Math.PI]], 5);
+  } else if (goods) {
+    // Hardware / Books / Video specialty shop layout: L-counter + radial reading/display island + perimeter shelves
+    const cx = -W + 1.2, cz = -D + 1.6;
+    if (box(cx, cz, 0, 1.0, Math.min(1.0, W * 0.32), 0.42, C.counter)) {
+      stuff.box(cx, cz, 1.0, 1.24, 0.24, 0.20, 0, C.darkMetal);
+      keeper = { x: cx, z: cz - 0.82, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
+    }
+    shelfRow(0, -D + 0.45, Math.max(0.8, W - 1.0), 0.26, 2.05, true);
+    shelfRow(-W + 0.42, 0.6, 0.24, Math.max(0.8, D - 2.2), 1.95, false);
+    shelfRow(W - 0.42, 0.0, 0.24, Math.max(0.8, D - 1.8), 1.95, false);
+    // Center display table / browsing island
+    box(0.35, 0.2, 0, 0.85, Math.min(0.95, W * 0.28), Math.min(1.1, D * 0.28), kind === 'books' ? C.darkWood : C.metal);
+    addBrowsingPatron([[W - 1.35, 0.2, -Math.PI / 2], [0.4, -D + 1.4, 0], [-0.9, 0.8, Math.PI / 2]], 3);
+  } else if (kind === 'diner') {
+    // LAYOUT 3 — DINER: Classic rear chrome counter + stools, vinyl booth benches along window wall, glowing menu + jukebox
+    const cz = -D + 1.85;
+    const counterHW = Math.max(1.2, W - 1.2);
+    if (canPlace(0, cz, counterHW, 0.46, 0.04)) {
+      stuff.box(0, cz, 0, 1.05, counterHW - 0.08, 0.4, 0, C.cream);
+      stuff.box(0, cz, 1.05, 1.1, counterHW, 0.46, 0, C.red);
+      solid(0, cz, counterHW, 0.46, 1.1);
+    }
+    for (let x = -W + 1.7; x < W - 1.4; x += 1.05) {
+      if (canPlace(x, cz + 0.92, 0.20, 0.20, 0.04)) {
+        stuff.prism(x, cz + 0.92, 0, 0.68, 0.05, 5, C.metal);
+        stuff.prism(x, cz + 0.92, 0.68, 0.76, 0.20, 8, C.vinyl);
+        solid(x, cz + 0.92, 0.20, 0.20, 0.76);
+      }
+    }
+    box(0, -D + 0.32, 0, 1.25, W - 0.45, 0.28, C.darkWood);
+    glow.face([-1.2, 1.45, -D + 0.625], [1.2, 1.45, -D + 0.625], [1.2, 2.25, -D + 0.625], [-1.2, 2.25, -D + 0.625], [0, 0, 1], [1.0, 0.92, 0.72]);
+    keeper = { x: Math.max(-W + 1.2, Math.min(W - 1.2, rng() * 1.6 - 0.8)), z: cz - 0.85, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
+
+    // Corner glowing jukebox (interactive!)
+    if (box(-W + 0.55, D - 1.55, 0, 1.48, 0.36, 0.34, C.red)) {
+      glow.face([-W + 0.92, 0.45, D - 1.78], [-W + 0.92, 0.45, D - 1.32], [-W + 0.92, 1.32, D - 1.32], [-W + 0.92, 1.32, D - 1.78], [1, 0, 0], [1.0, 0.65, 0.22]);
+      interactables.push({ type: 'jukebox', ...toWorld(-W + 0.55, D - 1.55), yaw: yaw, label: 'DINER JUKEBOX' });
+    }
+    // Diner tables with seated patrons (real sit=1 pose at y=floorY)
+    for (let x = -W + 1.55; x < W - 1.2; x += 2.6) {
+      for (let z = cz + 2.35; z < D - 1.55; z += 2.25) {
+        if (Math.abs(x) < 1.25 && z > D - 2.9) continue;
+        if (table(x, z, 0.44, C.white)) {
+          const c1 = chair(x - 0.72, z, C.vinyl, -Math.PI / 2);
+          chair(x + 0.72, z, C.vinyl, Math.PI / 2);
+          if (c1 && patrons.length < 3) {
+            patrons.push({ ...toWorld(x - 0.72, z), yaw: -Math.PI / 2 + yaw, look: (door.id || 1) * 7 + patrons.length + 3, seated: true });
+          }
         }
       }
     }
+    addBrowsingPatron([[0.8, cz + 1.55, 0], [-0.8, cz + 1.55, 0], [0.2, D - 2.0, Math.PI]], 8);
+  } else if (kind === 'cafe') {
+    // LAYOUT 4 — CAFE: L-shaped espresso bar + curved pastry vitrine + window bistro tables + chalkboard menu
+    const barX = -W + 1.5, barZ = -D + 1.7;
+    if (box(barX, barZ, 0, 1.05, Math.min(1.3, W * 0.40), 0.44, C.darkWood)) {
+      // Espresso machine + pastry glass display case
+      stuff.box(barX - 0.45, barZ, 1.05, 1.48, 0.28, 0.26, 0, C.metal);
+      stuff.box(barX + 0.55, barZ, 1.05, 1.38, 0.42, 0.30, 0, C.glass);
+      keeper = { x: barX, z: barZ - 0.85, yaw: Math.PI, look: (door.id || 1) * 3 + 2 };
+    }
+    // L-wing return counter
+    box(-W + 0.48, barZ + 1.25, 0, 1.02, 0.36, 0.85, C.darkWood);
+    // Warm chalkboard menu on back wall
+    box(barX, -D + 0.22, 1.35, 2.25, 1.15, 0.06, C.black, false);
+    glow.face([barX - 0.9, 1.5, -D + 0.29], [barX + 0.9, 1.5, -D + 0.29], [barX + 0.9, 2.1, -D + 0.29], [barX - 0.9, 2.1, -D + 0.29], [0, 0, 1], [0.95, 0.82, 0.55]);
+    // Window-side bistro tables along +X side
+    for (let z = -D + 1.6; z < D - 1.5; z += 2.1) {
+      if (table(W - 1.35, z, 0.40, C.counter)) {
+        const c1 = chair(W - 2.05, z, C.darkWood, -Math.PI / 2);
+        chair(W - 0.65, z, C.darkWood, Math.PI / 2);
+        if (c1 && patrons.length < 3) {
+          patrons.push({ ...toWorld(W - 2.05, z), yaw: -Math.PI / 2 + yaw, look: (door.id || 1) * 9 + patrons.length + 1, seated: true });
+        }
+      }
+    }
+    addBrowsingPatron([[0.2, barZ + 1.25, 0], [0.6, 0.4, -Math.PI / 2], [-0.4, D - 2.2, Math.PI]], 4);
+  } else if (kind === 'bar') {
+    // LAYOUT 5 — BAR / LOUNGE: Dark wood bar + backlit bottles, green-felt pool table, corner stage & interactive jukebox
+    const cz = -D + 1.75;
+    const counterHW = Math.max(1.2, W - 1.3);
+    if (canPlace(0, cz, counterHW, 0.46, 0.04)) {
+      stuff.box(0, cz, 0, 1.05, counterHW - 0.08, 0.4, 0, C.darkWood);
+      stuff.box(0, cz, 1.05, 1.12, counterHW, 0.46, 0, C.counter);
+      solid(0, cz, counterHW, 0.46, 1.12);
+    }
+    box(0, -D + 0.30, 0, 2.2, W - 0.5, 0.26, C.darkWood);
+    for (let x = -W + 0.9; x < W - 0.7; x += 0.28) {
+      stuff.prism(x, -D + 0.35, 1.25, 1.56 + rng() * 0.14, 0.045, 5, [0.22 + rng() * 0.45, 0.38 + rng() * 0.35, 0.20]);
+    }
+    glow.face([-W + 0.8, 1.22, -D + 0.58], [W - 0.8, 1.22, -D + 0.58], [W - 0.8, 1.32, -D + 0.58], [-W + 0.8, 1.32, -D + 0.58], [0, 0, 1], [0.95, 0.55, 0.22]);
+    keeper = { x: 0.1, z: cz - 0.85, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
+
+    // Green-felt pool table in main lounge area
+    if (canPlace(0.65, 0.65, 0.68, 1.12, 0.08)) {
+      stuff.box(0.65, 0.65, 0, 0.78, 0.62, 1.06, 0, C.darkWood);
+      stuff.box(0.65, 0.65, 0.78, 0.84, 0.54, 0.98, 0, C.felt);
+      solid(0.65, 0.65, 0.66, 1.10, 0.84);
+    }
+    // Corner neon jukebox (interactive!)
+    if (box(-W + 0.55, 0.85, 0, 1.52, 0.38, 0.38, C.darkWood)) {
+      glow.face([-W + 0.95, 0.45, 0.60], [-W + 0.95, 0.45, 1.10], [-W + 0.95, 1.38, 1.10], [-W + 0.95, 1.38, 0.60], [1, 0, 0], [0.95, 0.25, 0.55]);
+      interactables.push({ type: 'jukebox', ...toWorld(-W + 0.55, 0.85), yaw: yaw, label: 'BAR JUKEBOX' });
+    }
+    // Corner booth table + seated patron
+    if (table(-W + 1.35, D - 1.85, 0.42, C.darkWood)) {
+      const c1 = chair(-W + 0.65, D - 1.85, C.vinyl, -Math.PI / 2);
+      if (c1) patrons.push({ ...toWorld(-W + 0.65, D - 1.85), yaw: -Math.PI / 2 + yaw, look: (door.id || 1) * 7 + 5, seated: true });
+    }
+    addBrowsingPatron([[-0.4, cz + 1.15, 0], [1.65, 0.6, Math.PI / 2], [0.2, cz + 1.45, 0]], 6);
+  } else if (kind === 'barber') {
+    // LAYOUT 6 — BARBERSHOP / SALON: Chrome styling chairs + vanity mirrors, rear wash basin, waiting bench + barber pole
+    for (let z = -D + 1.5, k = 0; z < D - 2.0; z += 1.9, k++) {
+      if (canPlace(-W + 1.2, z, 0.35, 0.35, 0.05)) {
+        stuff.prism(-W + 1.2, z, 0, 0.5, 0.25, 6, C.metal);
+        stuff.box(-W + 1.2, z, 0.5, 0.62, 0.32, 0.32, 0, C.vinyl);
+        stuff.box(-W + 1.2 - 0.3, z, 0.62, 1.3, 0.06, 0.3, 0, C.vinyl);
+        solid(-W + 1.2, z, 0.35, 0.35, 1.3);
+        glow.face([-W + 0.025, 1.1, z - 0.6], [-W + 0.025, 1.1, z + 0.6], [-W + 0.025, 2.0, z + 0.6], [-W + 0.025, 2.0, z - 0.6], [1, 0, 0], [0.75, 0.82, 0.86]);
+        stuff.box(-W + 0.3, z, 0.9, 1.0, 0.25, 0.6, 0, C.white);
+        if (k === 0) keeper = { x: -W + 2.05, z: z + 0.55, yaw: -Math.PI / 2, look: (door.id || 1) * 3 + 1 };
+      }
+    }
+    // Rear wash basin counter
+    box(0.4, -D + 0.45, 0, 0.92, 0.95, 0.36, C.white);
+    // Waiting chairs along +X wall + seated customer
+    let barberSeated = false;
+    for (let z = -D + 1.4; z < D - 2.0; z += 1.0) {
+      if (chair(W - 0.52, z, C.blue, Math.PI / 2) && !barberSeated) {
+        barberSeated = true;
+        patrons.push({ ...toWorld(W - 0.52, z), yaw: Math.PI / 2 + yaw, look: (door.id || 1) * 5 + 3, seated: true });
+        interactables.push({ type: 'bench', ...toWorld(W - 0.52, z + 1.0), yaw: Math.PI / 2 + yaw, label: 'WAITING CHAIR' });
+      }
+    }
+    // Red/white/blue barber pole accent inside front corner
+    if (canPlace(-W + 0.42, D - 0.55, 0.18, 0.18, 0.04)) {
+      stuff.prism(-W + 0.42, D - 0.55, 0.4, 2.0, 0.12, 8, C.red);
+      glow.face([-W + 0.56, 0.8, D - 0.62], [-W + 0.56, 0.8, D - 0.48], [-W + 0.56, 1.6, D - 0.48], [-W + 0.56, 1.6, D - 0.62], [1, 0, 0], [0.95, 0.95, 1.0]);
+    }
+  } else if (kind === 'laundry') {
+    // LAYOUT 7 — LAUNDROMAT: Dual-bank washers & stacked dryers, central folding counter, detergent vending machine + waiting chairs
+    for (let z = -D + 0.95; z < D - 1.5; z += 0.96) for (const sd of [-1, 1]) {
+      const x = sd * (W - 0.46);
+      if (box(x, z, 0, 0.9, 0.40, 0.40, C.white)) {
+        glow.face([x - sd * 0.422, 0.25, z - 0.18], [x - sd * 0.422, 0.25, z + 0.18], [x - sd * 0.422, 0.6, z + 0.18], [x - sd * 0.422, 0.6, z - 0.18], [-sd, 0, 0], [0.55, 0.68, 0.86]);
+        if (sd > 0) stuff.box(x, z, 0.9, 1.8, 0.40, 0.40, 0, C.cream);
+      }
+    }
+    // Back-wall detergent & coin vending machine (interactive!)
+    if (box(0, -D + 0.45, 0, 1.85, 0.55, 0.36, C.blue)) {
+      glow.face([-0.35, 0.85, -D + 0.83], [0.35, 0.85, -D + 0.83], [0.35, 1.55, -D + 0.83], [-0.35, 1.55, -D + 0.83], [0, 0, 1], [0.85, 0.95, 1.0]);
+      interactables.push({ type: 'vending', ...toWorld(0, -D + 0.45), yaw: Math.PI + yaw, label: 'COIN & SOAP MACHINE' });
+    }
+    const foldHZ = Math.max(0.65, Math.min(D * 0.32, D - 2.4));
+    box(0, -0.45, 0, 0.9, Math.min(0.55, Math.max(0.35, W - 1.8)), foldHZ, C.darkWood);
+    keeper = null;
+    if (W > 3.6) {
+      let laundrySeated = false;
+      for (let z = D - 2.3; z > D - 3.7; z -= 0.78) {
+        if (chair(0, z, C.blue, 0) && !laundrySeated) {
+          laundrySeated = true;
+          patrons.push({ ...toWorld(0, z), yaw: yaw, look: (door.id || 1) * 5 + 9, seated: true });
+        }
+      }
+    }
+    addBrowsingPatron([[-W + 1.25, -0.4, -Math.PI / 2], [W - 1.25, -0.4, Math.PI / 2], [0, -D + 1.35, 0]], 7);
+  } else if (kind === 'home') {
+    // LAYOUT 8 — RESIDENTIAL APARTMENT: Living room + kitchen + partitioned bedroom nook
+    const rug = [0.55, 0.22, 0.2], sx = W - 0.6;
+    stuff.box(W * 0.42, 0.1, 0.02, 0.032, Math.min(1.2, W * 0.35), 1.1, 0, rug);
+    if (canPlace(sx, 0.2, 0.48, 1.15, 0.04)) {
+      stuff.box(sx, 0.2, 0, 0.45, 0.45, 1.05, 0, C.sofa);
+      stuff.box(W - 0.16, 0.2, 0.45, 0.95, 0.12, 1.05, 0, C.sofa);
+      for (const sg of [-1, 1]) stuff.box(sx, 0.2 + sg * 1.1, 0, 0.65, 0.46, 0.14, 0, C.sofa);
+      solid(sx, 0.2, 0.48, 1.18, 0.95);
+      interactables.push({ type: 'bench', ...toWorld(sx, 0.2), yaw: Math.PI / 2 + yaw, label: 'SOFA' });
+    }
+    box(W - 1.75, 0.2, 0, 0.42, 0.32, 0.56, C.darkWood);
+    const tx = Math.max(-W + 0.55, W - 3.3);
+    if (canPlace(tx, 0.2, 0.30, 0.68, 0.04)) {
+      stuff.box(tx, 0.2, 0, 0.6, 0.25, 0.68, 0, C.darkWood);
+      stuff.box(tx, 0.2, 0.6, 1.15, 0.28, 0.45, 0, C.black);
+      solid(tx, 0.2, 0.30, 0.68, 1.15);
+      glow.face([tx + 0.31, 0.66, 0.58], [tx + 0.31, 0.66, -0.18], [tx + 0.31, 1.08, -0.18], [tx + 0.31, 1.08, 0.58], [1, 0, 0], [0.45, 0.6, 0.75]);
+    }
+    const kw = Math.min(2.2, W - 1.1);
+    if (canPlace(-W + 0.4 + kw, -D + 0.38, kw, 0.34, 0.04)) {
+      stuff.box(-W + 0.4 + kw, -D + 0.38, 0, 0.9, kw, 0.32, 0, C.white);
+      stuff.box(-W + 0.4 + kw, -D + 0.38, 0.9, 0.95, kw, 0.34, 0, C.darkMetal);
+      solid(-W + 0.4 + kw, -D + 0.38, kw, 0.34, 0.95);
+    }
+    box(-W + 0.45, -D + 1.45, 0, 1.9, 0.38, 0.34, C.white); // fridge
+    if (box(-W + 0.34, 0.7, 0, 1.9, 0.28, 0.85, C.darkWood)) {
+      for (let k = 0; k < 18; k++) stuff.box(-W + 0.67, 0.0 + (k % 9) * 0.16, 0.4 + Math.floor(k / 9) * 0.55, 0.65 + Math.floor(k / 9) * 0.55, 0.03, 0.06, 0, GOODS.books[k % 5]);
+    }
+    // Internal partition wall + bedroom nook in back-right corner
+    if (W >= 3.6 && D >= 3.5) {
+      box(W - 1.95, -D + 1.85, 0, H, 0.08, 1.15, tint, true, 'partition');
+      if (box(W - 0.95, -D + 1.1, 0, 0.52, 0.72, 0.95, C.bed)) {
+        stuff.box(W - 0.95, -D + 0.35, 0.52, 0.68, 0.62, 0.22, 0, C.white);
+      }
+    }
+    if (canPlace(-W + 0.5, D - 0.6, 0.25, 0.25, 0.05)) {
+      stuff.prism(-W + 0.5, D - 0.6, 0, 0.4, 0.2, 6, C.counter);
+      stuff.blob(-W + 0.5, 0.7, D - 0.6, 0.35, 0.35, 0.35, C.green, 0.5, 3);
+      solid(-W + 0.5, D - 0.6, 0.25, 0.25, 1);
+    }
+  } else if (kind === 'garage') {
+    // GARAGE / REPAIR BAY: Hydraulic lift posts + workbench + tool chest + stacked tires
+    if (box(0, -D + 0.55, 0, 0.92, Math.min(1.8, W - 0.7), 0.40, C.darkWood)) {
+      stuff.box(-0.5, -D + 0.55, 0.92, 1.25, 0.32, 0.22, 0, C.red);
+    }
+    // Twin hydraulic lift posts flanking the bay
+    box(-W + 0.75, 0.35, 0, 2.75, 0.16, 0.16, C.blue);
+    box(W - 0.75, 0.35, 0, 2.75, 0.16, 0.16, C.blue);
+    box(-W + 0.5, -D + 1.65, 0, 1.5, 0.34, 0.48, C.red);
+    if (canPlace(W - 0.55, -D + 1.55, 0.36, 0.36, 0.05)) {
+      for (let t = 0; t < 3; t++) stuff.prism(W - 0.55, -D + 1.55, t * 0.26, (t + 1) * 0.26, 0.34, 8, C.black);
+      solid(W - 0.55, -D + 1.55, 0.36, 0.36, 0.8);
+    }
+    keeper = { x: -0.2, z: -D + 1.45, yaw: Math.PI, look: (door.id || 1) * 3 + 4 };
   } else if (kind === 'warehouse') {
     const deskX = -W + 1.35, deskZ = Math.max(-D + 1.8, D - 2.1);
     if (box(deskX, deskZ, 0, 0.85, 0.8, 0.42, C.darkMetal)) {
@@ -499,126 +1008,48 @@ export function buildInterior(door, mats, groundY) {
       stuff.box(W - 0.75, -D + 2.2, 0.9, 1.15, 0.3, 0.5, 0, C.red);
       keeper = { x: W - 2.35, z: -D + 2.2, yaw: Math.PI / 2, look: (door.id || 1) * 3 + 3 };
     }
-  } else if (kind === 'garage') {
-    if (box(0, -D + 0.55, 0, 0.92, Math.min(1.8, W - 0.7), 0.40, C.darkWood)) {
-      stuff.box(-0.5, -D + 0.55, 0.92, 1.25, 0.32, 0.22, 0, C.red);
+  } else if (isPanoramic) {
+    // PROP-082: PANORAMIC OFFICE — 360° glass executive floor with solid floor, conference table, executive desk, lounge & elevator
+    const roofY = groundY + (b.h || 24);
+    const floors = [
+      { name: 'GROUND LOBBY', isRoof: false, floorIdx: 0 },
+      { name: 'PANORAMIC OFFICE', isRoof: false, floorIdx: 1 },
+      { name: 'ROOFTOP HELIPAD', isRoof: true, floorIdx: 2, roofY, worldX: b.x, worldZ: b.z },
+    ];
+    // Twin elevator doors on -Z wall (next destination: Rooftop Helipad or Ground Lobby)
+    for (const sd of [-1, 1]) {
+      const x = sd * 1.3;
+      stuff.box(x, -D + 0.06, 0, 2.4, 0.65, 0.03, 0, C.metal);
+      stuff.box(x, -D + 0.125, 0, 2.4, 0.015, 0.015, 0, C.darkMetal);
+      glow.face([x - 0.15, 2.6, -D + 0.03], [x + 0.15, 2.6, -D + 0.03], [x + 0.15, 2.75, -D + 0.03], [x - 0.15, 2.75, -D + 0.03], [0, 0, 1], [0.35, 0.95, 0.55]);
+      elevators.push({
+        ...toWorld(x, -D + 0.85),
+        label: sd < 0 ? 'ELEVATOR — ROOFTOP HELIPAD' : 'ELEVATOR — GROUND LOBBY',
+        targetFloor: sd < 0 ? 2 : 0,
+        floors,
+        currentFloor: 1,
+        roofY,
+      });
     }
-    box(-W + 0.5, -D + 1.65, 0, 1.5, 0.34, 0.48, C.red);
-    if (canPlace(W - 0.55, -D + 1.55, 0.36, 0.36, 0.05)) {
-      for (let t = 0; t < 3; t++) stuff.prism(W - 0.55, -D + 1.55, t * 0.26, (t + 1) * 0.26, 0.34, 8, C.black);
-      solid(W - 0.55, -D + 1.55, 0.36, 0.36, 0.8);
+    // Executive desk facing the panoramic +Z window
+    if (box(0, D - 2.2, 0, 0.82, 1.35, 0.52, C.darkWood)) {
+      stuff.box(0.45, D - 2.2, 0.82, 1.24, 0.28, 0.12, 0, C.black);
+      glow.face([0.22, 0.90, D - 2.34], [0.68, 0.90, D - 2.34], [0.68, 1.18, D - 2.34], [0.22, 1.18, D - 2.34], [0, 0, -1], [0.42, 0.78, 0.98]);
+      keeper = { x: 0, z: D - 1.35, yaw: 0, look: (door.id || 1) * 3 + 7 };
     }
-    box(W - 0.38, 0.2, 0, 1.6, 0.28, 0.82, C.darkMetal);
-    keeper = { x: -0.2, z: -D + 1.45, yaw: Math.PI, look: (door.id || 1) * 3 + 4 };
-  } else if (kind === 'diner' || kind === 'cafe' || kind === 'bar') {
-    const cz = -D + 1.85;
-    const counterHW = Math.max(1.2, W - 1.2);
-    if (canPlace(0, cz, counterHW, 0.46, 0.04)) {
-      stuff.box(0, cz, 0, 1.05, counterHW - 0.08, 0.4, 0, kind === 'bar' ? C.darkWood : C.cream);
-      stuff.box(0, cz, 1.05, 1.1, counterHW, 0.46, 0, kind === 'bar' ? C.counter : C.red);
-      solid(0, cz, counterHW, 0.46, 1.1);
+    // Conference table on +X side with seated executives
+    if (box(W - 2.1, 0.2, 0, 0.78, 0.85, 1.45, C.marble)) {
+      const c1 = chair(W - 3.15, -0.35, C.black, -Math.PI / 2);
+      chair(W - 3.15, 0.75, C.black, -Math.PI / 2);
+      if (c1) patrons.push({ ...toWorld(W - 3.15, -0.35), yaw: -Math.PI / 2 + yaw, look: (door.id || 1) * 11 + 2, seated: true });
     }
-    for (let x = -W + 1.7; x < W - 1.4; x += 1.1) {
-      if (canPlace(x, cz + 0.95, 0.20, 0.20, 0.04)) {
-        stuff.prism(x, cz + 0.95, 0, 0.7, 0.05, 5, C.metal);
-        stuff.prism(x, cz + 0.95, 0.7, 0.78, 0.2, 8, C.vinyl);
-        solid(x, cz + 0.95, 0.20, 0.20, 0.78);
-      }
+    // Lounge sofa on -X side
+    if (box(-W + 1.35, 0.4, 0, 0.52, 0.48, 1.25, C.sofa)) {
+      interactables.push({ type: 'bench', ...toWorld(-W + 1.35, 0.4), yaw: -Math.PI / 2 + yaw, label: 'EXECUTIVE LOUNGE' });
     }
-    box(0, -D + 0.32, 0, kind === 'bar' ? 2.2 : 1.2, W - 0.45, 0.28, C.darkWood);
-    if (kind === 'bar') for (let x = -W + 0.8; x < W - 0.6; x += 0.25) stuff.prism(x, -D + 0.35, 1.25, 1.55 + rng() * 0.15, 0.05, 5, [0.2 + rng() * 0.4, 0.4 + rng() * 0.3, 0.2]);
-    else glow.face([-1, 1.4, -D + 0.62], [1, 1.4, -D + 0.62], [1, 2.2, -D + 0.62], [-1, 2.2, -D + 0.62], [0, 0, 1], [1, 0.92, 0.7]);
-    keeper = { x: Math.max(-W + 1.2, Math.min(W - 1.2, rng() * 2 - 1)), z: cz - 0.85, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
-    for (let x = -W + 1.6; x < W - 1.2; x += 2.6) for (let z = cz + 2.4; z < D - 1.6; z += 2.3) {
-      if (Math.abs(x) < 1.3 && z > D - 3) continue;
-      if (table(x, z, 0.44, kind === 'diner' ? C.white : C.darkWood)) {
-        const c1 = chair(x - 0.75, z, kind === 'diner' ? C.vinyl : C.counter, -Math.PI / 2);
-        chair(x + 0.75, z, kind === 'diner' ? C.vinyl : C.counter, Math.PI / 2);
-        // PROP-66: Seated patron at up to 3 tables
-        if (c1 && patrons.length < 3 && rng() < 0.75) {
-          patrons.push({ ...toWorld(x - 0.75, z), yaw: -Math.PI / 2 + yaw, look: (door.id || 1) * 7 + patrons.length + 3, seated: true });
-        }
-      }
-    }
-    // Guarantee at least 2 patrons in diner/bar/cafe if room has space
-    const fallbackSpots = [[0.9, cz + 1.55], [-0.9, cz + 1.55], [1.4, D - 2.2], [-1.4, D - 2.2]];
-    for (let fi = 0; fi < fallbackSpots.length && patrons.length < 2; fi++) {
-      const [fx, fz] = fallbackSpots[fi];
-      if (Math.abs(fx) < W - 0.6 && fz > cz + 1.1 && fz < D - 1.4 && canPlace(fx, fz, 0.34, 0.34, 0.06)) {
-        patrons.push({ ...toWorld(fx, fz), yaw: yaw, look: (door.id || 1) * 7 + 9 + fi, seated: false });
-        solid(fx, fz, 0.32, 0.32, 1.7, 'patron');
-      }
-    }
-  } else if (kind === 'barber') {
-    for (let z = -D + 1.5, k = 0; z < D - 2; z += 1.9, k++) {
-      if (canPlace(-W + 1.2, z, 0.35, 0.35, 0.05)) {
-        stuff.prism(-W + 1.2, z, 0, 0.5, 0.25, 6, C.metal);
-        stuff.box(-W + 1.2, z, 0.5, 0.62, 0.32, 0.32, 0, C.vinyl);
-        stuff.box(-W + 1.2 - 0.3, z, 0.62, 1.3, 0.06, 0.3, 0, C.vinyl);
-        solid(-W + 1.2, z, 0.35, 0.35, 1.3);
-        glow.face([-W + 0.02, 1.1, z - 0.6], [-W + 0.02, 1.1, z + 0.6], [-W + 0.02, 2.0, z + 0.6], [-W + 0.02, 2.0, z - 0.6], [1, 0, 0], [0.75, 0.82, 0.86]);
-        stuff.box(-W + 0.3, z, 0.9, 1.0, 0.25, 0.6, 0, C.white);
-        if (k === 0) keeper = { x: -W + 2.05, z: z + 0.55, yaw: -Math.PI / 2, look: (door.id || 1) * 3 + 1 };
-      }
-    }
-    for (let z = -D + 1.2; z < D - 2; z += 0.9) chair(W - 0.52, z, C.blue, Math.PI / 2);
-  } else if (kind === 'laundry') {
-    for (let z = -D + 0.95; z < D - 1.5; z += 0.96) for (const sd of [-1, 1]) {
-      const x = sd * (W - 0.46);
-      if (box(x, z, 0, 0.9, 0.40, 0.40, C.white)) {
-        glow.face([x - sd * 0.41, 0.25, z - 0.18], [x - sd * 0.41, 0.25, z + 0.18], [x - sd * 0.41, 0.6, z + 0.18], [x - sd * 0.41, 0.6, z - 0.18], [-sd, 0, 0], [0.55, 0.65, 0.8]);
-        if (sd > 0) stuff.box(x, z, 0.9, 1.8, 0.40, 0.40, 0, C.cream);
-      }
-    }
-    // Center folding table sized strictly to avoid overlapping washer rows or waiting chairs
-    const foldHZ = Math.max(0.65, Math.min(D * 0.34, D - 2.4));
-    box(0, -0.6, 0, 0.9, Math.min(0.55, Math.max(0.35, W - 1.8)), foldHZ, C.darkWood);
-    keeper = null;
-    if (W > 3.6) {
-      for (let z = D - 2.5; z > D - 3.9; z -= 0.72) chair(0, z, C.blue, 0);
-    }
-  } else if (kind === 'home') {
-    // PROP-66: Multi-room home layout (living room, kitchen, and partitioned bedroom nook)
-    const rug = [0.55, 0.22, 0.2], sx = W - 0.6;
-    stuff.box(W * 0.42, 0.1, 0.002, 0.01, Math.min(1.2, W * 0.35), 1.1, 0, rug);
-    if (canPlace(sx, 0.2, 0.48, 1.15, 0.04)) {
-      stuff.box(sx, 0.2, 0, 0.45, 0.45, 1.05, 0, C.sofa);
-      stuff.box(W - 0.16, 0.2, 0.45, 0.95, 0.12, 1.05, 0, C.sofa);
-      for (const sg of [-1, 1]) stuff.box(sx, 0.2 + sg * 1.1, 0, 0.65, 0.46, 0.14, 0, C.sofa);
-      solid(sx, 0.2, 0.48, 1.18, 0.95);
-    }
-    box(W - 1.75, 0.2, 0, 0.42, 0.32, 0.56, C.darkWood);
-    const tx = Math.max(-W + 0.55, W - 3.3);
-    if (canPlace(tx, 0.2, 0.30, 0.68, 0.04)) {
-      stuff.box(tx, 0.2, 0, 0.6, 0.25, 0.68, 0, C.darkWood);
-      stuff.box(tx, 0.2, 0.6, 1.15, 0.28, 0.45, 0, C.black);
-      solid(tx, 0.2, 0.30, 0.68, 1.15);
-      glow.face([tx + 0.31, 0.66, 0.58], [tx + 0.31, 0.66, -0.18], [tx + 0.31, 1.08, -0.18], [tx + 0.31, 1.08, 0.58], [1, 0, 0], [0.45, 0.6, 0.75]);
-    }
-    const kw = Math.min(2.2, W - 1.1);
-    if (canPlace(-W + 0.4 + kw, -D + 0.38, kw, 0.34, 0.04)) {
-      stuff.box(-W + 0.4 + kw, -D + 0.38, 0, 0.9, kw, 0.32, 0, C.white);
-      stuff.box(-W + 0.4 + kw, -D + 0.38, 0.9, 0.95, kw, 0.34, 0, C.darkMetal);
-      solid(-W + 0.4 + kw, -D + 0.38, kw, 0.34, 0.95);
-    }
-    box(-W + 0.45, -D + 1.45, 0, 1.9, 0.38, 0.34, C.white); // fridge
-    if (box(-W + 0.34, 0.7, 0, 1.9, 0.28, 0.85, C.darkWood)) {
-      for (let k = 0; k < 18; k++) stuff.box(-W + 0.64, 0.0 + (k % 9) * 0.16, 0.4 + Math.floor(k / 9) * 0.55, 0.65 + Math.floor(k / 9) * 0.55, 0.03, 0.06, 0, GOODS.books[k % 5]);
-    }
-    // Internal partition wall + bedroom nook in back-right corner when room is large enough
-    if (W >= 3.8 && D >= 3.6) {
-      box(W - 1.9, -D + 1.9, 0, H, 0.08, 1.1, tint); // bedroom partition wall with open doorway
-      if (box(W - 0.95, -D + 1.1, 0, 0.52, 0.72, 0.95, C.bed)) {
-        stuff.box(W - 0.95, -D + 0.35, 0.52, 0.68, 0.62, 0.22, 0, C.white); // pillows
-      }
-    }
-    if (canPlace(-W + 0.5, D - 0.6, 0.25, 0.25, 0.05)) {
-      stuff.prism(-W + 0.5, D - 0.6, 0, 0.4, 0.2, 6, C.counter);
-      stuff.blob(-W + 0.5, 0.7, D - 0.6, 0.35, 0.35, 0.35, C.green, 0.5, 3);
-      solid(-W + 0.5, D - 0.6, 0.25, 0.25, 1);
-    }
+    addBrowsingPatron([[-1.4, -0.8, 0], [1.2, -1.0, Math.PI / 2], [0.0, 0.5, Math.PI]], 11);
   } else {
-    // Lobby: reception desk, functional elevators (PROP-66), mailboxes, seating
+    // LAYOUT 9 — TOWER LOBBY: Reception desk, twin functional multi-floor elevators, mailboxes, lounge bench
     box(-W + 1.55, 0.5, 0, 1.05, 0.48, 1.05, C.darkWood);
     keeper = { x: -W + 0.65, z: 0.5, yaw: -Math.PI / 2, look: (door.id || 1) * 3 + 1 };
     const roofY = groundY + (b.h || 24);
@@ -629,13 +1060,20 @@ export function buildInterior(door, mats, groundY) {
     ];
     for (const sd of [-1, 1]) {
       const x = sd * 1.3;
-      stuff.box(x, -D + 0.04, 0, 2.4, 0.65, 0.04, 0, C.metal);
-      stuff.box(x, -D + 0.09, 0, 2.4, 0.015, 0.02, 0, C.darkMetal);
+      stuff.box(x, -D + 0.06, 0, 2.4, 0.65, 0.03, 0, C.metal);
+      stuff.box(x, -D + 0.125, 0, 2.4, 0.015, 0.015, 0, C.darkMetal);
       glow.face([x - 0.15, 2.6, -D + 0.03], [x + 0.15, 2.6, -D + 0.03], [x + 0.15, 2.75, -D + 0.03], [x - 0.15, 2.75, -D + 0.03], [0, 0, 1], [1, 0.7, 0.3]);
-      // Interactive elevator call panel
-      elevators.push({ ...toWorld(x, -D + 0.85), label: 'ELEVATOR', floors, currentFloor: 0, roofY });
+      // Left lift goes to PANORAMIC OFFICE, right lift goes straight to ROOFTOP HELIPAD
+      elevators.push({
+        ...toWorld(x, -D + 0.85),
+        label: sd < 0 ? 'ELEVATOR — PANORAMIC OFFICE' : 'ELEVATOR — ROOFTOP HELIPAD',
+        targetFloor: sd < 0 ? 1 : 2,
+        floors,
+        currentFloor: 0,
+        roofY,
+      });
     }
-    for (let k = 0; k < 24; k++) stuff.box(W - 0.05, -1.4 + (k % 8) * 0.32, 0.9 + Math.floor(k / 8) * 0.3, 1.15 + Math.floor(k / 8) * 0.3, 0.04, 0.14, 0, C.metal);
+    for (let k = 0; k < 24; k++) stuff.box(W - 0.065, -1.4 + (k % 8) * 0.32, 0.9 + Math.floor(k / 8) * 0.3, 1.15 + Math.floor(k / 8) * 0.3, 0.04, 0.14, 0, C.brass);
     for (const z of [D - 1.2, -D + 1.4]) {
       if (canPlace(W - 0.6, z, 0.3, 0.3, 0.05)) {
         stuff.prism(W - 0.6, z, 0, 0.5, 0.28, 6, C.counter);
@@ -643,7 +1081,10 @@ export function buildInterior(door, mats, groundY) {
         solid(W - 0.6, z, 0.3, 0.3, 1.4);
       }
     }
-    box(0, 1.1, 0, 0.45, 0.95, 0.24, C.darkWood);
+    if (box(0, 1.1, 0, 0.45, 0.95, 0.24, C.darkWood)) {
+      interactables.push({ type: 'bench', ...toWorld(0, 1.1), yaw: yaw, label: 'LOBBY BENCH' });
+    }
+    addBrowsingPatron([[1.2, 0.0, -Math.PI / 2], [0.8, -D + 1.4, 0], [W - 1.4, -0.4, Math.PI / 2]], 9);
   }
 
   // Solid collider around the keeper so the player cannot walk through them (nudge if touching furniture)
@@ -680,37 +1121,55 @@ export function buildInterior(door, mats, groundY) {
   add(stuff, mats.interiorProps || mats.props, 'furniture', true, true);
   add(glow, mats.glow, 'lights', false, false);
 
-  // PROP-70: Textured exterior street-view windows (replaces flat MeshBasicMaterial)
+  // PROP-085: Parallax / exterior-snapshot window material
   let windowMat = null;
+  let windowTexInstance = null;
+  let ownsWindowTex = false;
   if (!win.empty()) {
-    const winTex = getInteriorWindowTexture();
+    if (opts && opts.exteriorTexture) {
+      windowTexInstance = opts.exteriorTexture;
+      ownsWindowTex = false;
+    } else {
+      const baseTex = getInteriorWindowTexture(isPanoramic);
+      if (baseTex && typeof baseTex.clone === 'function') {
+        windowTexInstance = baseTex.clone();
+        windowTexInstance.needsUpdate = true;
+        ownsWindowTex = true;
+      } else {
+        windowTexInstance = baseTex;
+      }
+    }
     windowMat = new THREE.MeshLambertMaterial({
-      color: 0xd8e6f4,
-      map: winTex || null,
+      color: 0xdceaf8,
+      map: windowTexInstance || null,
       emissive: 0x3a526e,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: isPanoramic ? 0.68 : 0.55,
       vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
     add(win, windowMat, 'windows', false, false);
   }
   const doorMat = kind === 'home' ? mats.doorHouse
     : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? (mats.doorGarage || mats.doorLobby)
-      : kind === 'lobby' ? mats.doorLobby
+      : (kind === 'lobby' || isPanoramic) ? mats.doorLobby
         : mats.doorShop;
   add(dr, doorMat, 'exit-door', false, true);
 
-  // PROP-65: Warm directional interior lighting + shadow-casting ceiling PointLight
-  const isWarmIntimate = kind === 'bar' || kind === 'cafe' || kind === 'home' || kind === 'diner';
-  const hemiLight = new THREE.HemisphereLight(isWarmIntimate ? 0xffe9c8 : 0xfff6e8, 0x3b332a, isWarmIntimate ? 0.46 : 0.54);
+  // PROP-088: 512x512 shadow-casting PointLight + soft HemisphereLight + warm counter accent
+  const hemiLight = new THREE.HemisphereLight(isWarmIntimate ? 0xffe6c2 : 0xf4f8ff, 0x352e28, isWarmIntimate ? 0.38 : 0.44);
   hemiLight.name = 'interior-hemi';
   group.add(hemiLight);
-  const ceilLight = new THREE.PointLight(isWarmIntimate ? 0xffe4b5 : 0xfff2dc, isWarmIntimate ? 1.12 : 1.20, isLarge ? 32 : 24);
-  ceilLight.position.set(0, H - 0.35, 0);
+
+  const ceilLight = new THREE.PointLight(isWarmIntimate ? 0xffdfb0 : 0xfff3de, isWarmIntimate ? 1.18 : 1.24, isLarge ? 30 : 22, 1.4);
+  ceilLight.position.set(0, H - 0.38, 0);
   ceilLight.castShadow = true;
   if (ceilLight.shadow) {
-    ceilLight.shadow.mapSize.width = 256;
-    ceilLight.shadow.mapSize.height = 256;
-    ceilLight.shadow.bias = -0.002;
+    ceilLight.shadow.mapSize.width = 512;
+    ceilLight.shadow.mapSize.height = 512;
+    ceilLight.shadow.bias = -0.0015;
+    if ('normalBias' in ceilLight.shadow) ceilLight.shadow.normalBias = 0.02;
     if (ceilLight.shadow.camera) {
       ceilLight.shadow.camera.near = 0.25;
       ceilLight.shadow.camera.far = isLarge ? 26 : 18;
@@ -718,17 +1177,19 @@ export function buildInterior(door, mats, groundY) {
   }
   ceilLight.name = 'interior-point';
   group.add(ceilLight);
-  const accentLight = new THREE.PointLight(0xffd89c, 0.42, 14);
-  accentLight.position.set(keeper ? keeper.x : 0, H - 0.55, keeper ? keeper.z : D * 0.35);
+
+  const accentLight = new THREE.PointLight(0xffd494, 0.45, 13, 1.5);
+  accentLight.position.set(keeper ? keeper.x : 0, H - 0.58, keeper ? keeper.z : D * 0.3);
   accentLight.name = 'interior-accent';
   group.add(accentLight);
 
-  const _winDay = new THREE.Color(0xd8e6f4);
+  const _winDay = new THREE.Color(0xdceaf8);
   const _winNight = new THREE.Color(0x283854);
   const _winEmDay = new THREE.Color(0x3a526e);
   const _winEmNight = new THREE.Color(0x0c1426);
-  const _ceilDay = new THREE.Color(isWarmIntimate ? 0xffe4b5 : 0xfff2dc);
-  const _ceilNight = new THREE.Color(isWarmIntimate ? 0xffcfa0 : 0xffe4b8);
+  const _ceilDay = new THREE.Color(isWarmIntimate ? 0xffdfb0 : 0xfff3de);
+  const _ceilNight = new THREE.Color(isWarmIntimate ? 0xffcb96 : 0xffe2b4);
+
   function setExteriorNight(night) {
     const n = Math.max(0, Math.min(1, night || 0));
     if (windowMat) {
@@ -736,9 +1197,20 @@ export function buildInterior(door, mats, groundY) {
       windowMat.emissive.copy(_winEmDay).lerp(_winEmNight, n);
     }
     ceilLight.color.copy(_ceilDay).lerp(_ceilNight, n);
-    ceilLight.intensity = (isWarmIntimate ? 1.12 : 1.20) + n * 0.16;
-    hemiLight.intensity = (isWarmIntimate ? 0.46 : 0.54) - n * 0.08;
-    accentLight.intensity = 0.40 + n * 0.20;
+    ceilLight.intensity = (isWarmIntimate ? 1.18 : 1.24) + n * 0.16;
+    hemiLight.intensity = (isWarmIntimate ? 0.38 : 0.44) - n * 0.06;
+    accentLight.intensity = 0.45 + n * 0.18;
+  }
+
+  // PROP-085: Real-time UV parallax shift on interior windows driven by camera position (zero alloc)
+  function updateWindowParallax(camPos) {
+    if (!windowTexInstance || !camPos) return;
+    const dx = camPos.x - ox, dz = camPos.z - oz;
+    const lx = dx * cs - dz * sn;
+    const lz = dx * sn + dz * cs;
+    const uShift = (lx / Math.max(2.0, W)) * 0.16;
+    const vShift = ((camPos.y - (floorY + 1.5)) * 0.04) + (lz / Math.max(2.0, D)) * 0.03;
+    windowTexInstance.offset.set(uShift, Math.max(-0.08, Math.min(0.08, vShift)));
   }
 
   const km = KEEPER_META[kind] || KEEPER_META.default;
@@ -755,18 +1227,25 @@ export function buildInterior(door, mats, groundY) {
         visitCount: 0,
       }
     : null;
-  const spawn = { ...toWorld(0, D - 1.1), yaw: yaw }; // facing into the room (-local Z)
-  const exit = toWorld(0, D - 0.3);
+
+  const spawn = isPanoramic
+    ? { ...toWorld(0, -D + 1.65), yaw: yaw + Math.PI } // facing out toward the panoramic windows (+local Z)
+    : { ...toWorld(0, D - 1.1), yaw: yaw }; // facing into the room (-local Z)
+  const exit = isPanoramic ? toWorld(1.3, -D + 0.85) : toWorld(0, D - 0.3);
   const _giIndoor = { height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: fm, grip: 1, indoor: true };
+
   return {
-    kind, group, colliders, placedAABBs, floorY, surface: fm, spawn, exit,
-    keeper: kw, patrons, elevators, label: door.label || '',
+    kind, floorIdx, group, colliders, placedAABBs, floorY, surface: fm, spawn, exit,
+    keeper: kw, patrons, elevators, interactables,
+    label: isPanoramic ? ((door.label || 'TOWER') + ' — PANORAMIC OFFICE') : (door.label || ''),
     centre: { x: ox, z: oz }, size: { W, D, H }, yaw,
     setExteriorNight,
+    updateWindowParallax,
     getGroundInfo: () => _giIndoor,
     dispose() {
       group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh && m.geometry) m.geometry.dispose(); });
       if (windowMat) windowMat.dispose();
+      if (ownsWindowTex && windowTexInstance && typeof windowTexInstance.dispose === 'function') windowTexInstance.dispose();
     },
   };
 }

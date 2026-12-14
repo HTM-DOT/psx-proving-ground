@@ -7,6 +7,11 @@ import { streetscape, serializeStreetscape, hydrateStreetscape } from './streets
 // Entry point for the open-world generator: seed handling, whole-region generation,
 // and loading it off the main thread with a per-seed session cache.
 
+/** PROP-096: Packed integer chunk key (eliminates string allocation in hot Maps/Sets). */
+export function chunkKey(cx, cz) {
+  return ((cx + 64) << 8) | (cz + 64);
+}
+
 /** Any input -> uint32 seed. Numeric strings parse, other text hashes, junk becomes 1. */
 export function normalizeSeed(v) {
   if (typeof v === 'string') {
@@ -26,9 +31,42 @@ function fnv(str, h = 2166136261) {
   return h >>> 0;
 }
 
+function parseChunkKeyStr(k) {
+  const comma = k.indexOf(',');
+  return chunkKey(Number(k.slice(0, comma)), Number(k.slice(comma + 1)));
+}
+
 function lotsFromEntries(size, entries) {
-  const map = new Map(entries);
-  return { size, get: (cx, cz) => map.get(cx + ',' + cz), keys: () => Array.from(map.keys()).sort() };
+  const byInt = new Map();
+  const strKeys = new Array(entries.length);
+  for (let i = 0; i < entries.length; i++) {
+    const k = entries[i][0];
+    strKeys[i] = k;
+    byInt.set(parseChunkKeyStr(k), entries[i][1]);
+  }
+  strKeys.sort();
+  return {
+    size,
+    get: (cx, cz) => byInt.get(((cx + 64) << 8) | (cz + 64)),
+    keys: () => strKeys.slice(),
+  };
+}
+
+function packLots(rawLots) {
+  const keys = rawLots.keys();
+  const byInt = new Map();
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const comma = k.indexOf(',');
+    const cx = Number(k.slice(0, comma));
+    const cz = Number(k.slice(comma + 1));
+    byInt.set(chunkKey(cx, cz), rawLots.get(cx, cz));
+  }
+  return {
+    size: rawLots.size,
+    get: (cx, cz) => byInt.get(((cx + 64) << 8) | (cz + 64)),
+    keys: () => keys.slice(),
+  };
 }
 
 function assemble(seed, detail, terrain, roads, lots, hash) {
@@ -39,22 +77,42 @@ function assemble(seed, detail, terrain, roads, lots, hash) {
 export function generateRegion(seed, detail) {
   const terrain = generateTerrain(seed, { res: detail === 'low' ? 384 : 512 });
   const roads = generateRoads(terrain, seed);
-  const lots = generateLots(terrain, roads, seed, detail);
+  const lots = packLots(generateLots(terrain, roads, seed, detail));
   let h = fnv(JSON.stringify(roads));
   for (let i = 0; i < terrain.heights.length; i += 97) h = fnv(terrain.heights[i].toFixed(2), h);
-  for (const k of lots.keys()) h = fnv(k + JSON.stringify(lots.get(...k.split(',').map(Number))), h);
+  const lotKeys = lots.keys();
+  for (let i = 0; i < lotKeys.length; i++) {
+    const k = lotKeys[i];
+    const comma = k.indexOf(',');
+    const cx = Number(k.slice(0, comma));
+    const cz = Number(k.slice(comma + 1));
+    h = fnv(k + JSON.stringify(lots.get(cx, cz)), h);
+  }
   return assemble(seed, detail, terrain, roads, lots, h.toString(16));
 }
 
 /** Plain, transferable form of a region (no functions). */
 export function serializeRegion(r) {
   const sc = (r.roads && r.roads.nodes && r.roads.settlements) ? serializeStreetscape(streetscape(r)) : null;
+  const rawH = r.terrain.heights;
+  const heights = (rawH instanceof Float32Array && rawH.byteOffset === 0 && rawH.byteLength === rawH.buffer.byteLength)
+    ? rawH
+    : new Float32Array(rawH);
+  const lotKeys = r.lots.keys();
+  const lots = new Array(lotKeys.length);
+  for (let i = 0; i < lotKeys.length; i++) {
+    const k = lotKeys[i];
+    const comma = k.indexOf(',');
+    const cx = Number(k.slice(0, comma));
+    const cz = Number(k.slice(comma + 1));
+    lots[i] = [k, r.lots.get(cx, cz)];
+  }
   return {
     seed: r.seed, detail: r.detail, hash: r.hash,
-    res: r.terrain.res, heights: r.terrain.heights,
+    res: r.terrain.res, heights,
     roads: r.roads,
     lotSize: r.lots.size,
-    lots: r.lots.keys().map((k) => [k, r.lots.get(...k.split(',').map(Number))]),
+    lots,
     streetscape: sc,
   };
 }

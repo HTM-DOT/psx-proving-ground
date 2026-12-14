@@ -5,8 +5,9 @@ import { resolveCameraCollision } from '../shared/camera.js';
 /**
  * PSX Cinematic Burnout-Style Crash Camera + Real-Time FLIR Infrared Thermal Vision
  * - Auto-triggers dramatic slow-motion (0.22x) low-angle orbital camera on severe impacts, car splits, or explosions
- * - Instant cancel on steering/throttle/camera/reset input, with retro PS2 letterbox bars
- * - Infrared Thermal Vision (I key) shifts world palette to cold indigo and maps engine/brakes/tires/fire heat to FLIR colors
+ * - Critically-damped spring tracking for both focus point and camera position with ground/car anti-clip guards
+ * - Instant cancel on steering/throttle/camera/reset input or when player is on foot / inside an interior
+ * - Infrared Thermal Vision (I key) shifts world palette to cold indigo and cleanly restores full palette & materials on exit
  */
 (function (root, factory) {
   const api = factory();
@@ -16,6 +17,52 @@ import { resolveCameraCollision } from '../shared/camera.js';
 })(registry, function () {
   'use strict';
 
+  const FLIR_BG_HEX = 0x070b22;
+  const FLIR_FOG_HEX = 0x090f2e;
+  const FLIR_SUN_HEX = 0x3a54c8;
+  const FLIR_HEMI_SKY_HEX = 0x283a96;
+  const FLIR_HEMI_GND_HEX = 0x10184a;
+  const FLIR_AMB_HEX = 0x182566;
+
+  /**
+   * Analytical critically-damped 3D spring step (zero heap allocation).
+   */
+  function stepCriticallyDamped3(pos, vel, tx, ty, tz, omega, dt) {
+    const exp = Math.exp(-omega * dt);
+
+    const dx = pos.x - tx;
+    const tempX = (vel.x + omega * dx) * dt;
+    pos.x = tx + (dx + tempX) * exp;
+    vel.x = (vel.x - omega * tempX) * exp;
+
+    const dy = pos.y - ty;
+    const tempY = (vel.y + omega * dy) * dt;
+    pos.y = ty + (dy + tempY) * exp;
+    vel.y = (vel.y - omega * tempY) * exp;
+
+    const dz = pos.z - tz;
+    const tempZ = (vel.z + omega * dz) * dt;
+    pos.z = tz + (dz + tempZ) * exp;
+    vel.z = (vel.z - omega * tempZ) * exp;
+  }
+
+  function evalOnFootValue(src) {
+    if (!src) return false;
+    if (typeof src === 'boolean') return src;
+    if (typeof src === 'function') {
+      try {
+        return Boolean(src());
+      } catch (_) {
+        return false;
+      }
+    }
+    if (typeof src === 'object') {
+      if (src.state && typeof src.state === 'object' && src.state.active) return true;
+      if (src.active === true || src.onFoot === true || src.indoor === true) return true;
+    }
+    return false;
+  }
+
   function createCrashCamAndThermal(hudRoot, scene, lights) {
     // --- 1. CINEMATIC CRASH CAM STATE & PS2 LETTERBOX ---
     let crashCamEnabled = true;
@@ -24,7 +71,13 @@ import { resolveCameraCollision } from '../shared/camera.js';
     let crashDuration = 2.1;
     let crashCooldown = 0;
     let crashOrbitAngle = 0;
+    let camInitialized = false;
+    let onFootProvider = null;
+
     const focusPt = { x: 0, y: 1, z: 0 };
+    const focusVel = { x: 0, y: 0, z: 0 };
+    const camPos = { x: 0, y: 2, z: 0 };
+    const camVel = { x: 0, y: 0, z: 0 };
     const _crashDesired = { x: 0, y: 2, z: 0 };
 
     // Letterbox bars + crisp PSX stamp (only visible during crash cam)
@@ -55,13 +108,59 @@ import { resolveCameraCollision } from '../shared/camera.js';
       if (botBar) botBar.classList.toggle('cc-hidden', !vis);
     }
 
-    function triggerCrash(worldPoint, reasonLabel, baseYaw) {
+    function isPlayerOnFootOrIndoor(playerSim, onFootOrOpts) {
+      if (evalOnFootValue(onFootOrOpts)) return true;
+      if (evalOnFootValue(onFootProvider)) return true;
+      if (playerSim) {
+        if (playerSim.onFoot === true || playerSim.indoor === true) return true;
+        if (playerSim._telScratch && (playerSim._telScratch.onFoot === true || playerSim._telScratch.indoor === true)) {
+          return true;
+        }
+      }
+      if (registry) {
+        if (registry.onFoot && registry.onFoot.state && registry.onFoot.state.active) return true;
+        if (registry.interior) return true;
+      }
+      if (typeof document !== 'undefined' && document.body && document.body.classList) {
+        if (document.body.classList.contains('on-foot')) return true;
+      }
+      if (typeof window !== 'undefined' && window.__PSX__) {
+        if (typeof window.__PSX__.getOnFoot === 'function') {
+          const of = window.__PSX__.getOnFoot();
+          if (of && of.state && of.state.active) return true;
+        }
+        if (typeof window.__PSX__.getInterior === 'function' && window.__PSX__.getInterior()) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function sampleGroundY(track, x, z, fallbackY) {
+      if (track && typeof track.getGroundInfo === 'function') {
+        const gi = track.getGroundInfo(x, z);
+        if (gi && Number.isFinite(gi.height)) return gi.height;
+      }
+      return fallbackY;
+    }
+
+    function triggerCrash(worldPoint, reasonLabel, baseYaw, onFootOrOpts) {
       if (!crashCamEnabled || crashCooldown > 0) return false;
+      if (isPlayerOnFootOrIndoor(null, onFootOrOpts)) return false;
+
       crashActive = true;
       crashTimer = 0;
       crashDuration = reasonLabel === 'CAR SPLIT' || reasonLabel === 'EXPLOSION' ? 2.6 : 1.95;
       crashCooldown = 5.5;
-      crashOrbitAngle = (baseYaw || 0) + 0.85;
+      crashOrbitAngle = (Number.isFinite(baseYaw) ? baseYaw : 0) + 0.85;
+      camInitialized = false;
+      focusVel.x = 0;
+      focusVel.y = 0;
+      focusVel.z = 0;
+      camVel.x = 0;
+      camVel.y = 0;
+      camVel.z = 0;
+
       if (worldPoint) {
         focusPt.x = Number.isFinite(worldPoint.x) ? worldPoint.x : 0;
         focusPt.y = Number.isFinite(worldPoint.y) ? worldPoint.y : 1.0;
@@ -78,36 +177,129 @@ import { resolveCameraCollision } from '../shared/camera.js';
       if (!crashActive) return;
       crashActive = false;
       crashTimer = 0;
+      camInitialized = false;
+      focusVel.x = 0;
+      focusVel.y = 0;
+      focusVel.z = 0;
+      camVel.x = 0;
+      camVel.y = 0;
+      camVel.z = 0;
       setBarsVisible(false);
     }
 
-    function stepCrashCam(realDt, playerSim, camera, track) {
-      if (crashCooldown > 0) crashCooldown = Math.max(0, crashCooldown - realDt);
+    function stepCrashCam(realDt, playerSim, camera, track, onFootOrOpts) {
+      const dt = clamp(Number.isFinite(realDt) ? realDt : 0, 0, 0.1);
+      if (crashCooldown > 0) crashCooldown = Math.max(0, crashCooldown - dt);
+
+      if (isPlayerOnFootOrIndoor(playerSim, onFootOrOpts)) {
+        if (crashActive) cancelCrash();
+        return 1.0;
+      }
+
       if (!crashActive) return 1.0;
 
-      crashTimer += realDt;
+      crashTimer += dt;
       if (crashTimer >= crashDuration) {
         cancelCrash();
         return 1.0;
       }
 
-      // Smoothly track moving wreckage while orbiting low and dramatic
-      if (playerSim && playerSim.pos) {
-        const alpha = Math.min(1, realDt * 4.0);
-        focusPt.x += (playerSim.pos.x - focusPt.x) * alpha;
-        focusPt.y += (playerSim.pos.y + 0.35 - focusPt.y) * alpha;
-        focusPt.z += (playerSim.pos.z - focusPt.z) * alpha;
+      // Compute vehicle speed & bounding radius for speed-adaptive critical damping and car keep-out
+      let speedMs = 0;
+      let carRadius = 2.45;
+      let carHalfHeight = 0.72;
+      if (playerSim) {
+        if (playerSim.vel) {
+          speedMs = Math.hypot(playerSim.vel.x || 0, playerSim.vel.z || 0);
+        }
+        if (playerSim.spec) {
+          const hw = Number.isFinite(playerSim.spec.halfWidth) ? playerSim.spec.halfWidth : 0.9;
+          const hl = Number.isFinite(playerSim.spec.halfLength) ? playerSim.spec.halfLength : 2.28;
+          carRadius = Math.hypot(hw, hl);
+          carHalfHeight = Number.isFinite(playerSim.spec.halfHeight) ? playerSim.spec.halfHeight : 0.72;
+        }
       }
-      crashOrbitAngle += realDt * 0.65;
-      const dist = 5.4 + Math.sin(crashTimer * 1.2) * 0.6;
+
+      // Critically-damped focus tracking scaled by vehicle speed so violent launches never lose the car
+      if (playerSim && playerSim.pos && dt > 0) {
+        const omegaFocus = clamp(6.5 + speedMs * 0.45, 6.5, 22.0);
+        const targetFx = Number.isFinite(playerSim.pos.x) ? playerSim.pos.x : focusPt.x;
+        const targetFy = (Number.isFinite(playerSim.pos.y) ? playerSim.pos.y : focusPt.y) + 0.35;
+        const targetFz = Number.isFinite(playerSim.pos.z) ? playerSim.pos.z : focusPt.z;
+        stepCriticallyDamped3(focusPt, focusVel, targetFx, targetFy, targetFz, omegaFocus, dt);
+      }
+
+      crashOrbitAngle += dt * 0.65;
+      const baseOrbitDist = Math.max(carRadius + 1.85, 5.4);
+      const dist = baseOrbitDist + Math.sin(crashTimer * 1.2) * 0.6;
+
       if (camera && camera.position && camera.lookAt) {
         _crashDesired.x = focusPt.x + Math.sin(crashOrbitAngle) * dist;
-        _crashDesired.y = Math.max(1.1, focusPt.y + 1.55);
         _crashDesired.z = focusPt.z + Math.cos(crashOrbitAngle) * dist;
+        const desiredGndY = sampleGroundY(track, _crashDesired.x, _crashDesired.z, focusPt.y - carHalfHeight);
+        _crashDesired.y = Math.max(desiredGndY + 0.95, focusPt.y + 1.55);
+
         if (track) {
           resolveCameraCollision(focusPt, _crashDesired, track, { minClearance: 0.65, keepOut: 1.8 });
         }
-        camera.position.set(_crashDesired.x, _crashDesired.y, _crashDesired.z);
+
+        if (!camInitialized) {
+          const cx = camera.position.x;
+          const cy = camera.position.y;
+          const cz = camera.position.z;
+          const startDist = (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cz))
+            ? Math.hypot(cx - focusPt.x, cy - focusPt.y, cz - focusPt.z)
+            : Infinity;
+          if (startDist < 40.0) {
+            camPos.x = cx;
+            camPos.y = cy;
+            camPos.z = cz;
+          } else {
+            camPos.x = _crashDesired.x;
+            camPos.y = _crashDesired.y;
+            camPos.z = _crashDesired.z;
+          }
+          camVel.x = 0;
+          camVel.y = 0;
+          camVel.z = 0;
+          camInitialized = true;
+        }
+
+        if (dt > 0) {
+          const omegaCam = clamp(8.0 + speedMs * 0.25, 8.0, 18.0);
+          stepCriticallyDamped3(
+            camPos, camVel,
+            _crashDesired.x, _crashDesired.y, _crashDesired.z,
+            omegaCam, dt
+          );
+        }
+
+        // Prevent damped trajectory from clipping into terrain or vehicle geometry
+        const camGndY = sampleGroundY(track, camPos.x, camPos.z, desiredGndY);
+        if (camPos.y < camGndY + 0.65) {
+          camPos.y = camGndY + 0.65;
+          if (camVel.y < 0) camVel.y = 0;
+        }
+
+        if (playerSim && playerSim.pos) {
+          const minCarKeepOut = Math.max(2.4, carRadius + 0.65);
+          const ox = camPos.x - playerSim.pos.x;
+          const oz = camPos.z - playerSim.pos.z;
+          const hDist = Math.hypot(ox, oz);
+          const vDiff = camPos.y - playerSim.pos.y;
+          if (hDist < minCarKeepOut && vDiff < carHalfHeight + 0.9) {
+            if (hDist > 1e-4) {
+              const push = minCarKeepOut / hDist;
+              camPos.x = playerSim.pos.x + ox * push;
+              camPos.z = playerSim.pos.z + oz * push;
+            } else {
+              camPos.x = playerSim.pos.x + Math.sin(crashOrbitAngle) * minCarKeepOut;
+              camPos.z = playerSim.pos.z + Math.cos(crashOrbitAngle) * minCarKeepOut;
+            }
+          }
+        }
+
+        camera.position.set(camPos.x, camPos.y, camPos.z);
         camera.lookAt(focusPt.x, focusPt.y, focusPt.z);
       }
 
@@ -120,58 +312,209 @@ import { resolveCameraCollision } from '../shared/camera.js';
     let thermalActive = false;
     let savedBgHex = null;
     let savedFogHex = null;
+    let savedFogNear = null;
+    let savedFogFar = null;
+    let savedFogDensity = null;
     let savedSunHex = null;
+    let savedSunIntensity = null;
     let savedHemiSky = null;
     let savedHemiGnd = null;
+    let savedHemiIntensity = null;
+    let savedAmbHex = null;
+    let savedAmbIntensity = null;
 
-    function applyThermalScene(on) {
+    const activeThermalVisuals = new Set();
+    const savedMaterials = new Map();
+
+    function captureOriginalPalette(forceUpdate) {
+      if (!scene) return;
+      if (scene.background && scene.background.getHex) {
+        const curBg = scene.background.getHex();
+        if ((savedBgHex === null || forceUpdate) && curBg !== FLIR_BG_HEX) {
+          savedBgHex = curBg;
+        }
+      }
+      if (scene.fog) {
+        if (scene.fog.color && scene.fog.color.getHex) {
+          const curFog = scene.fog.color.getHex();
+          if ((savedFogHex === null || forceUpdate) && curFog !== FLIR_FOG_HEX) {
+            savedFogHex = curFog;
+          }
+        }
+        if (Number.isFinite(scene.fog.near) && (savedFogNear === null || forceUpdate)) {
+          savedFogNear = scene.fog.near;
+        }
+        if (Number.isFinite(scene.fog.far) && (savedFogFar === null || forceUpdate)) {
+          savedFogFar = scene.fog.far;
+        }
+        if (Number.isFinite(scene.fog.density) && (savedFogDensity === null || forceUpdate)) {
+          savedFogDensity = scene.fog.density;
+        }
+      }
+      if (lights) {
+        if (lights.sun) {
+          if (lights.sun.color && lights.sun.color.getHex) {
+            const curSun = lights.sun.color.getHex();
+            if ((savedSunHex === null || forceUpdate) && curSun !== FLIR_SUN_HEX) {
+              savedSunHex = curSun;
+            }
+          }
+          if (Number.isFinite(lights.sun.intensity) && (savedSunIntensity === null || forceUpdate)) {
+            savedSunIntensity = lights.sun.intensity;
+          }
+        }
+        if (lights.hemi) {
+          if (lights.hemi.color && lights.hemi.color.getHex) {
+            const curHemiSky = lights.hemi.color.getHex();
+            if ((savedHemiSky === null || forceUpdate) && curHemiSky !== FLIR_HEMI_SKY_HEX) {
+              savedHemiSky = curHemiSky;
+            }
+          }
+          if (lights.hemi.groundColor && lights.hemi.groundColor.getHex) {
+            const curHemiGnd = lights.hemi.groundColor.getHex();
+            if ((savedHemiGnd === null || forceUpdate) && curHemiGnd !== FLIR_HEMI_GND_HEX) {
+              savedHemiGnd = curHemiGnd;
+            }
+          } else if (savedHemiGnd === null) {
+            savedHemiGnd = 0x222222;
+          }
+          if (Number.isFinite(lights.hemi.intensity) && (savedHemiIntensity === null || forceUpdate)) {
+            savedHemiIntensity = lights.hemi.intensity;
+          }
+        }
+        if (lights.ambient) {
+          if (lights.ambient.color && lights.ambient.color.getHex) {
+            const curAmb = lights.ambient.color.getHex();
+            if ((savedAmbHex === null || forceUpdate) && curAmb !== FLIR_AMB_HEX) {
+              savedAmbHex = curAmb;
+            }
+          }
+          if (Number.isFinite(lights.ambient.intensity) && (savedAmbIntensity === null || forceUpdate)) {
+            savedAmbIntensity = lights.ambient.intensity;
+          }
+        }
+      }
+    }
+
+    function restoreSavedMaterials() {
+      if (savedMaterials.size === 0) return;
+      savedMaterials.forEach(function (snap, mat) {
+        if (!mat) return;
+        if (snap.colorHex !== null && mat.color && mat.color.setHex) {
+          mat.color.setHex(snap.colorHex);
+        }
+        if (snap.emissiveHex !== null && mat.emissive && mat.emissive.setHex) {
+          mat.emissive.setHex(snap.emissiveHex);
+        }
+        if (snap.emissiveIntensity !== null && Number.isFinite(snap.emissiveIntensity)) {
+          mat.emissiveIntensity = snap.emissiveIntensity;
+        }
+      });
+      savedMaterials.clear();
+    }
+
+    function applyThermalScene(on, forceRecapture) {
       if (!scene) return;
       if (on) {
-        if (savedBgHex === null && scene.background && scene.background.getHex) {
-          savedBgHex = scene.background.getHex();
+        captureOriginalPalette(Boolean(forceRecapture));
+        if (scene.background && scene.background.setHex) scene.background.setHex(FLIR_BG_HEX);
+        if (scene.fog && scene.fog.color && scene.fog.color.setHex) scene.fog.color.setHex(FLIR_FOG_HEX);
+        if (lights && lights.sun && lights.sun.color && lights.sun.color.setHex) lights.sun.color.setHex(FLIR_SUN_HEX);
+        if (lights && lights.hemi && lights.hemi.color && lights.hemi.color.setHex) {
+          lights.hemi.color.setHex(FLIR_HEMI_SKY_HEX);
+          if (lights.hemi.groundColor && lights.hemi.groundColor.setHex) {
+            lights.hemi.groundColor.setHex(FLIR_HEMI_GND_HEX);
+          }
         }
-        if (savedFogHex === null && scene.fog && scene.fog.color && scene.fog.color.getHex) {
-          savedFogHex = scene.fog.color.getHex();
-        }
-        if (lights && lights.sun && savedSunHex === null && lights.sun.color) {
-          savedSunHex = lights.sun.color.getHex();
-        }
-        if (lights && lights.hemi && savedHemiSky === null && lights.hemi.color) {
-          savedHemiSky = lights.hemi.color.getHex();
-          savedHemiGnd = lights.hemi.groundColor ? lights.hemi.groundColor.getHex() : 0x222222;
-        }
-        if (scene.background && scene.background.setHex) scene.background.setHex(0x070b22);
-        if (scene.fog && scene.fog.color && scene.fog.color.setHex) scene.fog.color.setHex(0x090f2e);
-        if (lights && lights.sun && lights.sun.color) lights.sun.color.setHex(0x3a54c8);
-        if (lights && lights.hemi && lights.hemi.color) {
-          lights.hemi.color.setHex(0x283a96);
-          if (lights.hemi.groundColor) lights.hemi.groundColor.setHex(0x10184a);
+        if (lights && lights.ambient && lights.ambient.color && lights.ambient.color.setHex) {
+          lights.ambient.color.setHex(FLIR_AMB_HEX);
         }
       } else {
-        if (savedBgHex !== null && scene.background && scene.background.setHex) scene.background.setHex(savedBgHex);
-        if (savedFogHex !== null && scene.fog && scene.fog.color && scene.fog.color.setHex) scene.fog.color.setHex(savedFogHex);
-        if (savedSunHex !== null && lights && lights.sun && lights.sun.color) lights.sun.color.setHex(savedSunHex);
-        if (savedHemiSky !== null && lights && lights.hemi && lights.hemi.color) {
-          lights.hemi.color.setHex(savedHemiSky);
-          if (lights.hemi.groundColor && savedHemiGnd !== null) lights.hemi.groundColor.setHex(savedHemiGnd);
+        if (savedBgHex !== null && scene.background && scene.background.setHex) {
+          scene.background.setHex(savedBgHex);
         }
+        if (scene.fog) {
+          if (savedFogHex !== null && scene.fog.color && scene.fog.color.setHex) {
+            scene.fog.color.setHex(savedFogHex);
+          }
+          if (savedFogNear !== null && Number.isFinite(scene.fog.near)) scene.fog.near = savedFogNear;
+          if (savedFogFar !== null && Number.isFinite(scene.fog.far)) scene.fog.far = savedFogFar;
+          if (savedFogDensity !== null && Number.isFinite(scene.fog.density)) scene.fog.density = savedFogDensity;
+        }
+        if (lights) {
+          if (lights.sun) {
+            if (savedSunHex !== null && lights.sun.color && lights.sun.color.setHex) {
+              lights.sun.color.setHex(savedSunHex);
+            }
+            if (savedSunIntensity !== null && Number.isFinite(lights.sun.intensity)) {
+              lights.sun.intensity = savedSunIntensity;
+            }
+          }
+          if (lights.hemi) {
+            if (savedHemiSky !== null && lights.hemi.color && lights.hemi.color.setHex) {
+              lights.hemi.color.setHex(savedHemiSky);
+            }
+            if (savedHemiGnd !== null && lights.hemi.groundColor && lights.hemi.groundColor.setHex) {
+              lights.hemi.groundColor.setHex(savedHemiGnd);
+            }
+            if (savedHemiIntensity !== null && Number.isFinite(lights.hemi.intensity)) {
+              lights.hemi.intensity = savedHemiIntensity;
+            }
+          }
+          if (lights.ambient) {
+            if (savedAmbHex !== null && lights.ambient.color && lights.ambient.color.setHex) {
+              lights.ambient.color.setHex(savedAmbHex);
+            }
+            if (savedAmbIntensity !== null && Number.isFinite(lights.ambient.intensity)) {
+              lights.ambient.intensity = savedAmbIntensity;
+            }
+          }
+        }
+        restoreSavedMaterials();
         savedBgHex = null;
         savedFogHex = null;
+        savedFogNear = null;
+        savedFogFar = null;
+        savedFogDensity = null;
         savedSunHex = null;
+        savedSunIntensity = null;
         savedHemiSky = null;
         savedHemiGnd = null;
+        savedHemiIntensity = null;
+        savedAmbHex = null;
+        savedAmbIntensity = null;
       }
     }
 
     function setThermalVision(on, allSims) {
       thermalActive = !!on;
-      applyThermalScene(thermalActive);
+      applyThermalScene(thermalActive, false);
       if (thermalOverlay) thermalOverlay.classList.toggle('flir-hidden', !thermalActive);
-      if (allSims) {
-        for (let i = 0; i < allSims.length; i++) {
-          const vis = allSims[i] && allSims[i].visuals;
+
+      if (thermalActive) {
+        if (allSims) {
+          for (let i = 0; i < allSims.length; i++) {
+            const vis = allSims[i] && allSims[i].visuals;
+            if (vis && typeof vis.setThermalVision === 'function') {
+              vis.setThermalVision(true);
+              activeThermalVisuals.add(vis);
+            }
+          }
+        }
+      } else {
+        // Restore every previously tinted vehicle visual even if absent from current allSims
+        activeThermalVisuals.forEach(function (vis) {
           if (vis && typeof vis.setThermalVision === 'function') {
-            vis.setThermalVision(thermalActive);
+            vis.setThermalVision(false);
+          }
+        });
+        activeThermalVisuals.clear();
+        if (allSims) {
+          for (let i = 0; i < allSims.length; i++) {
+            const vis = allSims[i] && allSims[i].visuals;
+            if (vis && typeof vis.setThermalVision === 'function') {
+              vis.setThermalVision(false);
+            }
           }
         }
       }
@@ -184,17 +527,14 @@ import { resolveCameraCollision } from '../shared/camera.js';
 
     function refreshThermalAfterWeather(allSims) {
       if (!thermalActive) return;
-      savedBgHex = null;
-      savedFogHex = null;
-      savedSunHex = null;
-      savedHemiSky = null;
-      savedHemiGnd = null;
-      applyThermalScene(true);
+      // Re-capture updated weather palette (ignoring FLIR hex values) before re-applying FLIR tint
+      applyThermalScene(true, true);
       if (allSims) {
         for (let i = 0; i < allSims.length; i++) {
           const vis = allSims[i] && allSims[i].visuals;
           if (vis && typeof vis.setThermalVision === 'function') {
             vis.setThermalVision(true);
+            activeThermalVisuals.add(vis);
           }
         }
       }
@@ -204,6 +544,8 @@ import { resolveCameraCollision } from '../shared/camera.js';
       isCrashActive: function () { return crashActive; },
       isCrashEnabled: function () { return crashCamEnabled; },
       setCrashEnabled: function (v) { crashCamEnabled = !!v; if (!crashCamEnabled) cancelCrash(); },
+      setOnFootGuard: function (provider) { onFootProvider = provider || null; },
+      setOnFootProvider: function (provider) { onFootProvider = provider || null; },
       triggerCrash: triggerCrash,
       cancelCrash: cancelCrash,
       stepCrashCam: stepCrashCam,

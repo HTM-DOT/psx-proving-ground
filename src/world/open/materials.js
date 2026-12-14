@@ -129,6 +129,182 @@ export function paintPlainAsphalt(size = 256) {
 }
 
 /**
+ * PROP-058: Standalone 256×256 local street asphalt with coherent diffuse, heightfield bump,
+ * and specular mask (aggregate grain, wheel ruts, tar cracks, and dashed yellow center line).
+ */
+export function paintLocalRoad(size = 256) {
+  const img = newImg(size, size);
+  const seed = 26;
+  weathered(img, [68, 70, 74], 0.24, 0.20, seed);
+  applyDirectionalRelief(img, 0.72, 8, 4, seed + 19);
+  const specMask = new Float32Array(size * size);
+  for (let i = 0; i < specMask.length; i++) specMask[i] = 0.20 + img.hf[i] * 0.16;
+
+  // Mineral aggregate grit
+  for (let k = 0; k < size * size / 15; k++) {
+    const x = Math.floor(hashi(k, 1, seed + 1) * size), y = Math.floor(hashi(k, 2, seed + 1) * size);
+    setPx(img, x, y, hashi(k, 3, seed + 1) > 0.38 ? [124, 124, 122] : [36, 38, 42], 0.52);
+  }
+  // Subtle wheel-rut wear tracks in both travel lanes
+  const tracks = [0.26, 0.38, 0.62, 0.74];
+  const rutHalf = Math.max(4, Math.round(size * 0.022));
+  for (let y = 0; y < size; y++) {
+    for (const tr of tracks) {
+      const cx = Math.round(tr * size);
+      for (let dx = -rutHalf; dx <= rutHalf; dx++) {
+        const fall = 1 - Math.abs(dx) / (rutHalf + 1);
+        const px = ((cx + dx) % size + size) % size;
+        setPx(img, px, y, [42, 44, 48], 0.15 * fall);
+        specMask[y * size + px] = Math.min(1, specMask[y * size + px] + 0.16 * fall);
+      }
+    }
+  }
+  // Procedural tar-sealed cracks
+  for (let c = 0; c < 8; c++) {
+    let cx = Math.floor(hashi(c, 1, seed + 31) * size);
+    let cy = Math.floor(hashi(c, 2, seed + 31) * size);
+    const steps = Math.floor(size * (0.12 + hashi(c, 3, seed + 31) * 0.20));
+    for (let s = 0; s < steps; s++) {
+      const px = ((cx % size) + size) % size;
+      const py = ((cy % size) + size) % size;
+      setPx(img, px, py, [22, 23, 26], 0.75);
+      specMask[py * size + px] = Math.min(1, specMask[py * size + px] + 0.32);
+      const r = hashi(c * 113 + s, 4, seed + 37);
+      cy += r > 0.25 ? 1 : 0;
+      cx += r < 0.34 ? -1 : (r > 0.66 ? 1 : 0);
+    }
+  }
+  // Subtle edge shoulder lines + dashed yellow center line
+  const lineW = Math.max(2, Math.round(size / 128));
+  const edgeOff = Math.max(6, Math.round(size * 0.055));
+  const white = [218, 216, 206];
+  const yellow = [220, 180, 56];
+  const paintLine = (x0, y0, w, h, col, alpha) => {
+    for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) {
+      const wear = alpha * (0.70 + 0.24 * hashi(x, y, seed + 9));
+      setPx(img, x, y, col, wear);
+      const idx = (((y % size) + size) % size) * size + (((x % size) + size) % size);
+      specMask[idx] = Math.min(1, specMask[idx] + 0.08);
+    }
+  };
+  paintLine(edgeOff, 0, lineW, size, white, 0.72);
+  paintLine(size - edgeOff - lineW, 0, lineW, size, white, 0.72);
+  const mid = Math.floor(size / 2) - (lineW >> 1);
+  const dashPeriod = Math.floor(size / 4);
+  const dashLen = Math.floor(dashPeriod * 0.45);
+  for (let y = 0; y < size; y += dashPeriod) paintLine(mid, y, lineW, dashLen, yellow, 0.88);
+  img.specMask = specMask;
+  return img;
+}
+
+/**
+ * PROP-058: Standalone 256×256 rutted gravel/dirt road texture with coherent bump heightfield.
+ */
+export function paintDirtRoad(size = 256) {
+  const img = newImg(size, size);
+  weathered(img, [164, 142, 110], 0.28, 0.22, 27);
+  applyDirectionalRelief(img, 0.85, 8, 4, 28);
+  const tracks = [0.28, 0.72];
+  const rutHalf = Math.max(8, Math.round(size * 0.055));
+  for (let y = 0; y < size; y++) {
+    for (const tr of tracks) {
+      const cx = Math.round(tr * size);
+      for (let dx = -rutHalf; dx <= rutHalf; dx++) {
+        const fall = 1 - Math.abs(dx) / (rutHalf + 1);
+        const px = ((cx + dx) % size + size) % size;
+        setPx(img, px, y, [118, 98, 72], 0.28 * fall);
+        img.hf[y * size + px] = Math.max(0, img.hf[y * size + px] - 0.18 * fall);
+      }
+    }
+  }
+  for (let k = 0; k < size * size / 18; k++) {
+    const x = Math.floor(hashi(k, 1, 29) * size), y = Math.floor(hashi(k, 2, 29) * size);
+    const c = hashi(k, 3, 29) > 0.5 ? [204, 188, 158] : [96, 80, 58];
+    setPx(img, x, y, c, 0.62);
+  }
+  return img;
+}
+
+/**
+ * PROP-060: 512×512 2×2 4-biome terrain splat atlas (each 256×256 quadrant is internally seamless):
+ *   TL (0,0) = Urban concrete/grit   | TR (1,0) = Suburban lush turf
+ *   BL (0,1) = Coastal sand & pebbles| BR (1,1) = Rural meadow / earth
+ */
+export function paintTerrainBiomeAtlas(size = 512) {
+  const q = size >> 1;
+  const img = newImg(size, size);
+  const blit = (sub, ox, oy) => {
+    for (let y = 0; y < q; y++) {
+      const srcOff = y * q * 4;
+      const dstOff = ((oy + y) * size + ox) * 4;
+      img.data.set(sub.data.subarray(srcOff, srcOff + q * 4), dstOff);
+    }
+  };
+  // TL: Urban concrete / compacted aggregate
+  const urban = newImg(q, q);
+  weathered(urban, [202, 202, 200], 0.18, 0.16, 401);
+  applyDirectionalRelief(urban, 0.58, 6, 3, 402);
+  const half = q >> 1;
+  for (let y = 0; y < q; y++) for (let x = 0; x < q; x++) {
+    if (x === 0 || y === 0 || x === half || y === half) setPx(urban, x, y, [138, 138, 136], 0.45);
+  }
+  for (let k = 0; k < q * q / 48; k++) {
+    const x = Math.floor(hashi(k, 1, 403) * q), y = Math.floor(hashi(k, 2, 403) * q);
+    setPx(urban, x, y, hashi(k, 3, 403) > 0.5 ? [232, 232, 228] : [142, 142, 140], 0.45);
+  }
+  blit(urban, 0, 0);
+
+  // TR: Suburban fine manicured turf
+  const sub = newImg(q, q);
+  weathered(sub, [206, 214, 198], 0.20, 0.14, 411);
+  applyDirectionalRelief(sub, 0.72, 8, 4, 412);
+  for (let k = 0; k < q * q / 22; k++) {
+    const x = Math.floor(hashi(k, 1, 413) * q), y = Math.floor(hashi(k, 2, 413) * q);
+    const len = 2 + Math.floor(hashi(k, 3, 413) * 3);
+    const light = hashi(k, 4, 413) > 0.48;
+    for (let j = 0; j < len; j++) setPx(sub, x, y - j, light ? [236, 242, 224] : [142, 152, 134], 0.36);
+  }
+  blit(sub, q, 0);
+
+  // BL: Coastal wind-rippled sand & coastal pebbles
+  const coast = newImg(q, q);
+  for (let y = 0; y < q; y++) {
+    for (let x = 0; x < q; x++) {
+      const n = tileFbm(x, y, q, 4, 3, 421);
+      const rip = Math.sin((y / q) * Math.PI * 2 * 10 + (n - 0.5) * 4.2) * 0.5 + 0.5;
+      const g = (hashi(x, y, 422) - 0.5) * 0.14;
+      const k = 0.86 + 0.22 * rip + g;
+      setPx(coast, x, y, shade([212, 206, 192], k));
+    }
+  }
+  applyDirectionalRelief(coast, 0.68, 6, 3, 423);
+  for (let k = 0; k < q * q / 70; k++) {
+    const x = Math.floor(hashi(k, 1, 424) * q), y = Math.floor(hashi(k, 2, 424) * q);
+    const c = hashi(k, 3, 424) > 0.5 ? [242, 238, 226] : [136, 128, 118];
+    setPx(coast, x, y, c, 0.65);
+    if (hashi(k, 4, 424) > 0.55) setPx(coast, x + 1, y, c, 0.45);
+  }
+  blit(coast, 0, q);
+
+  // BR: Rural meadow / organic soil & wild grass tufts
+  const rural = newImg(q, q);
+  weathered(rural, [202, 204, 194], 0.28, 0.18, 431);
+  applyDirectionalRelief(rural, 0.92, 6, 4, 432);
+  for (let k = 0; k < q * q / 32; k++) {
+    const x = Math.floor(hashi(k, 1, 433) * q), y = Math.floor(hashi(k, 2, 433) * q);
+    const len = 2 + Math.floor(hashi(k, 3, 433) * 3);
+    for (let j = 0; j < len; j++) setPx(rural, x, y - j, j === len - 1 ? [234, 232, 216] : [134, 136, 122], 0.42);
+  }
+  for (let k = 0; k < q * q / 85; k++) {
+    const x = Math.floor(hashi(k, 1, 434) * q), y = Math.floor(hashi(k, 2, 434) * q);
+    setPx(rural, x, y, hashi(k, 3, 434) > 0.5 ? [226, 220, 204] : [126, 118, 108], 0.60);
+  }
+  blit(rural, q, q);
+
+  return img;
+}
+
+/**
  * PROP-41: Multi-lane asphalt for avenues (256 px) and highways/rings (512×512 with 3 px = ~13 cm stripes,
  * branching tar-sealed cracks, and polished wheel-rut wear tracks).
  */
@@ -492,6 +668,8 @@ export function paintFacade(kind, size) {
   if (kind === 'office' || kind === 'office-lit') {
     const cols = 4, rows = 4;
     const cw = Math.floor(w / cols), ch = Math.floor(h / rows);
+    const specMask = new Float32Array(w * h);
+    specMask.fill(0.12);
     for (let j = 0; j < h; j += Math.max(2, Math.round(ch / 10))) rect(img, 0, j, w, 1, shade(wall, 0.90), 0.30);
     for (let row = 0; row < rows; row++) {
       const y0 = row * ch;
@@ -511,8 +689,16 @@ export function paintFacade(kind, size) {
         // Vertical center mullion + upper transom
         rect(img, x0 + padX + (winW >> 1), winY, 1, winH, rgb(c.frame));
         rect(img, x0 + padX, winY + Math.round(winH * 0.28), winW, 1, rgb(c.frame));
+        // PROP-055: High specular mask on glass panes, matte on masonry/mullions
+        const mX = x0 + padX + (winW >> 1), trY = winY + Math.round(winH * 0.28);
+        for (let sj = winY; sj < winY + winH && sj < h; sj++) {
+          for (let si = x0 + padX; si < x0 + padX + winW && si < w; si++) {
+            specMask[sj * w + si] = (si === mX || sj === trY) ? 0.18 : 0.88;
+          }
+        }
       }
     }
+    img.specMask = specMask;
     return img;
   }
 
@@ -526,6 +712,8 @@ export function paintFacade(kind, size) {
       rect(img, 0, j + Math.max(1, Math.round(boardH * 0.2)), w, 1, shade(wall, 1.10), 0.55);
     }
     if (kind === 'siding') return img;
+    const specMask = new Float32Array(w * h);
+    specMask.fill(0.10);
     const shCol = [68, 72, 76];
     for (let row = 0; row < rows; row++) {
       const y0 = row * ch;
@@ -543,8 +731,16 @@ export function paintFacade(kind, size) {
             rect(img, sx + 1, lj, Math.max(1, sw - 2), 1, shade(shCol, 0.72));
           }
         }
+        // PROP-055: High specular mask on house window panes, matte on clapboard & shutters
+        const mX = wx + (ww >> 1), mY = wy + (wh >> 1);
+        for (let sj = wy; sj < wy + wh && sj < h; sj++) {
+          for (let si = wx; si < wx + ww && si < w; si++) {
+            specMask[sj * w + si] = (si === mX || sj === mY) ? 0.16 : 0.84;
+          }
+        }
       }
     }
+    img.specMask = specMask;
     return img;
   }
 
@@ -735,10 +931,11 @@ export function paintShingles(size = 128) {
   return img;
 }
 
-/** 2x2 grid of weathered sidewalk concrete slabs (3.0 m tile at 128 px). */
-export function paintSidewalk(size = 128) {
+/** PROP-059: 2x2 grid of weathered sidewalk concrete slabs (3.0 m tile at 256×256 px). */
+export function paintSidewalk(size = 256) {
   const img = newImg(size, size);
   const half = size >> 1;
+  const jw = Math.max(1, Math.round(size / 128));
   weathered(img, [176, 174, 168], 0.18, 0.14, 41);
   const slabTone = [1.03, 0.96, 0.98, 1.02];
   for (let y = 0; y < size; y++) {
@@ -752,16 +949,21 @@ export function paintSidewalk(size = 128) {
       img.data[i + 2] = Math.min(255, img.data[i + 2] * k);
     }
   }
-  applyDirectionalRelief(img, 0.55, 5, 3, 45);
+  applyDirectionalRelief(img, 0.58, 6, 4, 45);
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-    const onJoint = (x === 0 || y === 0 || x === half || y === half);
-    const onLip = (x === 1 || y === 1 || x === half + 1 || y === half + 1);
-    if (onJoint) setPx(img, x, y, [96, 94, 90], 0.80);
-    else if (onLip) setPx(img, x, y, [206, 204, 198], 0.42);
+    const onJoint = (x < jw || y < jw || (x >= half && x < half + jw) || (y >= half && y < half + jw));
+    const onLip = (!onJoint && (x < jw * 2 || y < jw * 2 || (x >= half + jw && x < half + jw * 2) || (y >= half + jw && y < half + jw * 2)));
+    if (onJoint) {
+      setPx(img, x, y, [92, 90, 86], 0.84);
+      img.hf[y * size + x] = Math.max(0, img.hf[y * size + x] - 0.35);
+    } else if (onLip) {
+      setPx(img, x, y, [208, 206, 200], 0.44);
+    }
   }
-  for (let k = 0; k < 64; k++) {
+  const flecks = Math.round((size * size) / 220);
+  for (let k = 0; k < flecks; k++) {
     const x = Math.floor(hashi(k, 1, 42) * size), y = Math.floor(hashi(k, 2, 42) * size);
-    setPx(img, x, y, hashi(k, 3, 42) > 0.5 ? [96, 94, 90] : [214, 212, 206], 0.42);
+    setPx(img, x, y, hashi(k, 3, 42) > 0.5 ? [96, 94, 90] : [216, 214, 208], 0.44);
   }
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const n = tileFbm(x, y, size, 3, 3, 43);
@@ -1191,6 +1393,23 @@ export function paintFloor(kind, size = 128) {
     weathered(img, [92, 82, 104], 0.15, 0.22, 105);
     for (let y = 0; y < size; y += 4) for (let x = ((y / 4) % 2) * 2; x < size; x += 4) setPx(img, x, y, [120, 108, 134], 0.48);
   }
+  // PROP-055: Populate heightfield + specular mask for Phong interior floors
+  applyDirectionalRelief(img, kind === 'carpet' ? 0.52 : 0.36, 6, 3, kind === 'tile' ? 102 : kind === 'wood' ? 104 : 106);
+  if (kind === 'tile' || kind === 'wood') {
+    const specMask = new Float32Array(size * size);
+    const t = size / 4, pw = size / 8;
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (kind === 'tile') {
+          specMask[y * size + x] = (x % t === 0 || y % t === 0) ? 0.08 : 0.64;
+        } else {
+          const row = Math.floor(x / pw);
+          specMask[y * size + x] = (x % pw === 0 || (y + row * 29) % size === 0) ? 0.08 : 0.44;
+        }
+      }
+    }
+    img.specMask = specMask;
+  }
   return img;
 }
 
@@ -1222,6 +1441,8 @@ export function paintWall(size = 128) {
     const n = tileFbm(x, y, size, 3, 3, 109);
     if (n > 0.62) setPx(img, x, y, [180, 170, 150], (n - 0.62) * 0.75);
   }
+  // PROP-057: Directional relief heightfield for interior plaster & dado rail bumpMap
+  applyDirectionalRelief(img, 0.35, 6, 3, 111);
   return img;
 }
 
@@ -1361,21 +1582,30 @@ function mapsFromHeightfield(img, opts = {}) {
   };
 }
 
-/** PROP-57: 2x2 consolidated door atlas (TL=shop, TR=house, BL=lobby, BR=garage) -> 1 draw call per chunk. */
-function paintDoorAtlas() {
-  const S = 128;
-  const img = newImg(S * 2, S * 2);
+/** PROP-056: 256×512 2×2 door atlas (128×256 native-aspect cells with 2 px edge-extruded gutter for clean mipmaps). */
+export function paintDoorAtlas() {
+  const CW = 128, CH = 256, PAD = 2;
+  const IW = CW - PAD * 2, IH = CH - PAD * 2;
+  const AW = CW * 2, AH = CH * 2;
+  const img = newImg(AW, AH);
   const cells = [
-    [paintDoor('shop', S, S), 0, 0],
-    [paintDoor('house', S, S), S, 0],
-    [paintDoor('lobby', S, S), 0, S],
-    [paintDoor('garage', S, S), S, S],
+    [paintDoor('shop', IW, IH), 0, 0],
+    [paintDoor('house', IW, IH), CW, 0],
+    [paintDoor('lobby', IW, IH), 0, CH],
+    [paintDoor('garage', IW, IH), CW, CH],
   ];
   for (const [sub, ox, oy] of cells) {
-    for (let y = 0; y < S; y++) {
-      const srcOff = y * S * 4;
-      const dstOff = ((oy + y) * (S * 2) + ox) * 4;
-      img.data.set(sub.data.subarray(srcOff, srcOff + S * 4), dstOff);
+    for (let cy = 0; cy < CH; cy++) {
+      const sy = Math.max(0, Math.min(IH - 1, cy - PAD));
+      for (let cx = 0; cx < CW; cx++) {
+        const sx = Math.max(0, Math.min(IW - 1, cx - PAD));
+        const srcOff = (sy * IW + sx) * 4;
+        const dstOff = ((oy + cy) * AW + (ox + cx)) * 4;
+        img.data[dstOff] = sub.data[srcOff];
+        img.data[dstOff + 1] = sub.data[srcOff + 1];
+        img.data[dstOff + 2] = sub.data[srcOff + 2];
+        img.data[dstOff + 3] = 255;
+      }
     }
   }
   return img;
@@ -1390,18 +1620,35 @@ export function createOpenMaterials(tf) {
   const sidingImg = paintFacade('siding');
   const metalImg = paintFacade('metal');
   const woodImg = paintFacade('wood');
+  const groundImg = paintGround(256);
+  const biomeAtlasImg = paintTerrainBiomeAtlas(512);
+  const localRoadImg = paintLocalRoad(256);
+  const dirtRoadImg = paintDirtRoad(256);
   const concreteImg = paintConcrete(128);
   const roofImg = paintRoof(128);
   const shinglesImg = paintShingles(128);
-  const sidewalkImg = paintSidewalk(128);
+  const sidewalkImg = paintSidewalk(256);
   const avenueImg = paintMultiLaneAsphalt('avenue', 256);
   const highwayImg = paintMultiLaneAsphalt('highway', 512);
   const junctionImg = paintPlainAsphalt(256);
   const waterImg = paintWater(256);
   const barkImg = paintBark(128);
   const parkedImg = paintParkedCar(128);
+  const propsImg = paintProps(128);
+  const grimeImg = paintGrime(128);
+  const floorTileImg = paintFloor('tile', 128);
+  const floorWoodImg = paintFloor('wood', 128);
+  const floorCarpetImg = paintFloor('carpet', 128);
+  const wallImg = paintWall(128);
 
+  const groundMaps = mapsFromHeightfield(groundImg, { specBase: 0.05, specGain: 0.08 });
+  const localRoadMaps = mapsFromHeightfield(localRoadImg);
+  const dirtRoadMaps = mapsFromHeightfield(dirtRoadImg, { specBase: 0.06, specGain: 0.10 });
   const glassMaps = mapsFromHeightfield(glassImg);
+  const officeMaps = mapsFromHeightfield(officeImg);
+  const houseMaps = mapsFromHeightfield(houseImg);
+  const sidingMaps = mapsFromHeightfield(sidingImg, { specBase: 0.08, specGain: 0.14 });
+  const woodMaps = mapsFromHeightfield(woodImg, { specBase: 0.06, specGain: 0.12 });
   const metalMaps = mapsFromHeightfield(metalImg, { specBase: 0.32, specGain: 0.45 });
   const concreteMaps = mapsFromHeightfield(concreteImg, { specBase: 0.12, specGain: 0.18 });
   const roofMaps = mapsFromHeightfield(roofImg, { specBase: 0.10, specGain: 0.18 });
@@ -1413,20 +1660,76 @@ export function createOpenMaterials(tf) {
   const waterMaps = mapsFromHeightfield(waterImg, { specBase: 0.65, specGain: 0.35 });
   const barkMaps = mapsFromHeightfield(barkImg, { specBase: 0.06, specGain: 0.10 });
   const parkedMaps = mapsFromHeightfield(parkedImg, { specBase: 0.55, specGain: 0.35 });
+  const propsMaps = mapsFromHeightfield(propsImg, { specBase: 0.22, specGain: 0.30 });
+  const grimeMaps = mapsFromHeightfield(grimeImg, { specBase: 0.20, specGain: 0.28 });
+  const floorTileMaps = mapsFromHeightfield(floorTileImg);
+  const floorWoodMaps = mapsFromHeightfield(floorWoodImg);
+  const floorCarpetMaps = mapsFromHeightfield(floorCarpetImg, { specBase: 0.04, specGain: 0.06 });
+  const wallMaps = mapsFromHeightfield(wallImg, { specBase: 0.06, specGain: 0.10 });
 
-  const propsTex = texFromImg(paintProps(128), true);
+  const propsTex = texFromImg(propsImg, true);
+  const biomeAtlasTex = texFromImg(biomeAtlasImg, false);
+  if (biomeAtlasTex) {
+    biomeAtlasTex.minFilter = THREE.LinearFilter;
+    biomeAtlasTex.magFilter = THREE.NearestFilter;
+    biomeAtlasTex.generateMipmaps = false;
+  }
   const waterTex = texFromImg(waterImg, true);
   if (waterTex) waterTex.repeat.set(70, 70);
   if (waterMaps.bumpMap) waterMaps.bumpMap.repeat.set(70, 70);
   if (waterMaps.specularMap) waterMaps.specularMap.repeat.set(70, 70);
 
+  const terrainMat = makeMat({
+    map: texFromImg(groundImg, true),
+    usePhong: true, shininess: 10, specular: 0x262824,
+    bumpMap: groundMaps.bumpMap, bumpScale: 0.06, specularMap: groundMaps.specularMap,
+    macroNoise: true, ...vc
+  });
+  // PROP-060: 4-biome terrain splatting shader (urban/suburban/coastal/rural + 64 m macro variation).
+  // Unbound aBiome on distant-terrain-ring defaults to (0,0,0,1) -> neutral rural quadrant.
+  if (biomeAtlasTex) {
+    const prevKey = typeof terrainMat.customProgramCacheKey === 'function' ? terrainMat.customProgramCacheKey.bind(terrainMat) : null;
+    const prevCompile = typeof terrainMat.onBeforeCompile === 'function' ? terrainMat.onBeforeCompile.bind(terrainMat) : null;
+    terrainMat.userData.uBiomeAtlas = biomeAtlasTex;
+    terrainMat.customProgramCacheKey = function () {
+      return (prevKey ? prevKey() : '') + '_psx_biome4';
+    };
+    terrainMat.onBeforeCompile = function (shader, renderer) {
+      if (prevCompile) prevCompile(shader, renderer);
+      shader.uniforms.uBiomeAtlas = { value: biomeAtlasTex };
+      shader.vertexShader = 'attribute vec4 aBiome;\nvarying vec4 vBiome;\nvarying vec2 vBiomeWorldXZ;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\n  vBiome = aBiome;\n  vBiomeWorldXZ = (modelMatrix * vec4(transformed, 1.0)).xz;'
+      );
+      shader.fragmentShader = 'uniform sampler2D uBiomeAtlas;\nvarying vec4 vBiome;\nvarying vec2 vBiomeWorldXZ;\n' + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec2 bCell = fract(vUv) * 0.492 + 0.004;
+          vec4 bw = max(vBiome, vec4(0.0));
+          float bSum = bw.x + bw.y + bw.z + bw.w;
+          bw = bSum > 0.001 ? (bw / bSum) : vec4(0.0, 0.0, 0.0, 1.0);
+          vec4 cUrban = texture2D(uBiomeAtlas, bCell + vec2(0.0, 0.5));
+          vec4 cSub   = texture2D(uBiomeAtlas, bCell + vec2(0.5, 0.5));
+          vec4 cCoast = texture2D(uBiomeAtlas, bCell + vec2(0.0, 0.0));
+          vec4 cRural = texture2D(uBiomeAtlas, bCell + vec2(0.5, 0.0));
+          vec4 sampledDiffuseColor = cUrban * bw.x + cSub * bw.y + cCoast * bw.z + cRural * bw.w;
+          float bMacro = 0.94 + 0.06 * sin(vBiomeWorldXZ.x * 0.09817 + sin(vBiomeWorldXZ.y * 0.0613)) * cos(vBiomeWorldXZ.y * 0.09817);
+          sampledDiffuseColor.rgb *= bMacro;
+          diffuseColor *= sampledDiffuseColor;
+        #endif`
+      );
+    };
+  }
+
   const mats = {
-    terrain: makeMat({ map: texFromImg(paintGround(256), true), macroNoise: true, ...vc }),
+    terrain: terrainMat,
     road: makeMat({
-      map: tf && tf.asphalt ? tf.asphalt : null,
-      color: tf && tf.asphalt ? 0xffffff : 0x46484c,
+      map: (tf && tf.asphalt) ? tf.asphalt : texFromImg(localRoadImg, true),
+      color: 0xffffff,
       usePhong: true, shininess: 24, specular: 0x3a4048,
-      bumpMap: junctionMaps.bumpMap, bumpScale: 0.05, specularMap: junctionMaps.specularMap,
+      bumpMap: localRoadMaps.bumpMap, bumpScale: 0.05, specularMap: localRoadMaps.specularMap,
       wetResponsive: true, envReflect: 0.05, macroNoise: true,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }),
@@ -1452,7 +1755,9 @@ export function createOpenMaterials(tf) {
       polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
     }),
     dirtRoad: makeMat({
-      map: tf && tf.dirt ? tf.dirt : null, color: 0xa89070,
+      map: (tf && tf.dirt) ? tf.dirt : texFromImg(dirtRoadImg, true), color: 0xffffff,
+      usePhong: true, shininess: 8, specular: 0x262018,
+      bumpMap: dirtRoadMaps.bumpMap, bumpScale: 0.07, specularMap: dirtRoadMaps.specularMap,
       macroNoise: true,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }),
@@ -1468,22 +1773,36 @@ export function createOpenMaterials(tf) {
       map: texFromImg(officeImg, true),
       emissiveMap: texFromImg(paintFacadeEmissive('office'), true),
       emissive: 0x000000,
-      facadeWindowHash: 'office', ...vc
+      usePhong: true, shininess: 48, specular: 0x7c8e9e,
+      bumpMap: officeMaps.bumpMap, bumpScale: 0.05, specularMap: officeMaps.specularMap,
+      envReflect: 0.24, facadeWindowHash: 'office', ...vc
     }),
     house: makeMat({
       map: texFromImg(houseImg, true),
       emissiveMap: texFromImg(paintFacadeEmissive('house'), true),
       emissive: 0x000000,
-      facadeWindowHash: 'house', ...vc
+      usePhong: true, shininess: 36, specular: 0x6a7886,
+      bumpMap: houseMaps.bumpMap, bumpScale: 0.05, specularMap: houseMaps.specularMap,
+      envReflect: 0.16, facadeWindowHash: 'house', ...vc
     }),
-    siding: makeMat({ map: texFromImg(sidingImg, true), ...vc }),
+    siding: makeMat({
+      map: texFromImg(sidingImg, true),
+      usePhong: true, shininess: 14, specular: 0x2c2e30,
+      bumpMap: sidingMaps.bumpMap, bumpScale: 0.06, specularMap: sidingMaps.specularMap,
+      ...vc
+    }),
     metal: makeMat({
       map: texFromImg(metalImg, true),
       usePhong: true, shininess: 46, specular: 0x777e86,
       bumpMap: metalMaps.bumpMap, bumpScale: 0.07, specularMap: metalMaps.specularMap,
       envReflect: 0.22, ...vc
     }),
-    wood: makeMat({ map: texFromImg(woodImg, true), ...vc }),
+    wood: makeMat({
+      map: texFromImg(woodImg, true),
+      usePhong: true, shininess: 12, specular: 0x282420,
+      bumpMap: woodMaps.bumpMap, bumpScale: 0.08, specularMap: woodMaps.specularMap,
+      ...vc
+    }),
     concrete: makeMat({
       map: texFromImg(concreteImg, true),
       usePhong: true, shininess: 14, specular: 0x333538,
@@ -1502,7 +1821,12 @@ export function createOpenMaterials(tf) {
       bumpMap: shinglesMaps.bumpMap, bumpScale: 0.08, specularMap: shinglesMaps.specularMap,
       wetResponsive: true, envReflect: 0.04, ...vc, side: THREE.DoubleSide
     }),
-    props: makeMat({ map: propsTex, ...vc }),
+    props: makeMat({
+      map: propsTex,
+      usePhong: true, shininess: 26, specular: 0x4a4e54,
+      bumpMap: propsMaps.bumpMap, bumpScale: 0.05, specularMap: propsMaps.specularMap,
+      ...vc
+    }),
     bark: makeMat({
       map: texFromImg(barkImg, true),
       usePhong: true, shininess: 8, specular: 0x22201c,
@@ -1512,7 +1836,7 @@ export function createOpenMaterials(tf) {
       map: texFromFoliageAlphaMip(paintFoliage(128)),
       ...vc, alphaTest: 0.45, side: THREE.DoubleSide
     }),
-    lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08 }),
+    lamp: makeMat({ map: propsTex, ...vc, emissive: 0x221a08, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
     water: makeMat({
       map: waterTex, color: 0xffffff,
       usePhong: true, shininess: 96, specular: 0xc8e4f4,
@@ -1524,12 +1848,17 @@ export function createOpenMaterials(tf) {
     map: texFromImg(sidewalkImg, true),
     usePhong: true, shininess: 16, specular: 0x36383c,
     bumpMap: sidewalkMaps.bumpMap, bumpScale: 0.05, specularMap: sidewalkMaps.specularMap,
-    wetResponsive: true, envReflect: 0.04, ...vc,
+    wetResponsive: true, envReflect: 0.04, macroNoise: true, ...vc,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
   });
   const STREET_FADE = [280, 320];
   mats.paint = makeMat({ map: texFromImg(paintPaint(128), true), ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
-  mats.street = makeMat({ map: texFromImg(paintGrime(128), true), ...vc, fadeDist: STREET_FADE });
+  mats.street = makeMat({
+    map: texFromImg(grimeImg, true),
+    usePhong: true, shininess: 24, specular: 0x44484e,
+    bumpMap: grimeMaps.bumpMap, bumpScale: 0.05, specularMap: grimeMaps.specularMap,
+    ...vc, fadeDist: STREET_FADE
+  });
   mats.parkedCar = makeMat({
     map: (tf && tf.metalBody) ? tf.metalBody : texFromImg(parkedImg, true),
     usePhong: true, shininess: 76, specular: 0xaab4c0,
@@ -1551,8 +1880,18 @@ export function createOpenMaterials(tf) {
     map: shopTex, usePhong: true, shininess: 60, specular: 0x8899aa, envReflect: 0.32,
     fadeDist: STREET_FADE, ...vc, emissive: 0x2a2010, ...facadeOverlayOffset
   });
+  const doorAtlasTex = texFromImg(paintDoorAtlas(), false);
+  if (doorAtlasTex) {
+    const p = registry.PSXPipeline;
+    const maxAniso = (p && typeof p.getMaxAnisotropy === 'function') ? p.getMaxAnisotropy() : 4;
+    doorAtlasTex.generateMipmaps = true;
+    doorAtlasTex.minFilter = THREE.LinearMipmapLinearFilter;
+    doorAtlasTex.magFilter = THREE.NearestFilter;
+    doorAtlasTex.anisotropy = Math.min(4, maxAniso);
+  }
   mats.doors = makeMat({
-    map: texFromImg(paintDoorAtlas(), false),
+    map: doorAtlasTex,
+    usePhong: true, shininess: 28, specular: 0x4c4e52,
     fadeDist: STREET_FADE, ...vc, emissive: 0x14100a, ...facadeOverlayOffset
   });
   mats.doorShop = makeMat({ map: texFromImg(paintDoor('shop'), false), fadeDist: STREET_FADE, ...vc, emissive: 0x1a140a, ...facadeOverlayOffset });
@@ -1567,12 +1906,32 @@ export function createOpenMaterials(tf) {
     facadeWindowHash: 'office',
     ...vc
   });
-  mats.floorTile = makeMat({ map: texFromImg(paintFloor('tile', 128), true), ...vc, fog: false, side: THREE.DoubleSide });
-  mats.floorWood = makeMat({ map: texFromImg(paintFloor('wood', 128), true), ...vc, fog: false, side: THREE.DoubleSide });
-  mats.floorCarpet = makeMat({ map: texFromImg(paintFloor('carpet', 128), true), ...vc, fog: false, side: THREE.DoubleSide });
-  mats.wall = makeMat({ map: texFromImg(paintWall(128), true), ...vc, fog: false, side: THREE.DoubleSide });
+  mats.floorTile = makeMat({
+    map: texFromImg(floorTileImg, true),
+    usePhong: true, shininess: 42, specular: 0x6c7076,
+    bumpMap: floorTileMaps.bumpMap, bumpScale: 0.04, specularMap: floorTileMaps.specularMap,
+    ...vc, fog: false, side: THREE.DoubleSide
+  });
+  mats.floorWood = makeMat({
+    map: texFromImg(floorWoodImg, true),
+    usePhong: true, shininess: 28, specular: 0x4c443a,
+    bumpMap: floorWoodMaps.bumpMap, bumpScale: 0.05, specularMap: floorWoodMaps.specularMap,
+    ...vc, fog: false, side: THREE.DoubleSide
+  });
+  mats.floorCarpet = makeMat({
+    map: texFromImg(floorCarpetImg, true),
+    usePhong: true, shininess: 6, specular: 0x1c1a20,
+    bumpMap: floorCarpetMaps.bumpMap, bumpScale: 0.06, specularMap: floorCarpetMaps.specularMap,
+    ...vc, fog: false, side: THREE.DoubleSide
+  });
+  mats.wall = makeMat({
+    map: texFromImg(wallImg, true),
+    usePhong: true, shininess: 12, specular: 0x2c2a28,
+    bumpMap: wallMaps.bumpMap, bumpScale: 0.05, specularMap: wallMaps.specularMap,
+    ...vc, fog: false, side: THREE.DoubleSide
+  });
   mats.interiorProps = makeMat({ map: propsTex, ...vc, fog: false });
-  mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8, fog: false, side: THREE.DoubleSide });
+  mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8, fog: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   mats.awning = makeMat({ map: texFromImg(paintAwning(128), true), fadeDist: STREET_FADE, ...vc, side: THREE.DoubleSide });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => makeMat(opts);
@@ -1590,6 +1949,7 @@ export function createOpenMaterials(tf) {
       if (m.emissiveMap && own.has(m.emissiveMap)) { own.delete(m.emissiveMap); m.emissiveMap.dispose(); }
       if (m.bumpMap && own.has(m.bumpMap)) { own.delete(m.bumpMap); m.bumpMap.dispose(); }
       if (m.specularMap && own.has(m.specularMap)) { own.delete(m.specularMap); m.specularMap.dispose(); }
+      if (m.userData && m.userData.uBiomeAtlas && own.has(m.userData.uBiomeAtlas)) { own.delete(m.userData.uBiomeAtlas); m.userData.uBiomeAtlas.dispose(); }
       m.dispose();
     }
     for (const m of signs.values()) { if (m.map) m.map.dispose(); m.dispose(); }

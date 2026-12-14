@@ -1,5 +1,5 @@
 // Title screen: logo over the live scene (orbit camera spins the car) and four icon-only
-// buttons. Names show on hover / long-press. Created once from src/main.js.
+// buttons. Names show on hover / long-press. Created once from src/main.js. (PROP-108 unified i18n)
 
 const ICONS = {
   drive: '<path d="M7 5l13 7-13 7z"/>',
@@ -9,21 +9,32 @@ const ICONS = {
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n]}</svg>`;
 
+const TITLE_I18N = {
+  en: { drive: 'DRIVE', vehicle: 'VEHICLE', map: 'MAP', options: 'OPTIONS' },
+  pt: { drive: 'DIRIGIR', vehicle: 'VEICULO', map: 'MAPA', options: 'OPCOES' },
+};
+
+function getTitleStrings() {
+  const raw = (typeof window !== 'undefined' && window.__PSX_LANG__) || 'en';
+  return String(raw).toLowerCase().startsWith('pt') ? TITLE_I18N.pt : TITLE_I18N.en;
+}
+
 /**
  * @param {{ onDrive: () => void, onVehicle: (dir?: number) => string, onMap: (dir?: number) => string, onOptions: () => void,
  *           vehicleName: () => string, mapName: () => string }} h
  */
 export function createTitleScreen(h) {
+  const t = getTitleStrings();
   const el = document.createElement('div');
   el.id = 'psx-title';
   el.innerHTML = `
     <div class="tt-logo"><span class="tt-psx">PSX</span><span class="tt-name">PROVING GROUND</span></div>
     <div class="tt-now"><span class="tt-car"></span><span class="tt-map"></span></div>
     <div class="tt-row">
-      <button class="tt-btn tt-main" data-k="drive" aria-label="Drive">${icon('drive')}<span class="tt-tip">Drive</span></button>
-      <button class="tt-btn" data-k="vehicle" aria-label="Vehicle">${icon('vehicle')}<span class="tt-tip">Vehicle</span></button>
-      <button class="tt-btn" data-k="map" aria-label="Map">${icon('map')}<span class="tt-tip">Map</span></button>
-      <button class="tt-btn" data-k="options" aria-label="Options">${icon('options')}<span class="tt-tip">Options</span></button>
+      <button class="tt-btn tt-main" data-k="drive" aria-label="${t.drive}">${icon('drive')}<span class="tt-tip">${t.drive}</span></button>
+      <button class="tt-btn" data-k="vehicle" aria-label="${t.vehicle}">${icon('vehicle')}<span class="tt-tip">${t.vehicle}</span></button>
+      <button class="tt-btn" data-k="map" aria-label="${t.map}">${icon('map')}<span class="tt-tip">${t.map}</span></button>
+      <button class="tt-btn" data-k="options" aria-label="${t.options}">${icon('options')}<span class="tt-tip">${t.options}</span></button>
     </div>`;
   document.body.appendChild(el);
   document.body.classList.add('psx-title');

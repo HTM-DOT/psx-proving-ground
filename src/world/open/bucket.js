@@ -16,7 +16,8 @@ export const ROAD_LAYER_LIFT = {
 };
 
 /** Accumulates quads/triangles for one material; winding is fixed from a wanted facing.
- *  Backed by growable TypedArrays (PROP-49) to eliminate JS array boxing and enable
+ *  Backed by growable TypedArrays (PROP-49) with analytical face normals (PROP-095)
+ *  to eliminate geo.computeVertexNormals() on merged chunk buffers and enable
  *  zero-copy Transferable ArrayBuffer handoff.
  */
 export class Bucket {
@@ -26,11 +27,16 @@ export class Bucket {
     this.vCount = 0;
     this.iCount = 0;
     this._p = new Float32Array(vCap * 3);
+    this._n = new Float32Array(vCap * 3);
     this._uv = new Float32Array(vCap * 2);
     this._c = new Float32Array(vCap * 3);
     this._i = new Uint32Array(iCap);
+    this._hasNormals = false;
+    this._nNeedsNorm = false;
   }
   get p() { return this._p.subarray(0, this.vCount * 3); }
+  get n() { return this._n.subarray(0, this.vCount * 3); }
+  get norms() { return this._n.subarray(0, this.vCount * 3); }
   get uv() { return this._uv.subarray(0, this.vCount * 2); }
   get c() { return this._c.subarray(0, this.vCount * 3); }
   get i() { return this._i.subarray(0, this.iCount); }
@@ -39,6 +45,7 @@ export class Bucket {
     let cap = this.vCap;
     while (cap < need) cap <<= 1;
     const np = new Float32Array(cap * 3); np.set(this._p.subarray(0, this.vCount * 3)); this._p = np;
+    const nn = new Float32Array(cap * 3); nn.set(this._n.subarray(0, this.vCount * 3)); this._n = nn;
     const nu = new Float32Array(cap * 2); nu.set(this._uv.subarray(0, this.vCount * 2)); this._uv = nu;
     const nc = new Float32Array(cap * 3); nc.set(this._c.subarray(0, this.vCount * 3)); this._c = nc;
     this.vCap = cap;
@@ -50,23 +57,39 @@ export class Bucket {
     const ni = new Uint32Array(cap); ni.set(this._i.subarray(0, this.iCount)); this._i = ni;
     this.iCap = cap;
   }
-  v(x, y, z, u, w, col) {
+  _addNorm(idx, nx, ny, nz) {
+    const N = this._n;
+    const k = idx * 3;
+    const ox = N[k], oy = N[k + 1], oz = N[k + 2];
+    if (ox === 0 && oy === 0 && oz === 0) {
+      N[k] = nx; N[k + 1] = ny; N[k + 2] = nz;
+    } else {
+      N[k] = ox + nx; N[k + 1] = oy + ny; N[k + 2] = oz + nz;
+      this._nNeedsNorm = true;
+    }
+    this._hasNormals = true;
+  }
+  v(x, y, z, u, w, col, nx, ny, nz) {
     const idx = this.vCount;
     if (idx >= this.vCap) this._growV(idx + 1);
     const p3 = idx * 3, u2 = idx * 2;
     this._p[p3] = x; this._p[p3 + 1] = y; this._p[p3 + 2] = z;
     this._uv[u2] = u; this._uv[u2 + 1] = w;
     this._c[p3] = col[0]; this._c[p3 + 1] = col[1]; this._c[p3 + 2] = col[2];
+    if (nx !== undefined && ny !== undefined && nz !== undefined) {
+      this._n[p3] = nx; this._n[p3 + 1] = ny; this._n[p3 + 2] = nz;
+      this._hasNormals = true;
+    }
     this.vCount = idx + 1;
     return idx;
   }
-  /** Quad a-b-c-d (any winding) made to face along (fx, fy, fz). */
+  /** Quad a-b-c-d (any winding) made to face along (fx, fy, fz), accumulating analytical face normal. */
   quad(a, b, c, d, fx, fy, fz) {
     const P = this._p;
     const a3 = a * 3, b3 = b * 3, c3 = c * 3;
     const ux = P[b3] - P[a3], uy = P[b3 + 1] - P[a3 + 1], uz = P[b3 + 2] - P[a3 + 2];
     const vx = P[c3] - P[a3], vy = P[c3 + 1] - P[a3 + 1], vz = P[c3 + 2] - P[a3 + 2];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const n = this.iCount;
     if (n + 6 > this.iCap) this._growI(n + 6);
     const I = this._i;
@@ -74,15 +97,27 @@ export class Bucket {
       I[n] = a; I[n + 1] = b; I[n + 2] = c; I[n + 3] = a; I[n + 4] = c; I[n + 5] = d;
     } else {
       I[n] = a; I[n + 1] = c; I[n + 2] = b; I[n + 3] = a; I[n + 4] = d; I[n + 5] = c;
+      nx = -nx; ny = -ny; nz = -nz;
     }
     this.iCount = n + 6;
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-8) {
+      nx /= len; ny /= len; nz /= len;
+    } else {
+      const fl = Math.hypot(fx, fy, fz) || 1;
+      nx = fx / fl; ny = fy / fl; nz = fz / fl;
+    }
+    this._addNorm(a, nx, ny, nz);
+    this._addNorm(b, nx, ny, nz);
+    this._addNorm(c, nx, ny, nz);
+    this._addNorm(d, nx, ny, nz);
   }
   tri(a, b, c, fx, fy, fz) {
     const P = this._p;
     const a3 = a * 3, b3 = b * 3, c3 = c * 3;
     const ux = P[b3] - P[a3], uy = P[b3 + 1] - P[a3 + 1], uz = P[b3 + 2] - P[a3 + 2];
     const vx = P[c3] - P[a3], vy = P[c3 + 1] - P[a3 + 1], vz = P[c3 + 2] - P[a3 + 2];
-    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
     const n = this.iCount;
     if (n + 3 > this.iCap) this._growI(n + 3);
     const I = this._i;
@@ -90,11 +125,24 @@ export class Bucket {
       I[n] = a; I[n + 1] = b; I[n + 2] = c;
     } else {
       I[n] = a; I[n + 1] = c; I[n + 2] = b;
+      nx = -nx; ny = -ny; nz = -nz;
     }
     this.iCount = n + 3;
+    const len = Math.hypot(nx, ny, nz);
+    if (len > 1e-8) {
+      nx /= len; ny /= len; nz /= len;
+    } else {
+      const fl = Math.hypot(fx, fy, fz) || 1;
+      nx = fx / fl; ny = fy / fl; nz = fz / fl;
+    }
+    this._addNorm(a, nx, ny, nz);
+    this._addNorm(b, nx, ny, nz);
+    this._addNorm(c, nx, ny, nz);
   }
-  /** Oriented box; yaw follows lots.js (local x = (cos, sin) in the XZ plane). */
-  box(x, z, y0, y1, hx, hz, yaw, col, uvScale = 0) {
+  /** Oriented box; yaw follows lots.js (local x = (cos, sin) in the XZ plane).
+   *  Optional uvScale defaults to metric UVs (1 m per tile); pass 0 for unit 0..1 UVs.
+   */
+  box(x, z, y0, y1, hx, hz, yaw, col, uvScale = 1) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     const corners = [
       [x + c * hx - s * hz, z + s * hx + c * hz],
@@ -110,10 +158,11 @@ export class Bucket {
       const cc = this.v(bx, y1, bz, ur, vr, col), d = this.v(ax, y1, az, 0, vr, col);
       this.quad(a, b, cc, d, (ax + bx) * 0.5 - x, 0, (az + bz) * 0.5 - z);
     }
-    const t0 = this.v(corners[0][0], y1, corners[0][1], (corners[0][0] - x) / 8, (corners[0][1] - z) / 8, col);
-    const t1 = this.v(corners[1][0], y1, corners[1][1], (corners[1][0] - x) / 8, (corners[1][1] - z) / 8, col);
-    const t2 = this.v(corners[2][0], y1, corners[2][1], (corners[2][0] - x) / 8, (corners[2][1] - z) / 8, col);
-    const t3 = this.v(corners[3][0], y1, corners[3][1], (corners[3][0] - x) / 8, (corners[3][1] - z) / 8, col);
+    const topScale = uvScale > 0 ? uvScale : 8;
+    const t0 = this.v(corners[0][0], y1, corners[0][1], (corners[0][0] - x) / topScale, (corners[0][1] - z) / topScale, col);
+    const t1 = this.v(corners[1][0], y1, corners[1][1], (corners[1][0] - x) / topScale, (corners[1][1] - z) / topScale, col);
+    const t2 = this.v(corners[2][0], y1, corners[2][1], (corners[2][0] - x) / topScale, (corners[2][1] - z) / topScale, col);
+    const t3 = this.v(corners[3][0], y1, corners[3][1], (corners[3][0] - x) / topScale, (corners[3][1] - z) / topScale, col);
     this.quad(t0, t1, t2, t3, 0, 1, 0);
     return corners;
   }
@@ -161,17 +210,36 @@ export class Bucket {
     }
   }
   empty() { return this.iCount === 0; }
+  _finalizeNormals() {
+    if (!this._hasNormals || this.vCount === 0) return null;
+    const out = this._n.slice(0, this.vCount * 3);
+    if (this._nNeedsNorm) {
+      for (let i = 0, len = out.length; i < len; i += 3) {
+        const nx = out[i], ny = out[i + 1], nz = out[i + 2];
+        const l = Math.hypot(nx, ny, nz);
+        if (l > 1e-8) {
+          out[i] = nx / l; out[i + 1] = ny / l; out[i + 2] = nz / l;
+        } else {
+          out[i] = 0; out[i + 1] = 1; out[i + 2] = 0;
+        }
+      }
+    }
+    return out;
+  }
   /** Extract compact TypedArrays suitable for zero-copy Worker Transferable postMessage. */
   toTransferable() {
     const positions = this._p.slice(0, this.vCount * 3);
+    const normals = this._finalizeNormals();
     const uvs = this._uv.slice(0, this.vCount * 2);
     const colors = this._c.slice(0, this.vCount * 3);
     const indices = this.vCount <= 65535
       ? new Uint16Array(this._i.subarray(0, this.iCount))
       : this._i.slice(0, this.iCount);
+    const transferList = [positions.buffer, uvs.buffer, colors.buffer, indices.buffer];
+    if (normals) transferList.push(normals.buffer);
     return {
-      positions, uvs, colors, indices,
-      transferList: [positions.buffer, uvs.buffer, colors.buffer, indices.buffer],
+      positions, normals, uvs, colors, indices,
+      transferList,
     };
   }
   /** Reconstruct a Three.js BufferGeometry from transferred TypedArrays (< 0.2 ms). */
@@ -195,7 +263,9 @@ export class Bucket {
       ? new Uint16Array(this._i.subarray(0, this.iCount))
       : this._i.slice(0, this.iCount);
     g.setIndex(new THREE.BufferAttribute(idxSlice, 1));
-    g.computeVertexNormals();
+    const normals = this._finalizeNormals();
+    if (normals) g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    else g.computeVertexNormals();
     g.computeBoundingSphere();
     return g;
   }

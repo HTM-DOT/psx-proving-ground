@@ -65,6 +65,27 @@ export function sidewalkGraph(region) {
   return g;
 }
 
+/**
+ * PROP-003: Find the closest sidewalkGraph node to world position (x, z) and return a place
+ * object suitable as `from` for `walkRoute()` when re-projecting a fleeing NPC back onto valid sidewalks.
+ */
+export function nearestSidewalkPlace(region, x, z, maxDist = 90) {
+  const g = sidewalkGraph(region);
+  let best = null, bestD2 = maxDist * maxDist;
+  const nodes = g.nodes;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    const dx = n.x - x, dz = n.z - z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < bestD2 && g.runs.has(n.edge + ':' + n.side)) {
+      bestD2 = d2;
+      best = n;
+    }
+  }
+  if (!best) return null;
+  return { kind: 'spot', x: best.x, z: best.z, edge: best.edge, side: best.side, a: best.a };
+}
+
 /** Binary-heap Dijkstra from a set of start costs to any of a set of goal costs. */
 function shortest(g, starts, goals) {
   const N = g.nodes.length;
@@ -110,7 +131,8 @@ function shortest(g, starts, goals) {
 /**
  * A walk between two places ({edge, side, a, x, z}) as a polyline in world space, offset into
  * the sidewalk by `off` (-0.5 curb … 0.5 shop fronts). Each point says whether the segment
- * leading to it crosses a road. Returns null when no sidewalk joins them.
+ * leading to it crosses a road and carries explicit `nodeId` for crosswalk traffic signals (PROP-023).
+ * Returns null when no sidewalk joins them.
  */
 export function walkRoute(region, from, to, off = 0) {
   const g = sidewalkGraph(region);
@@ -118,50 +140,64 @@ export function walkRoute(region, from, to, off = 0) {
   if (!rf || !rt) return null;
   const nf = g.nodes, lat = (I, s) => s * (I.hw + I.sw * (0.5 + off));
   const pts = [];
-  const add = (x, z, cross) => {
+  const add = (x, z, cross, nodeId = -1) => {
     const last = pts[pts.length - 1];
-    if (last && Math.hypot(last.x - x, last.z - z) < 0.4) { if (cross) last.cross = true; return; }
-    pts.push({ x, z, cross: !!cross });
+    if (last && Math.hypot(last.x - x, last.z - z) < 0.4) {
+      if (cross) {
+        last.cross = true;
+        if (nodeId >= 0) last.nodeId = nodeId;
+      }
+      return;
+    }
+    pts.push({ x, z, cross: !!cross, nodeId: cross ? nodeId : -1 });
   };
   /** sample a run of edge I, side s, from along a0 to a1 */
-  const run = (I, s, a0, a1, crossFirst) => {
+  const run = (I, s, a0, a1, crossFirst, crossNodeId = -1) => {
     const n = Math.max(1, Math.ceil(Math.abs(a1 - a0) / 5));
-    for (let k = 0; k <= n; k++) { const p = edgePoint(I, a0 + (a1 - a0) * (k / n), lat(I, s)); add(p.x, p.z, k === 0 && crossFirst); }
+    for (let k = 0; k <= n; k++) {
+      const p = edgePoint(I, a0 + (a1 - a0) * (k / n), lat(I, s));
+      const isCross = k === 0 && crossFirst;
+      add(p.x, p.z, isCross, isCross ? crossNodeId : -1);
+    }
   };
-  add(from.x, from.z, false);
+  add(from.x, from.z, false, -1);
   const If = g.info.get(from.edge);
   if (from.edge === to.edge && from.side === to.side && Math.abs(from.a - to.a) < 400) {
-    run(If, from.side, from.a, to.a, false);
+    run(If, from.side, from.a, to.a, false, -1);
   } else {
     const starts = [[rf[0], Math.abs(from.a - nf[rf[0]].a)], [rf[1], Math.abs(nf[rf[1]].a - from.a)]];
     const goals = new Map([[rt[0], Math.abs(to.a - nf[rt[0]].a)], [rt[1], Math.abs(nf[rt[1]].a - to.a)]]);
     const sp = shortest(g, starts, goals);
     if (!sp) return null;
     const P = sp.path;
-    run(If, from.side, from.a, nf[P[0]].a, false);
+    run(If, from.side, from.a, nf[P[0]].a, false, -1);
     let crossNext = false;
+    let crossNextNode = -1;
     for (let k = 1; k < P.length; k++) {
       const A = nf[P[k - 1]], B = nf[P[k]];
       const lk = g.adj[P[k - 1]].find((l) => l.to === P[k]);
       if (lk.kind === 'run') {
-        run(g.info.get(A.edge), A.side, A.a, B.a, crossNext);
+        run(g.info.get(A.edge), A.side, A.a, B.a, crossNext, crossNextNode);
         crossNext = false;
+        crossNextNode = -1;
       } else if (lk.kind === 'cross') {
-        // PROP-13: Emit explicit entry & exit corner waypoints so consecutive crossings
-        // form two perpendicular crosswalks instead of cutting diagonally across the road.
-        add(A.x, A.z, crossNext);
-        add(B.x, B.z, true);
+        // PROP-13 & PROP-023: Emit explicit entry & exit corner waypoints tagged with exact intersection nodeId
+        const crossNode = A.node != null ? A.node : (B.node != null ? B.node : -1);
+        add(A.x, A.z, crossNext, crossNext ? crossNextNode : -1);
+        add(B.x, B.z, true, crossNode);
         crossNext = false;
+        crossNextNode = -1;
       } else if (lk.kind === 'corner') {
-        add(A.x, A.z, crossNext);
-        add(B.x, B.z, false);
+        add(A.x, A.z, crossNext, crossNext ? crossNextNode : -1);
+        add(B.x, B.z, false, -1);
         crossNext = false;
+        crossNextNode = -1;
       }
     }
     const last = nf[P[P.length - 1]];
-    run(g.info.get(to.edge), to.side, last.a, to.a, crossNext);
+    run(g.info.get(to.edge), to.side, last.a, to.a, crossNext, crossNextNode);
   }
-  add(to.x, to.z, false);
+  add(to.x, to.z, false, -1);
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
   return { pts, cum, len: cum[cum.length - 1] };
@@ -240,7 +276,6 @@ function city(region) {
       if (s.kind === 'cafeTable') {
         const d = S.doors[s.door];
         if (!d || d.a == null || !L.info.has(d.edge)) continue;
-        // the chair faces the table, which sits 0.75 m back toward the door's own axis
         c.cafeTable.push({ kind: 'spot', spot: 'cafeTable', x: s.x, z: s.z, edge: d.edge, side: d.side, a: d.a, face: s.yaw });
       } else if (L.info.has(s.edge)) c[s.kind].push({ kind: 'spot', spot: s.kind, x: s.x, z: s.z, edge: s.edge, side: s.side, a: s.a, face: s.yaw });
     }
@@ -255,7 +290,6 @@ function city(region) {
 /** Choose a place of a kind near (x, z), within maxD metres (widening once if none). */
 function pick(C, kind, x, z, maxD, rng, notThis) {
   for (const R of [maxD, maxD * 1.8]) {
-    // places of this kind near the chunk (x, z) is in, cached: most picks start from a few chunks
     const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size), key = kind + ':' + R + ':' + cx + ',' + cz;
     let pool = C.near.get(key);
     if (!pool) {
@@ -275,13 +309,50 @@ function pick(C, kind, x, z, maxD, rng, notThis) {
 
 // ---- residents ------------------------------------------------------------------------------
 
-const ROLES = ['worker', 'worker', 'worker', 'worker', 'worker', 'retiree', 'retiree', 'idle', 'idle', 'student'];
+const ROLES = ['worker', 'worker', 'worker', 'worker', 'retiree', 'retiree', 'student', 'student', 'shopper', 'runner', 'idle'];
+
+/** PROP-020: Role-coupled gait speed and carry-prop selection. */
+function roleBiomechanics(role, hurry, propR) {
+  if (role === 'retiree') {
+    return {
+      speed: 0.78 + hurry * 0.28,
+      carryProp: propR < 0.28 ? 'bag' : (propR < 0.36 ? 'coffee' : 'none'),
+    };
+  }
+  if (role === 'worker' || role === 'commuter') {
+    return {
+      speed: 1.02 + hurry * 0.45,
+      carryProp: propR < 0.34 ? 'bag' : (propR < 0.62 ? 'coffee' : 'none'),
+    };
+  }
+  if (role === 'student') {
+    return {
+      speed: 1.08 + hurry * 0.48,
+      carryProp: propR < 0.42 ? 'bag' : (propR < 0.64 ? 'coffee' : 'none'),
+    };
+  }
+  if (role === 'runner') {
+    return {
+      speed: 1.55 + hurry * 0.45,
+      carryProp: 'none',
+    };
+  }
+  if (role === 'shopper') {
+    return {
+      speed: 0.90 + hurry * 0.36,
+      carryProp: propR < 0.62 ? 'bag' : (propR < 0.76 ? 'coffee' : 'none'),
+    };
+  }
+  return {
+    speed: 0.86 + hurry * 0.46,
+    carryProp: propR < 0.22 ? 'coffee' : (propR < 0.46 ? 'bag' : 'none'),
+  };
+}
 
 /** People living behind a home door: a house has a family, an apartment lobby a whole building. */
 export function residentsOf(door, seed) {
   const rng = makeRng((seed ^ Math.imul(door.id + 1, 0x2c1b3c6d) ^ 0x9e0f) >>> 0);
   const flats = door.building.kind !== 'house';
-  // flats: about one person per 20 m² of floor, a family per house
   const b = door.building, floors = Math.max(1, Math.floor((b.h || 6) / 3.2) - (b.kind === 'house' ? 0 : 1));
   const n = flats ? Math.max(5, Math.min(64, Math.round((b.hx * b.hz * 4 * floors) / 20 * (0.6 + rng() * 0.5)))) : 1 + Math.floor(rng() * 2.6);
   const out = [];
@@ -289,20 +360,20 @@ export function residentsOf(door, seed) {
     const id = door.id * 64 + k;
     const role = ROLES[Math.floor(rng() * ROLES.length)];
     const propR = rng();
-    const carryProp = propR < 0.22 ? 'coffee' : propR < 0.46 ? 'bag' : 'none';
-    const hasUmbrella = rng() < 0.58;
+    const hasUmbrella = role === 'runner' ? (rng() < 0.15) : (rng() < 0.58);
     // PROP-11: Active Big-3 behavioral personality traits
     const sociable = 0.15 + rng() * 0.80;
     const bravery = rng();
     const hurry = rng();
+    const bio = roleBiomechanics(role, hurry, propR);
     out.push({
       id,
       home: { kind: 'door', x: door.x, z: door.z, edge: door.edge, side: door.side, a: door.a, door },
       role,
-      speed: 0.85 + hurry * 0.60,
+      speed: bio.speed,
       off: (rng() - 0.5) * 0.36,
       look: id,
-      carryProp,
+      carryProp: bio.carryProp,
       hasUmbrella,
       sociable,
       bravery,
@@ -346,9 +417,8 @@ export function daySchedule(region, res, day) {
   let t = 0, here = H;
   const R = 300;
   const stayOf = (p) => (p.kind === 'door' ? 'inside' : p.spot === 'busStop' ? 'stand' : 'sit');
-  /** walk to p and stay there `dwell` minutes, or until `until` if that is later */
   const go = (p, dwell, until) => {
-    if (!p || (p !== H && t > 21.5 * 60)) return; // late: straight home instead
+    if (!p || (p !== H && t > 21.5 * 60)) return;
     t += toGame(walkSecs(here, p, res.speed));
     t = Math.max(t + dwell, until || 0);
     acts.push({ place: p, until: t, stay: stayOf(p), pairGroup: res.pairGroupId != null ? res.pairGroupId : null });
@@ -357,16 +427,28 @@ export function daySchedule(region, res, day) {
   const near = (kind, r = R) => pick(C, kind, here.x, here.z, r, rng, here);
   const outing = () => {
     const r = rng();
+    if (res.role === 'shopper') {
+      if (r < 0.55) go(near('errand'), 12 + rng() * 22);
+      else if (r < 0.78) go(near('cafeTable'), 18 + rng() * 25);
+      else go(near('bench', 200), 12 + rng() * 25);
+      return;
+    }
+    if (res.role === 'runner') {
+      if (r < 0.6) go(near('bench', 280), 4 + rng() * 6);
+      else go(near('busStop', 300), 3 + rng() * 5);
+      return;
+    }
     if (r < 0.3) go(near('errand'), 10 + rng() * 20);
     else if (r < 0.5) go(near('bench', 200), 15 + rng() * 40);
     else if (r < 0.65) go(near('cafeTable'), 20 + rng() * 30);
     else if (r < 0.78) go(near('eat'), 25 + rng() * 30);
-    else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80); // a friend's
+    else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80);
     else go(near('busStop', 260), 6 + rng() * 10);
   };
-  const wake = { worker: 6.6, retiree: 8.4, idle: 8.6, student: 7.2 }[res.role] * 60 + rng() * 100;
+  const wakeHour = { worker: 6.6, commuter: 6.8, retiree: 8.4, idle: 8.6, student: 7.2, runner: 6.3, shopper: 9.0 }[res.role] || 8.0;
+  const wake = wakeHour * 60 + rng() * 100;
   acts.push({ place: H, until: (t = wake), stay: 'inside' });
-  if (res.role === 'worker' || res.role === 'student') {
+  if (res.role === 'worker' || res.role === 'commuter' || res.role === 'student') {
     const studentKind = res.role === 'student' ? (rng() < 0.45 ? 'study' : rng() < 0.72 ? 'cafeTable' : 'bench') : 'work';
     const work = res.role === 'student'
       ? (pick(C, studentKind, H.x, H.z, R, rng) || pick(C, 'study', H.x, H.z, R, rng) || pick(C, 'cafeTable', H.x, H.z, R, rng) || pick(C, 'bench', H.x, H.z, R, rng) || pick(C, 'work', H.x, H.z, R, rng))
@@ -385,10 +467,10 @@ export function daySchedule(region, res, day) {
     else if (after < 0.7) go(near('bench', 200), 15 + rng() * 30);
     else if (after < 0.85) go(near('busStop', 260), 6 + rng() * 8);
   } else {
-    const n = res.role === 'retiree' ? 2 + Math.floor(rng() * 2) : 3 + Math.floor(rng() * 3);
+    const n = res.role === 'retiree' ? 2 + Math.floor(rng() * 2) : (res.role === 'runner' ? 4 + Math.floor(rng() * 3) : 3 + Math.floor(rng() * 3));
     for (let k = 0; k < n; k++) {
       outing();
-      if (res.role === 'retiree' && k === 0 && t < 12 * 60) { go(H, 40, 12.2 * 60 + rng() * 60); } // home for lunch
+      if (res.role === 'retiree' && k === 0 && t < 12 * 60) { go(H, 40, 12.2 * 60 + rng() * 60); }
     }
   }
   go(H, 0, Math.max(t, (res.role === 'retiree' ? 16.5 : 17.5) * 60 + rng() * 120));
@@ -397,7 +479,7 @@ export function daySchedule(region, res, day) {
     if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
     go(H, 0);
   }
-  acts[acts.length - 1].until = Math.max(DAY + 1, acts.length > 1 ? acts[acts.length - 2].until + 1 : 0); // home for the night
+  acts[acts.length - 1].until = Math.max(DAY + 1, acts.length > 1 ? acts[acts.length - 2].until + 1 : 0);
   return acts;
 }
 
@@ -425,16 +507,23 @@ export function obstacleGrid(region) {
     arr.push(obj);
   };
   const add = (x, z, r) => {
-    const obj = { x, z, r, isObb: false, _qStamp: 0 };
+    const obj = { x, z, r, isObb: false, isBuilding: false, buildingId: null, _qStamp: 0 };
     const gx0 = Math.floor((x - r) / 8), gx1 = Math.floor((x + r) / 8);
     const gz0 = Math.floor((z - r) / 8), gz1 = Math.floor((z + r) / 8);
     for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
   };
-  const addObb = (x, z, hx, hz, yaw) => {
+  const addObb = (x, z, hx, hz, yaw, buildingId = null) => {
     const co = Math.cos(yaw), si = Math.sin(yaw);
     const ax = Math.abs(co) * hx + Math.abs(si) * hz;
     const az = Math.abs(si) * hx + Math.abs(co) * hz;
-    const obj = { x, z, hx, hz, yaw, co, si, r: Math.hypot(hx, hz), isObb: true, _qStamp: 0 };
+    const obj = {
+      x, z, hx, hz, yaw, co, si,
+      r: Math.hypot(hx, hz),
+      isObb: true,
+      isBuilding: buildingId != null,
+      buildingId,
+      _qStamp: 0,
+    };
     const gx0 = Math.floor((x - ax) / 8), gx1 = Math.floor((x + ax) / 8);
     const gz0 = Math.floor((z - az) / 8), gz1 = Math.floor((z + az) / 8);
     for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
@@ -449,7 +538,6 @@ export function obstacleGrid(region) {
       const sz = PROP_SIZE[p.kind] || { r: 0.4 };
       if (sz.r != null) add(p.x, p.z, sz.r);
       else {
-        // a long thing (bench, shelter, rack): a few circles along it
         const ax = Math.cos(p.yaw || 0), az = Math.sin(p.yaw || 0), r = Math.min(sz.hx, sz.hz);
         const n = Math.max(1, Math.round(Math.max(sz.hx, sz.hz) / r));
         const long = sz.hx >= sz.hz ? [ax, az] : [-az, ax];
@@ -457,15 +545,17 @@ export function obstacleGrid(region) {
       }
     }
     // Parked cars as full OBBs matching streamer.js yaw convention
-    for (const c of ch.parked) addObb(c.x, c.z, 1.1, 2.3, c.yaw || 0);
+    for (const c of ch.parked) addObb(c.x, c.z, 1.1, 2.3, c.yaw || 0, null);
     const lots = region.lots.get(cx, cz);
     if (lots) {
-      // Buildings as full OBBs matching streamer.js (-b.yaw) convention
-      for (const b of lots.buildings) addObb(b.x, b.z, b.hx, b.hz, -(b.yaw || 0));
+      // PROP-019: Buildings as full OBBs tagged with buildingId for selective doorStepT filtering & LOS occlusion
+      for (const b of lots.buildings) {
+        const bId = b.id != null ? b.id : b;
+        addObb(b.x, b.z, b.hx, b.hz, -(b.yaw || 0), bId);
+      }
       for (const p of lots.props) if (p.kind === 'streetlight' || p.kind === 'trafficlight') add(p.x, p.z, 0.2);
     }
     // PROP-03: Sample coastal elevation in this chunk and insert virtual repulsion circles
-    // along the shoreline (h < -0.35 bordering dry land) so lookaheadSteer glides along beaches.
     const sampleH = (region.ground && typeof region.ground.sampleHeight === 'function')
       ? region.ground.sampleHeight
       : (region.terrain && typeof region.terrain.sample === 'function' ? region.terrain.sample : null);
@@ -473,7 +563,6 @@ export function obstacleGrid(region) {
       const x0 = cx * lotSize, z0 = cz * lotSize;
       const step = 8;
       const n = Math.max(1, Math.round(lotSize / step));
-      // Quick coarse check to skip fully inland mountain/city chunks
       let maybeCoast = false;
       for (let ci = 0; ci <= 2 && !maybeCoast; ci++) {
         for (let cj = 0; cj <= 2 && !maybeCoast; cj++) {
@@ -495,7 +584,6 @@ export function obstacleGrid(region) {
           for (let ix = 1; ix <= n; ix++) {
             const h = hGrid[iz * pn + ix];
             if (h >= COAST_THRESH) continue;
-            // Only insert circles along the coastal boundary (adjacent to dry land)
             if (
               hGrid[iz * pn + (ix - 1)] >= COAST_THRESH ||
               hGrid[iz * pn + (ix + 1)] >= COAST_THRESH ||
@@ -504,7 +592,7 @@ export function obstacleGrid(region) {
             ) {
               const wx = x0 + (ix - 1) * step + step * 0.5;
               const wz = z0 + (iz - 1) * step + step * 0.5;
-              const obj = { x: wx, z: wz, r: 4.5, isObb: false, isCoast: true, _qStamp: 0 };
+              const obj = { x: wx, z: wz, r: 4.5, isObb: false, isBuilding: false, buildingId: null, isCoast: true, _qStamp: 0 };
               const gx0 = Math.floor((wx - 4.5) / 8), gx1 = Math.floor((wx + 4.5) / 8);
               const gz0 = Math.floor((wz - 4.5) / 8), gz1 = Math.floor((wz + 4.5) / 8);
               for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
@@ -514,14 +602,12 @@ export function obstacleGrid(region) {
       }
     }
   }
-  // Reusable zero-allocation scratch array + monotonic deduplication stamp for 3x3 cell queries
   const nearOut = [];
   let qStamp = 0;
   return {
     near(x, z) {
       const cx = Math.floor(x / lotSize), cz = Math.floor(z / lotSize);
       load(cx, cz);
-      // Also ensure adjacent lot chunks are loaded when near a chunk boundary
       const lx = x - cx * lotSize, lz = z - cz * lotSize;
       if (lx < 24) load(cx - 1, cz); else if (lx > lotSize - 24) load(cx + 1, cz);
       if (lz < 24) load(cx, cz - 1); else if (lz > lotSize - 24) load(cx, cz + 1);

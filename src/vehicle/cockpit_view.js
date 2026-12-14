@@ -1,21 +1,24 @@
+import * as THREE from 'three';
 import { registry } from '../registry.js';
 import { clamp } from '../shared/math.js';
 
 (function () {
   'use strict';
 
+  const CLUSTER_W = 256;
+  const CLUSTER_H = 128;
+  const MIRROR_W = 192;
+  const MIRROR_H = 64;
+  const CLUSTER_INTERVAL = 0.05; // 20 Hz max GPU upload cadence
+  const MIRROR_FRAME_CADENCE = 3; // Render rearview RT every 3rd frame (~20 Hz at 60 fps)
+
   // Distinct cockpit styling for all 8 vehicles
   const COCKPIT_THEMES = {
     sedan90: {
       dashTop: '#242930',
-      dashFace: '#313842',
+      dashFace: '#161b22',
       dashTrim: '#546070',
-      pillar: '#1a1e24',
-      wheelRim: '#181b20',
-      wheelSpoke: '#424a56',
-      wheelCenter: '#262b33',
-      centerStripe: null,
-      dialBack: '#0e1217',
+      dialBack: '#0c1016',
       dialTick: '#cfd8e2',
       needle: '#ff5232',
       accent: '#4ea2ff',
@@ -24,20 +27,13 @@ import { clamp } from '../shared/math.js';
       redline: 6500,
       isTruck: false,
       isOpenCage: false,
-      hasBoost: false,
-      wheelRadius: 56,
-      wheelY: 344
+      hasBoost: false
     },
     coupeGT: {
       dashTop: '#1a1c22',
-      dashFace: '#252932',
+      dashFace: '#13161d',
       dashTrim: '#b83228',
-      pillar: '#13151a',
-      wheelRim: '#121418',
-      wheelSpoke: '#828d9c',
-      wheelCenter: '#20242c',
-      centerStripe: '#e83828',
-      dialBack: '#0b0e12',
+      dialBack: '#0a0d12',
       dialTick: '#e8eef5',
       needle: '#ff7b24',
       accent: '#ff4838',
@@ -46,20 +42,13 @@ import { clamp } from '../shared/math.js';
       redline: 7400,
       isTruck: false,
       isOpenCage: false,
-      hasBoost: true,
-      wheelRadius: 54,
-      wheelY: 344
+      hasBoost: true
     },
     rally96: {
       dashTop: '#161b24',
-      dashFace: '#212836',
+      dashFace: '#121822',
       dashTrim: '#2356b8',
-      pillar: '#11151d',
-      wheelRim: '#16181e',
-      wheelSpoke: '#3b4350',
-      wheelCenter: '#1c222b',
-      centerStripe: '#f2c830',
-      dialBack: '#0a0d13',
+      dialBack: '#090c13',
       dialTick: '#e4ecf5',
       needle: '#f5cc2e',
       accent: '#f5cc2e',
@@ -68,20 +57,13 @@ import { clamp } from '../shared/math.js';
       redline: 7600,
       isTruck: false,
       isOpenCage: false,
-      hasBoost: true,
-      wheelRadius: 52,
-      wheelY: 344
+      hasBoost: true
     },
     pickup4x4: {
       dashTop: '#2a2621',
-      dashFace: '#3b362e',
+      dashFace: '#1b1915',
       dashTrim: '#78634a',
-      pillar: '#211e19',
-      wheelRim: '#201c17',
-      wheelSpoke: '#5c5449',
-      wheelCenter: '#312c25',
-      centerStripe: null,
-      dialBack: '#11120f',
+      dialBack: '#10110e',
       dialTick: '#dfd9c7',
       needle: '#ff8a2b',
       accent: '#76c456',
@@ -90,20 +72,13 @@ import { clamp } from '../shared/math.js';
       redline: 5100,
       isTruck: false,
       isOpenCage: false,
-      hasBoost: false,
-      wheelRadius: 59,
-      wheelY: 346
+      hasBoost: false
     },
     truckT65: {
       dashTop: '#24272b',
-      dashFace: '#343940',
+      dashFace: '#171a1e',
       dashTrim: '#c89030',
-      pillar: '#191c20',
-      wheelRim: '#16181b',
-      wheelSpoke: '#525860',
-      wheelCenter: '#292d33',
-      centerStripe: null,
-      dialBack: '#0e1012',
+      dialBack: '#0d0f12',
       dialTick: '#dce0e5',
       needle: '#f5a623',
       accent: '#f5a623',
@@ -112,20 +87,13 @@ import { clamp } from '../shared/math.js';
       redline: 3400,
       isTruck: true,
       isOpenCage: false,
-      hasBoost: true,
-      wheelRadius: 64,
-      wheelY: 350
+      hasBoost: true
     },
     bus88: {
       dashTop: '#282d32',
-      dashFace: '#394048',
+      dashFace: '#181c21',
       dashTrim: '#d49d2a',
-      pillar: '#1d2126',
-      wheelRim: '#16191d',
-      wheelSpoke: '#565e68',
-      wheelCenter: '#2c3138',
-      centerStripe: null,
-      dialBack: '#0e1215',
+      dialBack: '#0d1115',
       dialTick: '#d8e0e6',
       needle: '#f2a830',
       accent: '#56c2ff',
@@ -134,20 +102,13 @@ import { clamp } from '../shared/math.js';
       redline: 3200,
       isTruck: true,
       isOpenCage: false,
-      hasBoost: false,
-      wheelRadius: 66,
-      wheelY: 352
+      hasBoost: false
     },
     monster99: {
       dashTop: '#201c1c',
-      dashFace: '#2e2929',
+      dashFace: '#181414',
       dashTrim: '#d63a2c',
-      pillar: '#9a241c',
-      wheelRim: '#17181b',
-      wheelSpoke: '#6e7682',
-      wheelCenter: '#26282e',
-      centerStripe: '#ffca2c',
-      dialBack: '#0d0e10',
+      dialBack: '#0c0d10',
       dialTick: '#e8e4dc',
       needle: '#ff5c28',
       accent: '#ffca2c',
@@ -156,20 +117,13 @@ import { clamp } from '../shared/math.js';
       redline: 5800,
       isTruck: false,
       isOpenCage: false,
-      hasBoost: true,
-      wheelRadius: 58,
-      wheelY: 346
+      hasBoost: true
     },
     buggy04: {
       dashTop: '#1d2126',
-      dashFace: '#282d34',
+      dashFace: '#14181d',
       dashTrim: '#e0a224',
-      pillar: '#c4861e',
-      wheelRim: '#14171c',
-      wheelSpoke: '#747e8c',
-      wheelCenter: '#20252c',
-      centerStripe: '#ff4a2e',
-      dialBack: '#0a0d10',
+      dialBack: '#090c10',
       dialTick: '#e4ecf2',
       needle: '#ff6428',
       accent: '#f0b830',
@@ -178,13 +132,11 @@ import { clamp } from '../shared/math.js';
       redline: 7000,
       isTruck: false,
       isOpenCage: true,
-      hasBoost: false,
-      wheelRadius: 50,
-      wheelY: 344
+      hasBoost: false
     }
   };
 
-  // Hoisted static coordinate tables (zero per-frame allocations in 60 Hz cockpit draw loop)
+  // Hoisted static coordinate tables (zero per-frame allocations)
   const SHATTER_CORNERS = [
     { right: false, x0: 16, y0: 12, x1: 48, y1: 12, x2: 22, y2: 54 },
     { right: true,  x0: 16, y0: 12, x1: 52, y1: 12, x2: 24, y2: 58 },
@@ -198,34 +150,152 @@ import { clamp } from '../shared/math.js';
   ];
   const WIPER_OFFSETS = [-108, 78];
 
-  function createCockpitOverlay(hudRoot) {
-    // Aspect-matched 360p PSX resolution so circles (steering wheel, dials) stay circular on 16:9
+  // Shared scratch vectors (zero per-frame heap allocation)
+  const _eyeLocal = new THREE.Vector3();
+  const _eyeWorld = new THREE.Vector3();
+  const _lookLocal = new THREE.Vector3();
+  const _lookWorld = new THREE.Vector3();
+  const _upLocal = new THREE.Vector3();
+  const _upWorld = new THREE.Vector3();
+  const _mirrorPosLocal = new THREE.Vector3();
+  const _mirrorLookLocal = new THREE.Vector3();
+  const _mirrorPosWorld = new THREE.Vector3();
+  const _mirrorLookWorld = new THREE.Vector3();
+  const _worldQuat = new THREE.Quaternion();
+
+  /**
+   * Computes calibrated driver-eye local coordinates inside the 3D cabin
+   * (PROP-048: clear of windshield, hood, and headliner for all 8 vehicles).
+   */
+  function resolveEyeLocal(specKey, playerSim, outVec) {
+    const visuals = playerSim && playerSim.visuals;
+    if (visuals && visuals.internals && visuals.internals.cockpitEyeLocal) {
+      outVec.copy(visuals.internals.cockpitEyeLocal);
+      return outVec;
+    }
+    const specs = registry.VEHICLE_SPECS || (registry.VehicleModels && registry.VehicleModels.VEHICLE_SPECS);
+    const spec = (playerSim && playerSim.spec) || (specs && specs[specKey]) || (specs && specs.sedan90);
+    if (spec && spec.bodyStations) {
+      const bs = spec.bodyStations;
+      const hw = spec.halfWidth || 0.90;
+      const eyeX = -hw * 0.38;
+      const eyeY = Math.min(bs.yRoof - 0.14, bs.yBelt + 0.28);
+      const eyeZ = Math.min(bs.zCowl + 0.92, Math.max(bs.zCowl + 0.58, bs.zBPillar - 0.10));
+      outVec.set(eyeX, eyeY, eyeZ);
+      return outVec;
+    }
+    outVec.set(-0.34, 0.47, 0.14);
+    return outVec;
+  }
+
+  function createCockpitOverlay(hudRoot, opts) {
+    const options = opts || {};
     let W = 480;
     const H = 360;
-    const canvas = document.createElement('canvas');
-    canvas.id = 'psx-cockpit-canvas';
-    canvas.width = W;
-    canvas.height = H;
-    canvas.style.position = 'fixed';
-    canvas.style.inset = '0';
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    canvas.style.pointerEvents = 'none';
-    canvas.style.zIndex = '6';
-    canvas.style.imageRendering = 'pixelated';
-    canvas.style.display = 'none';
-    hudRoot.parentNode.insertBefore(canvas, hudRoot);
+    const hasDom = typeof document !== 'undefined' && typeof document.createElement === 'function';
 
-    const ctx = canvas.getContext('2d');
-    ctx.imageSmoothingEnabled = false;
+    // Lightweight windshield-only 2D overlay canvas (cracks, shatter shards, rain & wipers)
+    let canvas = null;
+    let ctx = null;
+    if (hasDom) {
+      canvas = document.createElement('canvas');
+      canvas.id = 'psx-cockpit-canvas';
+      canvas.width = W;
+      canvas.height = H;
+      canvas.style.position = 'fixed';
+      canvas.style.inset = '0';
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      canvas.style.pointerEvents = 'none';
+      canvas.style.zIndex = '6';
+      canvas.style.imageRendering = 'pixelated';
+      canvas.style.display = 'none';
+      if (hudRoot && hudRoot.parentNode) {
+        hudRoot.parentNode.insertBefore(canvas, hudRoot);
+      }
+      ctx = canvas.getContext ? canvas.getContext('2d') : null;
+      if (ctx) ctx.imageSmoothingEnabled = false;
+    }
 
+    // PROP-048: Dynamic 256x128 CanvasTexture for the 3D dashboard instrument cluster
+    let clusterCanvas = null;
+    let clusterCtx = null;
+    let clusterTexture = null;
+    if (hasDom) {
+      clusterCanvas = document.createElement('canvas');
+      clusterCanvas.width = CLUSTER_W;
+      clusterCanvas.height = CLUSTER_H;
+      clusterCtx = clusterCanvas.getContext ? clusterCanvas.getContext('2d') : null;
+      if (clusterCtx) clusterCtx.imageSmoothingEnabled = false;
+      clusterTexture = new THREE.CanvasTexture(clusterCanvas);
+      clusterTexture.magFilter = THREE.NearestFilter;
+      clusterTexture.minFilter = THREE.NearestFilter;
+      clusterTexture.generateMipmaps = false;
+      clusterTexture.userData = { disposable: true };
+    }
+
+    // PROP-049: Functional 192x64 Rearview Mirror WebGLRenderTarget + rear-facing camera
+    let mirrorRT = new THREE.WebGLRenderTarget(MIRROR_W, MIRROR_H, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      generateMipmaps: false
+    });
+    if (mirrorRT.texture) {
+      mirrorRT.texture.generateMipmaps = false;
+      mirrorRT.texture.minFilter = THREE.NearestFilter;
+      mirrorRT.texture.magFilter = THREE.NearestFilter;
+    }
+    const mirrorCamera = new THREE.PerspectiveCamera(58, MIRROR_W / MIRROR_H, 0.35, 160);
+
+    // Optional externally provided or auto-discovered WebGL render context
+    const renderCtx = {
+      renderer: options.renderer || null,
+      scene: options.scene || null,
+      camera: options.camera || null
+    };
+
+    let disposed = false;
     let visible = false;
     let swayX = 0;
     let swayY = 0;
+    let smoothedSteer = 0;
     let wiperPhase = 0;
     let rainClock = 0;
     let lastVw = 0;
     let lastVh = 0;
+
+    // Dirty-check & throttle state for cluster texture (20 Hz) and mirror RT (every 3rd frame)
+    let clusterAccum = CLUSTER_INTERVAL;
+    let lastClusterHash = '';
+    let clusterUploadCount = 0;
+    let mirrorFrameCounter = 0;
+    let mirrorRenderCount = 0;
+    let lastBoundVisuals = null;
+
+    function resolveRenderContext(playerSim) {
+      let renderer = renderCtx.renderer;
+      let scene = renderCtx.scene;
+      let camera = renderCtx.camera;
+      if ((!renderer || !scene || !camera) && typeof window !== 'undefined' && window.__PSX__ && window.__PSX__.pipe) {
+        const pipe = window.__PSX__.pipe;
+        if (!renderer) renderer = pipe.renderer || null;
+        if (!scene) scene = pipe.scene || null;
+        if (!camera) camera = pipe.camera || null;
+      }
+      if (!scene && playerSim && playerSim.visuals && playerSim.visuals.root && playerSim.visuals.root.parent) {
+        scene = playerSim.visuals.root.parent;
+      }
+      return { renderer: renderer, scene: scene, camera: camera };
+    }
+
+    function setRenderContext(ctxObj) {
+      if (!ctxObj) return;
+      if (ctxObj.renderer !== undefined) renderCtx.renderer = ctxObj.renderer;
+      if (ctxObj.scene !== undefined) renderCtx.scene = ctxObj.scene;
+      if (ctxObj.camera !== undefined) renderCtx.camera = ctxObj.camera;
+    }
 
     function resize(vw, vh) {
       const cw = Math.max(1, vw || (typeof window !== 'undefined' ? window.innerWidth : 480));
@@ -236,9 +306,11 @@ import { clamp } from '../shared/math.js';
       const nextW = Math.max(320, Math.round(H * (cw / ch)));
       if (nextW !== W) {
         W = nextW;
-        canvas.width = W;
-        canvas.height = H;
-        ctx.imageSmoothingEnabled = false;
+        if (canvas) {
+          canvas.width = W;
+          canvas.height = H;
+        }
+        if (ctx) ctx.imageSmoothingEnabled = false;
       }
       return { width: W, height: H };
     }
@@ -247,74 +319,333 @@ import { clamp } from '../shared/math.js';
       resize(window.innerWidth, window.innerHeight);
     }
 
-    function setVisible(v) {
-      if (visible === v) return;
-      visible = v;
-      canvas.style.display = v ? 'block' : 'none';
+    function bindVisuals(visuals) {
+      if (lastBoundVisuals === visuals) return;
+      if (lastBoundVisuals) {
+        if (typeof lastBoundVisuals.setDriverVisible === 'function') {
+          lastBoundVisuals.setDriverVisible(true);
+        }
+        if (typeof lastBoundVisuals.setClusterTexture === 'function') {
+          lastBoundVisuals.setClusterTexture(null);
+        }
+        if (typeof lastBoundVisuals.setRearviewTexture === 'function') {
+          lastBoundVisuals.setRearviewTexture(null);
+        }
+      }
+      lastBoundVisuals = visuals || null;
+      if (lastBoundVisuals) {
+        if (typeof lastBoundVisuals.setClusterTexture === 'function' && clusterTexture) {
+          lastBoundVisuals.setClusterTexture(clusterTexture);
+        }
+        if (typeof lastBoundVisuals.setRearviewTexture === 'function' && mirrorRT) {
+          lastBoundVisuals.setRearviewTexture(mirrorRT.texture);
+        }
+        if (typeof lastBoundVisuals.setDriverVisible === 'function') {
+          lastBoundVisuals.setDriverVisible(!visible);
+        }
+        lastClusterHash = '';
+        clusterAccum = CLUSTER_INTERVAL;
+      }
     }
 
-    function drawPixelDial(cx, cy, r, frac, redStartFrac, theme, label) {
-      // Recessed bezel
-      ctx.fillStyle = '#080a0d';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r + 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#525c6a';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r + 1, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = theme.dialBack;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r - 1, 0, Math.PI * 2);
-      ctx.fill();
+    function setVisible(v) {
+      const next = Boolean(v);
+      if (visible === next) return;
+      visible = next;
+      if (canvas) {
+        canvas.style.display = visible ? 'block' : 'none';
+      }
+      if (lastBoundVisuals && typeof lastBoundVisuals.setDriverVisible === 'function') {
+        lastBoundVisuals.setDriverVisible(!visible);
+      }
+      if (visible) {
+        // Force immediate fresh gauge & rearview render on entering cockpit view
+        clusterAccum = CLUSTER_INTERVAL;
+        mirrorFrameCounter = MIRROR_FRAME_CADENCE;
+      } else if (ctx) {
+        ctx.clearRect(0, 0, W, H);
+      }
+    }
 
-      const startA = Math.PI * 0.80;
-      const endA = Math.PI * 2.20;
+    /**
+     * Draws a crisp PSX analog dial onto the 256x128 instrument cluster canvas.
+     */
+    function drawClusterDial(g, cx, cy, r, frac, redStartFrac, theme, label, digitalText) {
+      g.fillStyle = '#07090c';
+      g.beginPath();
+      g.arc(cx, cy, r + 3, 0, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = '#505b6a';
+      g.beginPath();
+      g.arc(cx, cy, r + 1, 0, Math.PI * 2);
+      g.fill();
+
+      g.fillStyle = theme.dialBack;
+      g.beginPath();
+      g.arc(cx, cy, r - 1, 0, Math.PI * 2);
+      g.fill();
+
+      const startA = Math.PI * 0.78;
+      const endA = Math.PI * 2.22;
       const span = endA - startA;
 
       // Redline arc
       const redA = startA + span * redStartFrac;
-      ctx.strokeStyle = '#d93628';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r - 3, redA, endA);
-      ctx.stroke();
+      g.strokeStyle = '#e03526';
+      g.lineWidth = 3;
+      g.beginPath();
+      g.arc(cx, cy, r - 4, redA, endA);
+      g.stroke();
 
-      // Tick marks
-      for (let i = 0; i <= 8; i++) {
-        const a = startA + (i / 8) * span;
+      // Major & minor ticks
+      for (let i = 0; i <= 16; i++) {
+        const t = i / 16;
+        const a = startA + t * span;
         const c = Math.cos(a);
         const s = Math.sin(a);
-        ctx.strokeStyle = (i / 8 >= redStartFrac) ? '#ff4a38' : theme.dialTick;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(Math.round(cx + c * (r - 6)), Math.round(cy + s * (r - 6)));
-        ctx.lineTo(Math.round(cx + c * (r - 2)), Math.round(cy + s * (r - 2)));
-        ctx.stroke();
+        const major = (i % 2 === 0);
+        const innerR = major ? (r - 10) : (r - 6);
+        g.strokeStyle = t >= redStartFrac ? '#ff4a38' : theme.dialTick;
+        g.lineWidth = major ? 2 : 1;
+        g.beginPath();
+        g.moveTo(Math.round(cx + c * innerR), Math.round(cy + s * innerR));
+        g.lineTo(Math.round(cx + c * (r - 2)), Math.round(cy + s * (r - 2)));
+        g.stroke();
       }
 
-      ctx.fillStyle = '#8d9aa8';
-      ctx.font = 'bold 6px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(label, cx, cy + Math.round(r * 0.56));
+      g.fillStyle = '#9aa8b8';
+      g.font = 'bold 9px monospace';
+      g.textAlign = 'center';
+      g.fillText(label, cx, cy + Math.round(r * 0.42));
+
+      if (digitalText) {
+        g.fillStyle = theme.accent;
+        g.font = 'bold 11px monospace';
+        g.fillText(digitalText, cx, cy + Math.round(r * 0.72));
+      }
 
       // Live glowing needle
       const na = startA + clamp(frac, 0, 1.04) * span;
-      ctx.strokeStyle = theme.needle;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(Math.round(cx + Math.cos(na) * (r - 4)), Math.round(cy + Math.sin(na) * (r - 4)));
-      ctx.stroke();
+      g.strokeStyle = theme.needle;
+      g.lineWidth = 3;
+      g.beginPath();
+      g.moveTo(cx - Math.round(Math.cos(na) * 6), cy - Math.round(Math.sin(na) * 6));
+      g.lineTo(Math.round(cx + Math.cos(na) * (r - 6)), Math.round(cy + Math.sin(na) * (r - 6)));
+      g.stroke();
 
-      ctx.fillStyle = '#c0ccd8';
-      ctx.fillRect(cx - 1, cy - 1, 3, 3);
+      g.fillStyle = '#d4dee8';
+      g.fillRect(cx - 3, cy - 3, 6, 6);
+    }
+
+    /**
+     * Updates the 256x128 CanvasTexture instrument cluster with dirty-checking & 20 Hz throttling.
+     */
+    function updateClusterTexture(dt, specKey, theme, tel, nightAlpha, isThermal) {
+      if (!clusterCtx || !clusterTexture) return false;
+      clusterAccum += Math.max(0, dt || 0);
+      if (clusterAccum < CLUSTER_INTERVAL) return false;
+
+      const spd = Math.max(0, Math.round(tel.speedKmh || 0));
+      const rpmQ = Math.max(0, Math.round((tel.rpm || 0) / 50));
+      const gearStr = String(tel.gearLabel || '1');
+      const radWarn = tel.radiatorLeaking ? 1 : 0;
+      const tempWarn = (tel.coolantTemp > 105 || tel.engineSeized) ? 1 : 0;
+      const brkWarn = (tel.brakeTemp > 320) ? 1 : 0;
+      const boost01 = tel.nitroActive
+        ? 1.0
+        : clamp(Math.max(tel.turboBoost || 0, (tel.throttle || 0) * ((tel.rpm || 0) / theme.maxRpm) * 0.7), 0, 1);
+      const boostQ = Math.round(boost01 * 20);
+      const nightQ = Math.round(nightAlpha * 4);
+      const thermQ = isThermal ? 1 : 0;
+
+      const hash = specKey + '|' + spd + '|' + rpmQ + '|' + gearStr + '|' +
+        radWarn + tempWarn + brkWarn + '|' + boostQ + '|' + nightQ + '|' + thermQ;
+
+      if (hash === lastClusterHash) return false;
+      lastClusterHash = hash;
+      clusterAccum = 0;
+
+      const g = clusterCtx;
+      // Housing backdrop
+      g.fillStyle = theme.dashFace;
+      g.fillRect(0, 0, CLUSTER_W, CLUSTER_H);
+
+      // Top trim accent line & inner bezel
+      g.fillStyle = theme.dashTrim;
+      g.fillRect(0, 0, CLUSTER_W, 4);
+      g.fillRect(0, CLUSTER_H - 3, CLUSTER_W, 3);
+      g.strokeStyle = '#090c10';
+      g.lineWidth = 2;
+      g.strokeRect(2, 5, CLUSTER_W - 4, CLUSTER_H - 9);
+
+      // Left dial: Speedometer (KM/H)
+      const spdFrac = spd / theme.maxSpeed;
+      drawClusterDial(g, 58, 66, 46, spdFrac, 0.84, theme, 'KM/H', String(spd).padStart(3, '0'));
+
+      // Right dial: Tachometer (RPM)
+      const rpmFrac = (rpmQ * 50) / theme.maxRpm;
+      drawClusterDial(g, 198, 66, 46, rpmFrac, theme.redline / theme.maxRpm, theme, 'RPM', (rpmQ * 0.05).toFixed(1));
+
+      // Center digital gear display
+      g.fillStyle = '#080b10';
+      g.fillRect(110, 18, 36, 36);
+      g.strokeStyle = theme.dashTrim;
+      g.lineWidth = 1;
+      g.strokeRect(110.5, 18.5, 35, 35);
+      g.fillStyle = theme.accent;
+      g.font = 'bold 24px monospace';
+      g.textAlign = 'center';
+      g.fillText(gearStr, 128, 44);
+
+      // Warning indicator lamps (RAD / TEMP / BRK)
+      const lampY = 62;
+      g.fillStyle = radWarn ? '#ff8b1f' : '#222830';
+      g.fillRect(110, lampY, 10, 8);
+      g.fillStyle = tempWarn ? '#ff2b2b' : '#222830';
+      g.fillRect(123, lampY, 10, 8);
+      g.fillStyle = brkWarn ? '#ff5522' : '#222830';
+      g.fillRect(136, lampY, 10, 8);
+
+      g.fillStyle = '#7e8c9c';
+      g.font = 'bold 7px monospace';
+      g.fillText('RAD TMP BRK', 128, lampY + 17);
+
+      // Boost / Nitro bar
+      if (theme.hasBoost || (tel.turboBoost || 0) > 0.02 || tel.nitroActive) {
+        g.fillStyle = '#0c1016';
+        g.fillRect(110, 92, 36, 10);
+        g.fillStyle = tel.nitroActive ? '#44e0ff' : '#3ad1ff';
+        g.fillRect(111, 93, Math.round(34 * boost01), 8);
+        g.fillStyle = '#92b4c8';
+        g.font = 'bold 7px monospace';
+        g.fillText(tel.nitroActive ? 'N2O' : 'BST', 128, 112);
+      }
+
+      if (isThermal) {
+        g.fillStyle = 'rgba(12, 30, 72, 0.35)';
+        g.fillRect(0, 0, CLUSTER_W, CLUSTER_H);
+      } else if (nightAlpha > 0.05) {
+        // Subtle green/amber backlight tint at night
+        g.fillStyle = 'rgba(18, 28, 44, ' + (0.18 * nightAlpha).toFixed(3) + ')';
+        g.fillRect(0, 0, CLUSTER_W, CLUSTER_H);
+      }
+
+      clusterTexture.needsUpdate = true;
+      clusterUploadCount++;
+      return true;
+    }
+
+    /**
+     * Computes exact 3D cockpit camera position, look target, and up vector inside the cabin.
+     */
+    function computeCockpitCamera(specKey, playerSim, outPos, outLook, outUp) {
+      if (!playerSim) return false;
+      resolveEyeLocal(specKey, playerSim, _eyeLocal);
+
+      // Subtle G-force head sway inside cabin bounds (never clips windshield/pillars)
+      const headOffX = clamp(swayX * 0.0045, -0.04, 0.04);
+      const headOffY = clamp(-swayY * 0.0035, -0.025, 0.03);
+      _eyeLocal.x += headOffX;
+      _eyeLocal.y += headOffY;
+
+      const apexYaw = clamp((playerSim.steerAngle || 0) * 0.14, -0.14, 0.14);
+      _lookLocal.set(
+        _eyeLocal.x - Math.sin(apexYaw) * 18.0,
+        _eyeLocal.y - 0.65,
+        _eyeLocal.z - Math.cos(apexYaw) * 18.0
+      );
+      _upLocal.set(0, 1, 0);
+
+      const rootObj = playerSim.visuals && playerSim.visuals.root;
+      if (rootObj && typeof rootObj.localToWorld === 'function') {
+        if (typeof rootObj.updateMatrixWorld === 'function') rootObj.updateMatrixWorld(true);
+        _eyeWorld.copy(_eyeLocal);
+        rootObj.localToWorld(_eyeWorld);
+        _lookWorld.copy(_lookLocal);
+        rootObj.localToWorld(_lookWorld);
+        if (typeof rootObj.getWorldQuaternion === 'function') {
+          rootObj.getWorldQuaternion(_worldQuat);
+          _upWorld.copy(_upLocal).applyQuaternion(_worldQuat);
+        } else {
+          _upWorld.set(0, 1, 0);
+        }
+      } else {
+        const p = playerSim.pos || { x: 0, y: 0, z: 0 };
+        const yaw = playerSim.yaw || 0;
+        const cy = Math.cos(yaw);
+        const sy = Math.sin(yaw);
+        _eyeWorld.set(p.x + _eyeLocal.x * cy + _eyeLocal.z * sy, p.y + _eyeLocal.y, p.z - _eyeLocal.x * sy + _eyeLocal.z * cy);
+        _lookWorld.set(p.x + _lookLocal.x * cy + _lookLocal.z * sy, p.y + _lookLocal.y, p.z - _lookLocal.x * sy + _lookLocal.z * cy);
+        _upWorld.set(0, 1, 0);
+      }
+
+      if (outPos) outPos.copy(_eyeWorld);
+      if (outLook) outLook.copy(_lookWorld);
+      if (outUp) outUp.copy(_upWorld);
+      return true;
+    }
+
+    /**
+     * Renders the 192x64 rearview mirror WebGLRenderTarget at throttled cadence (every 3rd frame).
+     */
+    function updateRearviewMirror(playerSim, specKey) {
+      if (!mirrorRT || !visible || !playerSim) return false;
+      mirrorFrameCounter++;
+      if (mirrorFrameCounter < MIRROR_FRAME_CADENCE) return false;
+      mirrorFrameCounter = 0;
+
+      const rc = resolveRenderContext(playerSim);
+      if (!rc.renderer || !rc.scene) return false;
+
+      const visuals = playerSim.visuals;
+      const rootObj = visuals && visuals.root;
+      if (!rootObj) return false;
+
+      const spec = playerSim.spec || (registry.VEHICLE_SPECS && registry.VEHICLE_SPECS[specKey]);
+      const bs = spec && spec.bodyStations;
+      const yMirror = bs ? (bs.yRoof - 0.06) : 0.56;
+      const zMirror = bs ? (bs.zRoofRear + 0.04) : 0.92;
+
+      if (typeof rootObj.updateMatrixWorld === 'function') rootObj.updateMatrixWorld(true);
+      _mirrorPosLocal.set(0, yMirror, zMirror);
+      _mirrorLookLocal.set(0, yMirror - 0.28, zMirror + 16.0);
+
+      _mirrorPosWorld.copy(_mirrorPosLocal);
+      rootObj.localToWorld(_mirrorPosWorld);
+      _mirrorLookWorld.copy(_mirrorLookLocal);
+      rootObj.localToWorld(_mirrorLookWorld);
+
+      mirrorCamera.position.copy(_mirrorPosWorld);
+      if (typeof rootObj.getWorldQuaternion === 'function') {
+        rootObj.getWorldQuaternion(_worldQuat);
+        _upWorld.set(0, 1, 0).applyQuaternion(_worldQuat);
+        mirrorCamera.up.copy(_upWorld);
+      } else {
+        mirrorCamera.up.set(0, 1, 0);
+      }
+      mirrorCamera.lookAt(_mirrorLookWorld);
+      mirrorCamera.updateMatrixWorld(true);
+
+      const mirrorGrp = visuals.internals && visuals.internals.rearviewMirrorGroup;
+      const prevMirrorVis = mirrorGrp ? mirrorGrp.visible : true;
+      const prevRT = typeof rc.renderer.getRenderTarget === 'function' ? rc.renderer.getRenderTarget() : null;
+      try {
+        if (mirrorGrp) mirrorGrp.visible = false;
+        rc.renderer.setRenderTarget(mirrorRT);
+        if (typeof rc.renderer.clear === 'function') rc.renderer.clear();
+        rc.renderer.render(rc.scene, mirrorCamera);
+        mirrorRenderCount++;
+      } finally {
+        if (mirrorGrp) mirrorGrp.visible = prevMirrorVis;
+        rc.renderer.setRenderTarget(prevRT);
+      }
+      return true;
     }
 
     function drawCracks(glassStage, glassDamage, ox, oy) {
-      if (glassStage <= 0 && glassDamage < 0.22) return;
+      if (!ctx || (glassStage <= 0 && glassDamage < 0.22)) return;
       ctx.save();
-      // Stage 3 = shattered open center with jagged corner shards only (keeps road visible!)
       if (glassStage >= 3) {
         ctx.fillStyle = 'rgba(205, 228, 244, 0.36)';
         ctx.strokeStyle = 'rgba(235, 248, 255, 0.85)';
@@ -336,7 +667,6 @@ import { clamp } from '../shared/math.js';
         return;
       }
 
-      // Stage 1 / 2 cracks placed away from dead-center sightline so driving stays clear
       ctx.strokeStyle = 'rgba(225, 240, 250, 0.72)';
       ctx.lineWidth = 1;
       const lvl = Math.max(glassDamage, glassStage >= 2 ? 0.65 : 0.32);
@@ -361,7 +691,7 @@ import { clamp } from '../shared/math.js';
     }
 
     function drawWipers(dt, rainInt, ox, oy, dashY, cx) {
-      if (rainInt <= 0.05) return;
+      if (!ctx || rainInt <= 0.05) return;
       wiperPhase += dt * (2.6 + rainInt * 2.2);
       const sweep = 0.5 - 0.5 * Math.cos(wiperPhase);
       ctx.save();
@@ -381,272 +711,149 @@ import { clamp } from '../shared/math.js';
       ctx.restore();
     }
 
-    function drawSteeringWheel(cx, cy, r, steerAngle, theme) {
-      ctx.save();
-      ctx.translate(Math.round(cx), Math.round(cy));
-      const visualRot = -steerAngle * 3.1;
-      ctx.rotate(visualRot);
-
-      // Lower & side metallic spokes (keeps upper gauge arc wide open!)
-      ctx.strokeStyle = theme.wheelSpoke;
-      ctx.lineWidth = theme.isTruck ? 6 : 5;
-      ctx.beginPath();
-      ctx.moveTo(-r + 5, 5);
-      ctx.lineTo(r - 5, 5);
-      ctx.moveTo(0, 6);
-      ctx.lineTo(0, r - 5);
-      ctx.stroke();
-
-      // Wheel outer shadow & rim
-      ctx.strokeStyle = '#080a0d';
-      ctx.lineWidth = theme.isTruck ? 11 : 9;
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.strokeStyle = theme.wheelRim;
-      ctx.lineWidth = theme.isTruck ? 7 : 6;
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.stroke();
-
-      // Top leather specular highlight
-      ctx.strokeStyle = '#4e5866';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(0, 0, r - 2, -Math.PI * 0.85, -Math.PI * 0.15);
-      ctx.stroke();
-
-      if (theme.centerStripe) {
-        ctx.fillStyle = theme.centerStripe;
-        ctx.fillRect(-3, -r - 3, 6, 8);
-      }
-
-      // Horn pad
-      ctx.fillStyle = '#0c0e12';
-      ctx.beginPath();
-      ctx.arc(0, 4, 15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = theme.wheelCenter;
-      ctx.beginPath();
-      ctx.arc(0, 4, 12, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = theme.accent;
-      ctx.fillRect(-5, 2, 10, 3);
-
-      ctx.restore();
-    }
-
     function update(dt, specKey, tel, playerSim, aiVehicles, nightMode, thermalActive) {
-      if (!visible) return;
+      if (disposed || !visible) return;
+      const t = tel || {};
       if (typeof window !== 'undefined' && (window.innerWidth !== lastVw || window.innerHeight !== lastVh)) {
         resize(window.innerWidth, window.innerHeight);
       }
       const theme = COCKPIT_THEMES[specKey] || COCKPIT_THEMES.sedan90;
-      const cx = Math.round(W * 0.5);
 
       // Smooth G-force + suspension bump head sway
-      const impKick = clamp((tel.suspensionImpulse || 0) * 0.45, 0, 5);
-      const targetSwayX = clamp(-(tel.steerAngle || 0) * (tel.speedKmh || 0) * 0.085, -8, 8);
-      const targetSwayY = clamp(((tel.throttle || 0) - (tel.brake || 0)) * 3.5 + impKick, -5, 7);
-      const k = Math.min(1, dt * 9);
+      const impKick = clamp((t.suspensionImpulse || 0) * 0.45, 0, 5);
+      const targetSwayX = clamp(-(t.steerAngle || 0) * (t.speedKmh || 0) * 0.085, -8, 8);
+      const targetSwayY = clamp(((t.throttle || 0) - (t.brake || 0)) * 3.5 + impKick, -5, 7);
+      const k = Math.min(1, Math.max(0, dt || 0.016) * 9);
       swayX += (targetSwayX - swayX) * k;
       swayY += (targetSwayY - swayY) * k;
-      const ox = Math.round(swayX);
-      const oy = Math.round(swayY);
 
-      ctx.clearRect(0, 0, W, H);
-
-      // Glass damage reads canonical uppercase zone keys (FC/FL/FR/ROOF) + glassStage
-      const zDmg = tel.zones || {};
-      const frontZone = Math.max(zDmg.FC || 0, (zDmg.FL || 0) * 0.85, (zDmg.FR || 0) * 0.85, zDmg.front || 0);
-      const roofZone = Math.max(zDmg.ROOF || 0, zDmg.roof || 0);
-      const glassDamage = Math.max(frontZone, roofZone * 1.15);
-      const glassStage = tel.glassStage || 0;
-      if (!theme.isOpenCage) {
-        drawCracks(glassStage, glassDamage, ox, oy);
-      }
-
-      // Raindrops & animated wipers on windshield driven by sim-clock rainClock so Slow-Mo/Replay pause rain
-      const rainInt = tel.rainIntensity || 0;
-      const dashY = 286 + oy;
-      if (!theme.isOpenCage && glassStage < 3 && rainInt > 0.05) {
-        rainClock += Math.max(0, dt || 0);
-        const dropCount = Math.floor(42 * rainInt);
-        const tNow = rainClock;
-        const spdPush = Math.min(2.8, (tel.speedKmh || 0) / 50);
-        const dropSpan = Math.max(64, W - 44);
-        for (let d = 0; d < dropCount; d++) {
-          const seedX = ((d * 131 + 29) % dropSpan) + 22;
-          const phase = (tNow * (1.1 + (d % 5) * 0.25 + spdPush) + d * 0.37) % 1.0;
-          const dy = Math.floor(14 + phase * (dashY - 22));
-          const dx = Math.floor(seedX + Math.sin(tNow * 2.1 + d) * 2.2);
-          ctx.fillStyle = 'rgba(198,226,242,0.52)';
-          ctx.fillRect(dx, dy, 2, 5 + Math.floor(spdPush * 2));
-          ctx.fillStyle = 'rgba(238,250,255,0.72)';
-          ctx.fillRect(dx, dy + 4 + Math.floor(spdPush * 2), 2, 2);
-        }
-        drawWipers(dt, rainInt, ox, oy, dashY, cx);
-      }
-
-      // Slim, wide-view A-pillars & subtle top roof trim (leaves 82%+ screen open!)
-      ctx.fillStyle = theme.pillar;
-      if (theme.isOpenCage) {
-        // Tubular rollcage bars for buggy04
-        ctx.strokeStyle = theme.pillar;
-        ctx.lineWidth = 7;
-        ctx.beginPath();
-        ctx.moveTo(14, 0);
-        ctx.lineTo(6, dashY + 10);
-        ctx.moveTo(W - 14, 0);
-        ctx.lineTo(W - 6, dashY + 10);
-        ctx.moveTo(0, 7 + Math.max(0, oy * 0.5));
-        ctx.lineTo(W, 7 + Math.max(0, oy * 0.5));
-        ctx.stroke();
-        ctx.strokeStyle = '#ffd98a';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(17, 0);
-        ctx.lineTo(9, dashY + 10);
-        ctx.moveTo(W - 17, 0);
-        ctx.lineTo(W - 9, dashY + 10);
-        ctx.stroke();
-      } else {
-        // Thin top headliner strip (does not overlap top speedometer)
-        ctx.fillRect(0, 0, W, 8 + Math.max(0, Math.round(oy * 0.4)));
-        // Slim sloped A-pillars
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.lineTo(24 + ox * 0.3, 0);
-        ctx.lineTo(12 + ox * 0.4, dashY + 14);
-        ctx.lineTo(0, dashY + 14);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.moveTo(W, 0);
-        ctx.lineTo(W - 24 + ox * 0.3, 0);
-        ctx.lineTo(W - 12 + ox * 0.4, dashY + 14);
-        ctx.lineTo(W, dashY + 14);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      // Low-profile ergonomic dashboard deck centered on W / 2 (keeps hood & road crystal clear)
-      ctx.fillStyle = '#080a0c';
-      ctx.beginPath();
-      ctx.moveTo(0, dashY + 10);
-      ctx.lineTo(cx - 84 + ox, dashY - 12);
-      ctx.lineTo(cx + 84 + ox, dashY - 12);
-      ctx.lineTo(cx + 108 + ox, dashY + 6);
-      ctx.lineTo(W, dashY + 12);
-      ctx.lineTo(W, H);
-      ctx.lineTo(0, H);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = theme.dashTop;
-      ctx.beginPath();
-      ctx.moveTo(0, dashY + 13);
-      ctx.lineTo(cx - 82 + ox, dashY - 9);
-      ctx.lineTo(cx + 82 + ox, dashY - 9);
-      ctx.lineTo(cx + 106 + ox, dashY + 9);
-      ctx.lineTo(W, dashY + 15);
-      ctx.lineTo(W, H);
-      ctx.lineTo(0, H);
-      ctx.closePath();
-      ctx.fill();
-
-      // Recessed gauge binnacle (centered on W / 2 with driver steering wheel)
-      ctx.fillStyle = theme.dashFace;
-      ctx.fillRect(cx - 76 + ox, dashY - 2, 152, 66);
-      ctx.fillStyle = theme.dashTrim;
-      ctx.fillRect(cx - 76 + ox, dashY - 2, 152, 2);
-      const rightTrimX = cx + 110 + ox;
-      const rightTrimW = Math.max(48, W - rightTrimX - 12);
-      ctx.fillRect(rightTrimX, dashY + 20, rightTrimW, 2);
-
-      // Passenger side vent slats (compact so bottom-right HUD telemetry never clashes)
-      const ventX = cx + 116 + ox;
-      ctx.fillStyle = '#12151a';
-      ctx.fillRect(ventX, dashY + 28, 56, 18);
-      ctx.fillStyle = '#2b323c';
-      for (let vy = 0; vy < 4; vy++) {
-        ctx.fillRect(ventX + 4, dashY + 31 + vy * 4, 48, 2);
-      }
-
-      // PROP-87: Nighttime multiplicative darkening & FLIR thermal pass on cockpit structure
-      // Applied via source-atop BEFORE illuminated dials/lamps so windshield stays clear and gauges glow
-      const isThermal = Boolean(thermalActive || (tel && tel.thermalActive));
+      const isThermal = Boolean(thermalActive || t.thermalActive);
       const nightAlpha = typeof nightMode === 'number'
         ? clamp(nightMode, 0, 1)
         : (nightMode ? 1.0 : 0.0);
-      if (isThermal) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-atop';
-        ctx.fillStyle = 'rgba(10, 24, 58, 0.74)';
-        ctx.fillRect(0, 0, W, H);
-        ctx.restore();
-      } else if (nightAlpha > 0.01) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-atop';
-        ctx.fillStyle = 'rgba(6, 10, 22, ' + (0.58 * nightAlpha).toFixed(3) + ')';
-        ctx.fillRect(0, 0, W, H);
-        ctx.restore();
+
+      // 1. Bind 3D cabin textures, hide driver silhouette, and animate 3D steering wheel (PROP-048)
+      const visuals = playerSim && playerSim.visuals;
+      if (visuals) {
+        bindVisuals(visuals);
+        const targetSteer = t.steerAngle !== undefined ? t.steerAngle : (playerSim.steerAngle || 0);
+        smoothedSteer += (targetSteer - smoothedSteer) * Math.min(1, Math.max(0, dt || 0.016) * 18);
+        if (visuals.internals && visuals.internals.steerWheel) {
+          visuals.internals.steerWheel.rotation.z = -smoothedSteer * 3.1;
+        }
       }
 
-      // Speedometer (left) and Tachometer (right) visible cleanly through upper steering wheel arc
-      const spdFrac = (tel.speedKmh || 0) / theme.maxSpeed;
-      drawPixelDial(cx - 38 + ox, dashY + 28, 23, spdFrac, 0.85, theme, 'KM/H');
+      // 2. Update 256x128 dynamic instrument cluster CanvasTexture (dirty-checked at 20 Hz)
+      updateClusterTexture(dt, specKey, theme, t, nightAlpha, isThermal);
 
-      const rpmFrac = (tel.rpm || 0) / theme.maxRpm;
-      drawPixelDial(cx + 38 + ox, dashY + 28, 23, rpmFrac, theme.redline / theme.maxRpm, theme, 'RPM');
-
-      // Center instrument digital gear + real warning lamps
-      ctx.fillStyle = '#090c10';
-      ctx.fillRect(cx - 10 + ox, dashY + 8, 20, 18);
-      ctx.fillStyle = theme.accent;
-      ctx.font = 'bold 12px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(String(tel.gearLabel || '1'), cx + ox, dashY + 21);
-
-      const lampY = dashY + 30;
-      ctx.fillStyle = tel.radiatorLeaking ? '#ff8b1f' : '#242930';
-      ctx.fillRect(cx - 10 + ox, lampY, 6, 4);
-      ctx.fillStyle = (tel.coolantTemp > 105 || tel.engineSeized) ? '#ff2b2b' : '#242930';
-      ctx.fillRect(cx - 2 + ox, lampY, 6, 4);
-      ctx.fillStyle = (tel.brakeTemp > 320) ? '#ff5522' : '#242930';
-      ctx.fillRect(cx + 6 + ox, lampY, 6, 4);
-
-      if (theme.hasBoost || (tel.turboBoost || 0) > 0.02 || tel.nitroActive) {
-        const boost01 = tel.nitroActive
-          ? 1.0
-          : clamp(Math.max(tel.turboBoost || 0, (tel.throttle || 0) * ((tel.rpm || 0) / theme.maxRpm) * 0.7), 0, 1);
-        ctx.fillStyle = '#0f1318';
-        ctx.fillRect(cx - 11 + ox, dashY + 38, 22, 4);
-        ctx.fillStyle = tel.nitroActive ? '#44e0ff' : '#3ad1ff';
-        ctx.fillRect(cx - 11 + ox, dashY + 38, Math.round(22 * boost01), 4);
+      // 3. Align 3D cockpit camera to calibrated cabin driver eye when camera handle is available
+      const rc = resolveRenderContext(playerSim);
+      if (rc.camera && playerSim) {
+        if (computeCockpitCamera(specKey, playerSim, _eyeWorld, _lookWorld, _upWorld)) {
+          rc.camera.position.copy(_eyeWorld);
+          if (rc.camera.up && rc.camera.up.copy) {
+            const absRoll = Math.abs(playerSim.roll || 0);
+            const upBlend = absRoll > 0.9 ? 1.0 : 0.65;
+            rc.camera.up.set(
+              _upWorld.x * upBlend,
+              _upWorld.y * upBlend + (1.0 - upBlend),
+              _upWorld.z * upBlend
+            ).normalize();
+          }
+          if (typeof rc.camera.lookAt === 'function') {
+            rc.camera.lookAt(_lookWorld);
+          }
+        }
       }
 
-      // Animated steering wheel positioned low enough to frame dials without blocking them
-      drawSteeringWheel(cx + ox, theme.wheelY + oy, theme.wheelRadius, tel.steerAngle || 0, theme);
-      if (isThermal || nightAlpha > 0.01) {
-        // Subtle shadow veil over lower steering wheel rim only (below gauge cluster)
-        ctx.save();
-        ctx.globalCompositeOperation = 'source-atop';
-        ctx.fillStyle = isThermal
-          ? 'rgba(10, 24, 58, 0.62)'
-          : ('rgba(6, 10, 22, ' + (0.48 * nightAlpha).toFixed(3) + ')');
-        ctx.fillRect(cx - theme.wheelRadius - 12 + ox, dashY + 44, (theme.wheelRadius + 12) * 2, H - (dashY + 44));
-        ctx.restore();
+      // 4. Update 192x64 rearview mirror WebGLRenderTarget (throttled every 3rd frame, PROP-049)
+      updateRearviewMirror(playerSim, specKey);
+
+      // 5. Windshield-only 2D overlay (cracks & rain/wipers — zero 2D dashboard/wheel clutter)
+      if (ctx) {
+        const cx = Math.round(W * 0.5);
+        const ox = Math.round(swayX);
+        const oy = Math.round(swayY);
+        ctx.clearRect(0, 0, W, H);
+
+        const zDmg = t.zones || {};
+        const frontZone = Math.max(zDmg.FC || 0, (zDmg.FL || 0) * 0.85, (zDmg.FR || 0) * 0.85, zDmg.front || 0);
+        const roofZone = Math.max(zDmg.ROOF || 0, zDmg.roof || 0);
+        const glassDamage = Math.max(frontZone, roofZone * 1.15);
+        const glassStage = t.glassStage || 0;
+        if (!theme.isOpenCage) {
+          drawCracks(glassStage, glassDamage, ox, oy);
+        }
+
+        const rainInt = t.rainIntensity || 0;
+        const dashY = 286 + oy;
+        if (!theme.isOpenCage && glassStage < 3 && rainInt > 0.05) {
+          rainClock += Math.max(0, dt || 0);
+          const dropCount = Math.floor(42 * rainInt);
+          const tNow = rainClock;
+          const spdPush = Math.min(2.8, (t.speedKmh || 0) / 50);
+          const dropSpan = Math.max(64, W - 44);
+          for (let d = 0; d < dropCount; d++) {
+            const seedX = ((d * 131 + 29) % dropSpan) + 22;
+            const phase = (tNow * (1.1 + (d % 5) * 0.25 + spdPush) + d * 0.37) % 1.0;
+            const dy = Math.floor(14 + phase * (dashY - 22));
+            const dx = Math.floor(seedX + Math.sin(tNow * 2.1 + d) * 2.2);
+            ctx.fillStyle = 'rgba(198,226,242,0.52)';
+            ctx.fillRect(dx, dy, 2, 5 + Math.floor(spdPush * 2));
+            ctx.fillStyle = 'rgba(238,250,255,0.72)';
+            ctx.fillRect(dx, dy + 4 + Math.floor(spdPush * 2), 2, 2);
+          }
+          drawWipers(dt, rainInt, ox, oy, dashY, cx);
+        }
       }
+    }
+
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      visible = false;
+      bindVisuals(null);
+      if (mirrorRT) {
+        if (typeof mirrorRT.dispose === 'function') mirrorRT.dispose();
+        mirrorRT = null;
+      }
+      if (clusterTexture) {
+        if (typeof clusterTexture.dispose === 'function') clusterTexture.dispose();
+        clusterTexture = null;
+      }
+      clusterCanvas = null;
+      clusterCtx = null;
+      if (canvas && canvas.parentNode) {
+        canvas.parentNode.removeChild(canvas);
+      }
+      canvas = null;
+      ctx = null;
+      renderCtx.renderer = null;
+      renderCtx.scene = null;
+      renderCtx.camera = null;
     }
 
     return {
       setVisible: setVisible,
       isVisible: function () { return visible; },
       resize: resize,
-      update: update
+      setRenderContext: setRenderContext,
+      computeCockpitCamera: computeCockpitCamera,
+      getClusterTexture: function () { return clusterTexture; },
+      getRearviewRenderTarget: function () { return mirrorRT; },
+      getStats: function () {
+        return {
+          clusterWidth: CLUSTER_W,
+          clusterHeight: CLUSTER_H,
+          mirrorWidth: MIRROR_W,
+          mirrorHeight: MIRROR_H,
+          clusterUploadCount: clusterUploadCount,
+          mirrorRenderCount: mirrorRenderCount,
+          disposed: disposed
+        };
+      },
+      update: update,
+      dispose: dispose
     };
   }
 

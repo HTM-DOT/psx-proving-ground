@@ -4,13 +4,61 @@
  */
 
 /**
+ * PROP-106: Finds the lowest overhead ceiling/overhang underside above (x, baseY, z)
+ * using rotated OBB checks against nearby colliders. Returns Infinity if open sky.
+ */
+export function findCeilingHeight(x, baseY, z, track) {
+  if (!track) return Infinity;
+  const cols = typeof track.collidersNear === 'function'
+    ? track.collidersNear(x, z)
+    : (track.colliders || null);
+  if (!cols || !cols.length) return Infinity;
+  let lowest = Infinity;
+  const pad = 0.25;
+  for (let i = 0; i < cols.length; i++) {
+    const c = cols[i];
+    if (!c) continue;
+    const roofBot = c.cy - c.hy;
+    const roofTop = c.cy + c.hy;
+    if (roofBot <= baseY + 0.1 || roofBot >= lowest || roofBot > baseY + 32.0) continue;
+    if (roofTop <= baseY + 0.5) continue;
+    const dx = x - c.cx;
+    const dz = z - c.cz;
+    const yaw = c.yaw || 0;
+    let lx = dx, lz = dz;
+    if (yaw !== 0) {
+      const co = Math.cos(yaw), si = Math.sin(yaw);
+      lx = dx * co - dz * si;
+      lz = dx * si + dz * co;
+    }
+    if (Math.abs(lx) <= c.hx + pad && Math.abs(lz) <= c.hz + pad) {
+      lowest = roofBot;
+    }
+  }
+  return lowest;
+}
+
+/**
  * A wall behind the car pulled the chase camera in. If that leaves it closer than `keepOut`
  * metres (horizontally) to the car's pivot, raise it over the roof so it looks down at the car
- * instead of ending up inside the body. Mutates `cam` ({x, y, z}).
+ * instead of ending up inside the body, while clamping below any overhead ceiling/bridge/awning
+ * (`ceilingHeight - 0.25 m`, PROP-106). Mutates `cam` ({x, y, z}).
  */
-export function liftOverCar(px, py, pz, cam, keepOut) {
+export function liftOverCar(px, py, pz, cam, keepOut, track) {
   const hd = Math.hypot(cam.x - px, cam.z - pz);
-  if (hd < keepOut) cam.y = Math.max(cam.y, py + (keepOut - hd) * 0.85 + 0.5);
+  if (hd < keepOut) {
+    let targetY = Math.max(cam.y, py + (keepOut - hd) * 0.85 + 0.5);
+    if (track) {
+      const ceilCam = findCeilingHeight(cam.x, py, cam.z, track);
+      const ceilCar = findCeilingHeight(px, py, pz, track);
+      const ceilY = Math.min(ceilCam, ceilCar);
+      if (Number.isFinite(ceilY)) {
+        const maxAllowedY = ceilY - 0.25;
+        targetY = Math.min(targetY, maxAllowedY);
+      }
+    }
+    cam.y = targetY;
+  }
   return cam;
 }
 
@@ -119,7 +167,7 @@ export function resolveCameraCollision(focusPt, desiredPos, track, opts) {
   }
 
   if (keepOut > 0) {
-    liftOverCar(fx, fy, fz, desiredPos, keepOut);
+    liftOverCar(fx, fy, fz, desiredPos, keepOut, track);
     dy = desiredPos.y - fy;
   }
 
@@ -147,6 +195,11 @@ export function resolveCameraCollision(focusPt, desiredPos, track, opts) {
     const endGy = sampleTerrainHeight(track, desiredPos.x, desiredPos.z);
     if (desiredPos.y < endGy + minClearance) {
       desiredPos.y = endGy + minClearance;
+    }
+    // PROP-106: Never let terrain/keepOut lift push camera through an overhead ceiling/bridge/awning
+    const endCeil = findCeilingHeight(desiredPos.x, Math.min(fy, endGy + 0.5), desiredPos.z, track);
+    if (Number.isFinite(endCeil) && desiredPos.y > endCeil - 0.25) {
+      desiredPos.y = Math.max(endGy + 0.25, endCeil - 0.25);
     }
   }
 

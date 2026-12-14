@@ -81,7 +81,18 @@ export function generateLots(terrain, roads, seed, detail) {
     if (!chunks.has(k)) chunks.set(k, { buildings: [], trees: [], props: [], fields: [], sites: [] });
     return chunks.get(k);
   };
+  const WATER_CLEARANCE = 0.65;
   const land = (x, z) => terrain.sample(x, z) >= 2;
+  /** PROP-080: Reject any lot whose 4 rotated footprint corners dip below water + 0.65 m. */
+  function cornersAboveWater(b, minH = WATER_CLEARANCE) {
+    const c = Math.cos(b.yaw || 0), sn = Math.sin(b.yaw || 0);
+    const hx = b.hx || 0, hz = b.hz || 0;
+    const h00 = terrain.sample(b.x + c * hx - sn * hz, b.z + sn * hx + c * hz);
+    const h01 = terrain.sample(b.x + c * hx + sn * hz, b.z + sn * hx - c * hz);
+    const h10 = terrain.sample(b.x - c * hx - sn * hz, b.z - sn * hx + c * hz);
+    const h11 = terrain.sample(b.x - c * hx + sn * hz, b.z - sn * hx - c * hz);
+    return Math.min(h00, h01, h10, h11) >= minH;
+  }
   const metro = roads.settlements.find((s) => s.kind === 'metro');
   const port = roads.settlements.find((s) => s.kind === 'port');
   const industry = roads.settlements.find((s) => s.kind === 'industry');
@@ -100,7 +111,7 @@ export function generateLots(terrain, roads, seed, detail) {
     return false;
   }
   function tryBuilding(b, margin = 1.5, pad = 1.5) {
-    if (!land(b.x, b.z) || blockedBySite(b.x, b.z)) return false;
+    if (!land(b.x, b.z) || !cornersAboveWater(b, WATER_CLEARANCE) || blockedBySite(b.x, b.z)) return false;
     if (!clearOfRoads(ridx, b, margin) || nearBuildings(b, pad)) return false;
     const k = Math.floor(b.x / CELL) + ',' + Math.floor(b.z / CELL);
     if (!placed.has(k)) placed.set(k, []);
@@ -283,7 +294,7 @@ export function generateLots(terrain, roads, seed, detail) {
   for (let k = 0; k < (low ? 30 : 60); k++) {
     const x = port.x - 40 - rng() * 220, z = port.z + (rng() - 0.5) * 300;
     const c = { x, z, hx: 6, hz: 1.3, yaw: Math.PI / 2 * Math.round(rng()), h: 2.6, kind: 'container' };
-    if (land(x, z) && clearOfRoads(ridx, c, 1) && !nearBuildings(c, 0.5)) {
+    if (land(x, z) && cornersAboveWater(c, WATER_CLEARANCE) && clearOfRoads(ridx, c, 1) && !nearBuildings(c, 0.5)) {
       chunk(x, z).props.push({ x, z, yaw: c.yaw, kind: 'container' });
       const kk = Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
       if (!placed.has(kk)) placed.set(kk, []);
@@ -295,7 +306,7 @@ export function generateLots(terrain, roads, seed, detail) {
     const z = port.z + (k - 1) * 70;
     for (let x = port.x + 40; x > port.x - 220; x -= 6) {
       const cr = { x, z, hx: 9, hz: 9, yaw: 0, h: 28, kind: 'crane' };
-      if (!land(x, z) || !clearOfRoads(ridx, cr, 0) || nearBuildings(cr, 0.5)) continue;
+      if (!land(x, z) || !cornersAboveWater(cr, WATER_CLEARANCE) || !clearOfRoads(ridx, cr, 0) || nearBuildings(cr, 0.5)) continue;
       chunk(x, z).props.push({ x, z, yaw: 0, kind: 'crane' });
       const kk = Math.floor(x / CELL) + ',' + Math.floor(z / CELL);
       if (!placed.has(kk)) placed.set(kk, []);
@@ -321,7 +332,7 @@ export function generateLots(terrain, roads, seed, detail) {
     for (let q = 0; q < nf; q++) {
       const ang = rng() * Math.PI * 2, dist = 90 + rng() * 140;
       const fld = { x: f.x + Math.cos(ang) * dist, z: f.z + Math.sin(ang) * dist, hx: 30 + rng() * 30, hz: 20 + rng() * 25, yaw, h: 0 };
-      if (land(fld.x, fld.z) && clearOfRoads(ridx, fld, 2) && !nearBuildings(fld, 2)) {
+      if (land(fld.x, fld.z) && cornersAboveWater(fld, WATER_CLEARANCE) && clearOfRoads(ridx, fld, 2) && !nearBuildings(fld, 2)) {
         chunk(fld.x, fld.z).fields.push({ x: fld.x, z: fld.z, hx: fld.hx, hz: fld.hz, yaw, crop: Math.floor(rng() * 3) });
       }
     }

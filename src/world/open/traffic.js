@@ -8,12 +8,16 @@ import { isSignalizedNode, signalPhase, streetscape } from './streetscape.js';
 // the player and hand themselves to the physics engine (onPromote) when something touches them.
 
 const SPEED = { highway: 30, ring: 18, avenue: 16, street: 11, rural: 20, dirt: 9 };
+export const ROAD_PRIORITY = { highway: 4, ring: 3, avenue: 2, rural: 2, street: 1, dirt: 0 };
+
+// PROP-045 / PROP-054: Per-archetype headlight/taillight Y offsets + heights, and aligned van LOD mapping
 const SHAPES = [
-  { name: 'sedan', hx: 0.90, hz: 2.20, wr: 0.34, wfZ: -1.38, wrZ: 1.38, specKey: 'sedan90' },
-  { name: 'hatch', hx: 0.86, hz: 1.92, wr: 0.32, wfZ: -1.18, wrZ: 1.18, specKey: 'rally96' },
-  { name: 'van', hx: 1.04, hz: 2.58, wr: 0.38, wfZ: -1.68, wrZ: 1.62, specKey: 'truckT65' },
-  { name: 'pickup', hx: 1.00, hz: 2.55, wr: 0.40, wfZ: -1.62, wrZ: 1.62, specKey: 'pickup4x4' },
+  { name: 'sedan',  hx: 0.90, hz: 2.20, wr: 0.34, wfZ: -1.38, wrZ: 1.38, specKey: 'sedan90',   hlY: 0.68, hlH: 0.14, tlY: 0.72, tlH: 0.15, seatY: 0.88, seatZ: -0.18 },
+  { name: 'hatch',  hx: 0.86, hz: 1.92, wr: 0.32, wfZ: -1.18, wrZ: 1.18, specKey: 'rally96',   hlY: 0.64, hlH: 0.14, tlY: 0.68, tlH: 0.14, seatY: 0.86, seatZ: -0.10 },
+  { name: 'van',    hx: 1.04, hz: 2.58, wr: 0.38, wfZ: -1.68, wrZ: 1.62, specKey: 'pickup4x4', hlY: 0.84, hlH: 0.18, tlY: 0.90, tlH: 0.20, seatY: 1.16, seatZ: -0.82 },
+  { name: 'pickup', hx: 1.00, hz: 2.55, wr: 0.40, wfZ: -1.62, wrZ: 1.62, specKey: 'pickup4x4', hlY: 0.82, hlH: 0.16, tlY: 0.86, tlH: 0.18, seatY: 1.08, seatZ: -0.25 },
 ];
+const SHAPE_WEIGHTS = [0.42, 0.26, 0.16, 0.16];
 const DEADLOCK_TIMEOUT = 6.0;
 const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a8f96, 0x6b2d5c];
 // Cars appear at least SPAWN_MIN m away in front of the camera, but as close as SPAWN_BEHIND
@@ -24,9 +28,12 @@ const CAND_RADIUS = SPAWN_MAX + 40, CAND_REFRESH = 40, LANE_SPACING = 70;
 const GAP = 12, ENTRY_CLEAR = 14, YIELD_SEC = 0.55;
 const NEAR_DEFAULT_COUNT = 14, NEAR_LOW_COUNT = 6, NEAR_DEFAULT_RADIUS = 150, NEAR_HYSTERESIS = 25;
 const IDM_ACCEL = 3.2, IDM_COMF_DECEL = 4.5, IDM_MAX_DECEL = 14.0, IDM_HEADWAY = 1.2, IDM_JAM = 3.8;
+const MOBIL_POLITENESS = 0.25, MOBIL_THRESHOLD = 0.55, MOBIL_B_SAFE = 4.0;
+const OBSTACLE_SPAWN_CLEAR_SQ = 9.0 * 9.0;
 
+// PROP-031: Dual-lane support on highway, ring, and wide avenues (>= 14 m)
 function isMultiLane(edge) {
-  return edge.kind === 'highway' || edge.kind === 'ring';
+  return edge.kind === 'highway' || edge.kind === 'ring' || (edge.kind === 'avenue' && (edge.width || 16) >= 14);
 }
 
 function wrapAngle(a) {
@@ -36,9 +43,16 @@ function wrapAngle(a) {
   return r;
 }
 
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
 /** Lateral offset from road centre line to the right-hand travel lane (laneIndex 0 = outer, 1 = inner fast lane). */
 export function laneOffset(edge, laneIndex = 0) {
-  if (edge.kind === 'avenue') return 3.2; // leaves 1.28 m+ clearance from curb-parked cars on 16 m avenues
+  if (edge.kind === 'avenue') {
+    if ((edge.width || 16) >= 14) return laneIndex === 1 ? 1.85 : 4.25;
+    return 3.2;
+  }
   if (edge.kind === 'highway') return laneIndex === 1 ? 2.8 : 6.8;
   if (edge.kind === 'ring') return laneIndex === 1 ? 2.2 : 5.8;
   return edge.width / 4;
@@ -54,92 +68,226 @@ export function laneOffsetPoint(edge, i, t, dir, customOff) {
   return { x: a.x + dx * t - fz * off, z: a.z + dz * t + fx * off };
 }
 
-/** Tapered 3D frustum aligned with car axes (-Z front, +Z rear, +Y up) for sloped hoods/cabins/trunks. */
-function addFrustum(b, bx, bzF, bzR, y0, tx, tzF, tzR, y1, colTop, colFront, colRear, colSides) {
-  const bFL = [-bx, y0, bzF], bFR = [bx, y0, bzF], bRR = [bx, y0, bzR], bRL = [-bx, y0, bzR];
-  const tFL = [-tx, y1, tzF], tFR = [tx, y1, tzF], tRR = [tx, y1, tzR], tRL = [-tx, y1, tzR];
-  const dy = y1 - y0;
-  // Front face (-Z)
-  b.face(bFL, bFR, tFR, tFL, [0, tzF - bzF, -dy], colFront);
-  // Rear face (+Z)
-  b.face(bRR, bRL, tRL, tRR, [0, bzR - tzR, dy], colRear);
-  // Left face (-X)
-  b.face(bRL, bFL, tFL, tRL, [-dy, bx - tx, 0], colSides);
-  // Right face (+X)
-  b.face(bFR, bRR, tRR, tFR, [dy, bx - tx, 0], colSides);
-  // Top face (+Y)
-  b.face(tFL, tFR, tRR, tRL, [0, 1, 0], colTop);
-}
-
-/** PROP-83: Procedural 128x128 Canvas2D vehicle atlas (grille, headlights, Fresnel glass, taillights, plates). */
+/**
+ * PROP-044 / PROP-045: Procedural 512x512 Canvas2D vehicle atlas with mipmaps & alpha paint mask.
+ * Alpha channel = 255 on paintable body panels (tinted by instanceColor), 0 on windows, headlights,
+ * taillights, grilles, bumpers, trim, and license plates so instanceColor never bleeds into them.
+ */
 let _trafficAtlasTex = null;
 function createTrafficAtlasTexture() {
   if (_trafficAtlasTex) return _trafficAtlasTex;
   if (typeof document === 'undefined') return null;
-  const W = 128, H = 128;
+  const W = 512, H = 512;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
-  ctx.imageSmoothingEnabled = false;
-  // Base bright neutral paint (tinted by instanceColor)
-  ctx.fillStyle = '#e6e8ec';
+
+  // Separate mask canvas: white (#ffffff) = paintable body panel (alpha 255), black (#000000) = untinted (alpha 0)
+  const mc = document.createElement('canvas');
+  mc.width = W; mc.height = H;
+  const mctx = mc.getContext('2d');
+
+  // Helper to paint an untinted feature onto mask (alpha 0)
+  const maskNoPaint = (x, y, w, h) => {
+    if (!mctx) return;
+    mctx.fillStyle = '#000000';
+    mctx.fillRect(x, y, w, h);
+  };
+
+  // Start mask all white (paintable)
+  if (mctx) {
+    mctx.fillStyle = '#ffffff';
+    mctx.fillRect(0, 0, W, H);
+  }
+
+  // Base bright neutral paint (multiplied by instanceColor where alpha = 1)
+  ctx.fillStyle = '#eceef2';
   ctx.fillRect(0, 0, W, H);
-  // Subtle body panel seams & side trim in upper-left quadrant [0..64, 0..64]
+
+  // ---- Upper-left quadrant [0..256, 0..256]: Side & roof body panels ----
   ctx.strokeStyle = 'rgba(20,24,30,0.28)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(2, 2, 60, 60);
-  ctx.fillStyle = 'rgba(25,28,34,0.35)';
-  ctx.fillRect(4, 34, 56, 3);
-  ctx.fillRect(24, 24, 6, 2);
-  ctx.fillRect(42, 24, 6, 2);
-  // Windshield & glass with Fresnel sky-to-dark reflection gradient in upper-right [64..128, 0..64]
-  const grad = ctx.createLinearGradient(64, 0, 128, 64);
-  grad.addColorStop(0.0, '#8fb8d8');
-  grad.addColorStop(0.35, '#415c76');
-  grad.addColorStop(0.75, '#1d2a38');
-  grad.addColorStop(1.0, '#101820');
-  ctx.fillStyle = grad;
-  ctx.fillRect(64, 0, 64, 64);
-  ctx.fillStyle = 'rgba(220,242,255,0.22)';
-  ctx.fillRect(72, 6, 18, 48);
-  ctx.strokeStyle = '#14181e';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, 240, 240);
+  // Door seam lines
+  ctx.strokeStyle = 'rgba(18,22,28,0.34)';
   ctx.lineWidth = 3;
-  ctx.strokeRect(65, 1, 62, 62);
-  // Front fascia (grille, headlights, license plate) in lower-left [0..64, 64..128]
-  ctx.fillStyle = '#d4d8de';
-  ctx.fillRect(0, 64, 64, 64);
-  ctx.fillStyle = '#181b20';
-  ctx.fillRect(18, 76, 28, 18); // grille
-  ctx.fillStyle = '#2d323a';
-  for (let y = 79; y < 92; y += 4) ctx.fillRect(20, y, 24, 2);
-  ctx.fillStyle = '#fff5d0';
-  ctx.fillRect(4, 76, 12, 12); // left headlight
-  ctx.fillRect(48, 76, 12, 12); // right headlight
-  ctx.fillStyle = '#f2eee0';
-  ctx.fillRect(23, 102, 18, 8); // front plate
-  ctx.fillStyle = '#223355';
-  ctx.fillRect(25, 105, 14, 2);
-  // Rear fascia (taillights, plate, bumper trim) in lower-right [64..128, 64..128]
-  ctx.fillStyle = '#d4d8de';
-  ctx.fillRect(64, 64, 64, 64);
-  ctx.fillStyle = '#9e1c18';
-  ctx.fillRect(68, 76, 14, 11);
-  ctx.fillRect(110, 76, 14, 11);
+  ctx.beginPath();
+  ctx.moveTo(92, 14); ctx.lineTo(92, 242);
+  ctx.moveTo(176, 14); ctx.lineTo(176, 242);
+  ctx.stroke();
+  // Rub-strip trim (untinted dark rubber)
+  ctx.fillStyle = '#22262c';
+  ctx.fillRect(12, 138, 232, 14);
+  maskNoPaint(12, 138, 232, 14);
+  // Door handles (untinted)
+  ctx.fillStyle = '#1b1f25';
+  ctx.fillRect(98, 96, 24, 9);
+  ctx.fillRect(182, 96, 24, 9);
+  maskNoPaint(98, 96, 24, 9);
+  maskNoPaint(182, 96, 24, 9);
+  // Subtle lower rocker dark trim
+  ctx.fillStyle = '#1c2026';
+  ctx.fillRect(0, 224, 256, 32);
+  maskNoPaint(0, 224, 256, 32);
+
+  // ---- Upper-right quadrant [256..512, 0..256]: Windshield & side glass (100% untinted) ----
+  const grad = ctx.createLinearGradient(256, 0, 512, 256);
+  grad.addColorStop(0.0, '#9ac4e4');
+  grad.addColorStop(0.32, '#44627e');
+  grad.addColorStop(0.72, '#1d2b3a');
+  grad.addColorStop(1.0, '#101822');
+  ctx.fillStyle = grad;
+  ctx.fillRect(256, 0, 256, 256);
+  // Diagonal Fresnel highlight streaks
+  ctx.fillStyle = 'rgba(225,244,255,0.22)';
+  ctx.beginPath();
+  ctx.moveTo(286, 16); ctx.lineTo(356, 16); ctx.lineTo(316, 240); ctx.lineTo(270, 240);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(225,244,255,0.12)';
+  ctx.beginPath();
+  ctx.moveTo(372, 16); ctx.lineTo(404, 16); ctx.lineTo(364, 240); ctx.lineTo(342, 240);
+  ctx.closePath();
+  ctx.fill();
+  // Window pillar frame
+  ctx.strokeStyle = '#14181e';
+  ctx.lineWidth = 12;
+  ctx.strokeRect(262, 6, 244, 244);
+  // B-pillar vertical divider
+  ctx.fillStyle = '#161a20';
+  ctx.fillRect(380, 0, 12, 256);
+  maskNoPaint(256, 0, 256, 256);
+
+  // ---- Lower-left quadrant [0..256, 256..512]: Front fascia (paintable surround + untinted grille/headlights/plate/bumper) ----
+  ctx.fillStyle = '#dfe3e9';
+  ctx.fillRect(0, 256, 256, 256);
+  // Grille housing (untinted)
+  ctx.fillStyle = '#16191e';
+  ctx.fillRect(72, 304, 112, 72);
+  ctx.fillStyle = '#2f353f';
+  for (let y = 314; y < 370; y += 12) ctx.fillRect(80, y, 96, 5);
+  ctx.fillStyle = '#a8b0bc';
+  ctx.fillRect(118, 330, 20, 16); // front badge
+  maskNoPaint(72, 304, 112, 72);
+  // Headlights (untinted warm glass + amber corner markers)
+  ctx.fillStyle = '#fff6d8';
+  ctx.fillRect(16, 304, 48, 46);
+  ctx.fillRect(192, 304, 48, 46);
+  ctx.fillStyle = '#e89524';
+  ctx.fillRect(16, 338, 16, 12);
+  ctx.fillRect(224, 338, 16, 12);
+  ctx.strokeStyle = '#303640';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(16, 304, 48, 46);
+  ctx.strokeRect(192, 304, 48, 46);
+  maskNoPaint(14, 302, 52, 50);
+  maskNoPaint(190, 302, 52, 50);
+  // Front bumper + intake (untinted)
+  ctx.fillStyle = '#1c2026';
+  ctx.fillRect(0, 424, 256, 88);
+  ctx.fillStyle = '#101318';
+  ctx.fillRect(48, 444, 160, 28);
+  maskNoPaint(0, 424, 256, 88);
+  // Front license plate (untinted)
+  ctx.fillStyle = '#f3efe2';
+  ctx.fillRect(92, 400, 72, 30);
+  ctx.fillStyle = '#203864';
+  ctx.fillRect(96, 404, 64, 7);
+  ctx.fillStyle = '#262a30';
+  ctx.fillRect(102, 416, 52, 8);
+  maskNoPaint(90, 398, 76, 34);
+
+  // ---- Lower-right quadrant [256..512, 256..512]: Rear fascia (paintable trunk + untinted taillights/plate/bumper) ----
+  ctx.fillStyle = '#dfe3e9';
+  ctx.fillRect(256, 256, 256, 256);
+  // Taillight housings (untinted red + amber + reverse white)
+  ctx.fillStyle = '#a81c18';
+  ctx.fillRect(270, 304, 58, 44);
+  ctx.fillRect(440, 304, 58, 44);
   ctx.fillStyle = '#e88b20';
-  ctx.fillRect(68, 87, 6, 4);
-  ctx.fillRect(118, 87, 6, 4);
-  ctx.fillStyle = '#f2eee0';
-  ctx.fillRect(88, 92, 16, 8); // rear plate
-  ctx.fillStyle = '#1b1f24';
-  ctx.fillRect(64, 108, 64, 18);
+  ctx.fillRect(270, 348, 28, 16);
+  ctx.fillRect(470, 348, 28, 16);
+  ctx.fillStyle = '#e6eaf0';
+  ctx.fillRect(298, 348, 22, 16);
+  ctx.fillRect(448, 348, 22, 16);
+  ctx.strokeStyle = '#261414';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(270, 304, 58, 60);
+  ctx.strokeRect(440, 304, 58, 60);
+  maskNoPaint(268, 302, 62, 64);
+  maskNoPaint(438, 302, 62, 64);
+  // Rear license plate (untinted)
+  ctx.fillStyle = '#f3efe2';
+  ctx.fillRect(352, 368, 64, 30);
+  ctx.fillStyle = '#203864';
+  ctx.fillRect(356, 372, 56, 7);
+  ctx.fillStyle = '#262a30';
+  ctx.fillRect(362, 384, 44, 8);
+  maskNoPaint(350, 366, 68, 34);
+  // Rear bumper (untinted)
+  ctx.fillStyle = '#1b1f25';
+  ctx.fillRect(256, 430, 256, 82);
+  maskNoPaint(256, 430, 256, 82);
+
+  // Copy paint mask into alpha channel of atlas (keeping RGB 100% intact)
+  if (mctx && typeof ctx.getImageData === 'function' && typeof ctx.putImageData === 'function') {
+    const img = ctx.getImageData(0, 0, W, H);
+    const mImg = mctx.getImageData(0, 0, W, H);
+    const d = img.data, md = mImg.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i + 3] = md[i]; // 255 = paintable body panel, 0 = untinted glass/lights/grille/plates/trim
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
   const tex = new THREE.CanvasTexture(c);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   _trafficAtlasTex = tex;
   return tex;
+}
+
+/**
+ * PROP-044: Patch traffic material so instanceColor * vertexColor tints ONLY pixels where atlas alpha > 0,
+ * keeping windows, headlights, taillights, grilles, trim, and license plates in their real colors.
+ */
+function applyAlphaPaintMaskShader(mat) {
+  if (!mat) return mat;
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey.bind(mat) : null;
+  mat.customProgramCacheKey = function () {
+    return (prevKey ? prevKey() : 'traffic_std') + '_pmask512';
+  };
+  mat.onBeforeCompile = function (shader, renderer) {
+    if (typeof prevCompile === 'function') prevCompile.call(this, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#ifdef USE_MAP
+        vec4 texelColor = texture2D( map, vUv );
+        texelColor = mapTexelToLinear( texelColor );
+        #if defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+          diffuseColor.rgb *= mix( texelColor.rgb, texelColor.rgb * vColor.rgb, texelColor.a );
+        #else
+          diffuseColor.rgb *= texelColor.rgb;
+        #endif
+      #endif`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#ifndef USE_MAP
+        #if defined( USE_COLOR_ALPHA )
+          diffuseColor *= vColor;
+        #elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+          diffuseColor.rgb *= vColor;
+        #endif
+      #endif`
+    );
+  };
+  return mat;
 }
 
 /** Add a quad with explicit atlas UV rect [u0, v0, u1, v1]. */
@@ -151,7 +299,7 @@ function addAtlasQuad(b, p0, p1, p2, p3, n, col, u0, v0, u1, v1) {
   b.quad(i0, i1, i2, i3, n[0], n[1], n[2]);
 }
 
-/** Tapered 3D frustum mapped cleanly onto the 128x128 traffic atlas. */
+/** Tapered 3D frustum mapped cleanly onto the 512x512 traffic atlas. */
 function addAtlasFrustum(b, bx, bzF, bzR, y0, tx, tzF, tzR, y1, colTop, colFront, colRear, colSides, isCabin) {
   const bFL = [-bx, y0, bzF], bFR = [bx, y0, bzF], bRR = [bx, y0, bzR], bRL = [-bx, y0, bzR];
   const tFL = [-tx, y1, tzF], tFR = [tx, y1, tzF], tRR = [tx, y1, tzR], tRL = [-tx, y1, tzR];
@@ -173,13 +321,14 @@ function addAtlasFrustum(b, bx, bzF, bzR, y0, tx, tzF, tzR, y1, colTop, colFront
   }
 }
 
-/** Unit spinning octagonal wheel geometry (radius=1, halfWidth=0.14) for traffic-wheels InstancedMesh. */
+/** PROP-045: Unit spinning 14-sided wheel geometry (radius=1, halfWidth=0.145) for traffic-wheels InstancedMesh. */
 function wheelGeometry() {
   const b = new Bucket();
-  const sides = 8;
-  const tireCol = [0.14, 0.14, 0.15];
-  const hubCol = [0.68, 0.70, 0.74];
-  const hw = 0.14;
+  const sides = 14;
+  const tireCol = [0.13, 0.13, 0.14];
+  const rimCol = [0.72, 0.74, 0.78];
+  const hubCol = [0.46, 0.48, 0.52];
+  const hw = 0.145;
   const ringIn = [], ringOut = [];
   for (let k = 0; k < sides; k++) {
     const a = (k / sides) * Math.PI * 2;
@@ -199,19 +348,34 @@ function wheelGeometry() {
     b.tri(ringIn[k], ringIn[kn], cIn, -1, 0, 0);
     b.tri(ringOut[k], ringOut[kn], cOut, 1, 0, 0);
   }
-  // Hubcaps on both faces so single geometry works cleanly for left and right wheels
+  // Alloy rim + recessed center cap on both faces
   for (const sgn of [-1, 1]) {
     const hx = sgn * (hw + 0.014);
-    const hr = 0.54;
+    const hr = 0.58;
     const hc = b.v(hx, 0, 0, 0.5, 0.5, hubCol);
     const hRing = [];
     for (let k = 0; k < sides; k++) {
       const a = (k / sides) * Math.PI * 2;
-      hRing.push(b.v(hx, Math.cos(a) * hr, Math.sin(a) * hr, 0.5, 0.5, hubCol));
+      hRing.push(b.v(hx, Math.cos(a) * hr, Math.sin(a) * hr, 0.5, 0.5, rimCol));
     }
     for (let k = 0; k < sides; k++) b.tri(hRing[k], hRing[(k + 1) % sides], hc, sgn, 0, 0);
   }
   return b.geometry();
+}
+
+/** Add dark wheel-well recess arches along the left and right lower sides so 14-side tires sit cleanly inside wells. */
+function addWheelWellRecesses(b, sh) {
+  const wellCol = [0.06, 0.06, 0.07];
+  const rArch = (sh.wr || 0.34) * 1.16;
+  const xPos = sh.hx - 0.015;
+  const y0 = 0.20;
+  const y1 = Math.min(0.86, (sh.wr || 0.34) * 2.05 + 0.08);
+  for (const wz of [sh.wfZ, sh.wrZ]) {
+    for (const sx of [-1, 1]) {
+      // Dark wheel well backing box tucked slightly outboard of chassis underbody
+      b.box(sx * xPos, wz, y0, y1, 0.04, rArch, 0, wellCol);
+    }
+  }
 }
 
 /** Sculpted mid/far LOD traffic body mesh for the 4 archetypes (wheels are rendered by traffic-wheels). */
@@ -238,7 +402,6 @@ function shapeGeometry(sh) {
     addAtlasFrustum(b, hx * 0.92, -0.92, 0.44, 1.08, hx * 0.80, -0.46, 0.34, 1.82, roof, glass, glass, glass, true);
     b.box(0, hz * 0.52, 0.96, 1.09, hx * 0.84, hz * 0.44, 0, bed);
   } else if (sh.name === 'hatch') {
-    // Compact hatchback: short nose, steeper rear hatch
     b.box(0, 0, 0.22, 0.38, hx * 0.92, hz * 0.97, 0, trim);
     b.box(0, -hz + 0.05, 0.28, 0.46, hx * 0.98, 0.06, 0, trim);
     b.box(0, hz - 0.05, 0.30, 0.48, hx * 0.96, 0.06, 0, trim);
@@ -246,7 +409,6 @@ function shapeGeometry(sh) {
     addAtlasFrustum(b, hx * 0.90, -hz + 0.10, -0.64, 0.88, hx * 0.84, -hz + 0.22, -0.62, 0.96, body, bodyShade, body, body, false);
     addAtlasFrustum(b, hx * 0.88, -0.66, hz - 0.14, 0.90, hx * 0.74, -0.14, hz - 0.46, 1.44, roof, glass, glass, glass, true);
   } else {
-    // Sculpted sedan: low bumper/rockers, sloped hood, raked windshield & rear glass, tapered trunk
     b.box(0, 0, 0.24, 0.40, hx * 0.92, hz * 0.97, 0, trim);
     b.box(0, -hz + 0.05, 0.30, 0.50, hx * 0.98, 0.07, 0, trim);
     b.box(0, hz - 0.05, 0.32, 0.52, hx * 0.96, 0.07, 0, trim);
@@ -255,25 +417,26 @@ function shapeGeometry(sh) {
     addAtlasFrustum(b, hx * 0.90, 1.16, hz - 0.08, 0.92, hx * 0.84, 1.18, hz - 0.18, 0.98, body, body, bodyShade, body, false);
     addAtlasFrustum(b, hx * 0.88, -0.78, 1.20, 0.94, hx * 0.74, -0.22, 0.76, 1.46, roof, glass, glass, glass, true);
   }
+  addWheelWellRecesses(b, sh);
   return b.geometry();
 }
 
-/** Emissive headlights unit mesh scaled by (hx, 1, hz). */
+/** PROP-045: Unit emissive headlights centered at Y=0, scaled per-shape by (hx, hlH, hz) and offset by sh.hlY. */
 function headlightsGeometry() {
   const b = new Bucket();
   const head = [1.0, 0.95, 0.78];
   for (const sx of [-1, 1]) {
-    b.box(sx * 0.66, -1.024, 0.64, 0.80, 0.17, 0.010, 0, head);
+    b.box(sx * 0.66, -1.024, -0.5, 0.5, 0.17, 0.010, 0, head);
   }
   return b.geometry();
 }
 
-/** Emissive rear brake lights unit mesh scaled by (hx, 1, hz), tinted per-instance when braking (acc < -1.5). */
+/** PROP-045: Unit emissive rear brake/hazard lights centered at Y=0, scaled per-shape by (hx, tlH, hz) and offset by sh.tlY. */
 function brakelightsGeometry() {
   const b = new Bucket();
   const white = [1, 1, 1];
   for (const sx of [-1, 1]) {
-    b.box(sx * 0.70, 1.024, 0.66, 0.82, 0.18, 0.010, 0, white);
+    b.box(sx * 0.70, 1.024, -0.5, 0.5, 0.18, 0.010, 0, white);
   }
   return b.geometry();
 }
@@ -283,6 +446,86 @@ function shadowQuadGeometry() {
   const g = new THREE.PlaneGeometry(1, 1);
   g.rotateX(-Math.PI / 2);
   return g;
+}
+
+/**
+ * PROP-039: Low-poly (~36 tris) seated driver silhouette (torso + head that turns into curves + forearms on wheel)
+ * attached to occupied near-LOD traffic vehicles so cabins are never ghost-driven empty shells.
+ */
+let _driverMats = null;
+function getDriverMaterials() {
+  if (_driverMats) return _driverMats;
+  const p = registry.PSXPipeline;
+  const mk = (hex) => (p && p.makePSXMaterial ? p.makePSXMaterial({ color: hex }) : new THREE.MeshLambertMaterial({ color: hex }));
+  _driverMats = {
+    jacket: mk(0x232730),
+    skin: mk(0xc49474),
+    hair: mk(0x1b1715),
+  };
+  return _driverMats;
+}
+
+function createDriverSilhouette(sh) {
+  const mats = getDriverMaterials();
+  const group = new THREE.Group();
+  group.name = 'driverSilhouette';
+
+  // Seated torso (12 tris)
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.42, 0.22), mats.jacket);
+  torso.position.set(0, 0.18, 0.04);
+  group.add(torso);
+
+  // Head pivot for subtle turn look-ahead (12 + 4 tris)
+  const headPivot = new THREE.Group();
+  headPivot.name = 'driverHead';
+  headPivot.position.set(0, 0.44, 0.02);
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.21, 0.20), mats.skin);
+  head.position.set(0, 0.09, 0);
+  headPivot.add(head);
+  const hair = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.07, 0.21), mats.hair);
+  hair.position.set(0, 0.18, 0.01);
+  headPivot.add(hair);
+  group.add(headPivot);
+
+  // Left & right forearms reaching toward steering wheel (2 x 12 tris, shared geometry)
+  const armGeo = new THREE.BoxGeometry(0.08, 0.08, 0.30);
+  const armL = new THREE.Mesh(armGeo, mats.jacket);
+  armL.position.set(-0.17, 0.24, -0.15);
+  armL.rotation.x = 0.25;
+  armL.rotation.y = -0.18;
+  group.add(armL);
+  const armR = new THREE.Mesh(armGeo, mats.jacket);
+  armR.position.set(0.17, 0.24, -0.15);
+  armR.rotation.x = 0.25;
+  armR.rotation.y = 0.18;
+  group.add(armR);
+
+  // Position on left-hand driver seat relative to vehicle body center
+  const seatX = -(sh.hx || 0.9) * 0.38;
+  const seatY = (sh.seatY || 0.88) - 0.65;
+  const seatZ = sh.seatZ || -0.18;
+  group.position.set(seatX, seatY, seatZ);
+  group.userData = { headPivot };
+  return group;
+}
+
+/**
+ * PROP-054: Attach a paint-matched rear cargo van canopy on near-LOD van models so vans
+ * keep their enclosed van silhouette when promoted from far LOD instead of morphing into a pickup/semi.
+ */
+function attachVanCanopy(vis) {
+  if (!vis || !vis.root || !vis.spec || vis.spec.key === 'van') return;
+  const p = registry.PSXPipeline;
+  const canopyMat = p && p.makePSXMaterial ? p.makePSXMaterial({ color: 0xd8d4c8 }) : new THREE.MeshLambertMaterial({ color: 0xd8d4c8 });
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.86, 2.38), canopyMat);
+  canopy.name = 'vanCargoCanopy';
+  canopy.position.set(0, 0.78, 1.05);
+  vis.root.add(canopy);
+  const prevSetPaint = vis.setPaintColor;
+  vis.setPaintColor = function (hex, finish) {
+    if (typeof prevSetPaint === 'function') prevSetPaint.call(vis, hex, finish);
+    if (canopyMat && canopyMat.color && hex != null) canopyMat.color.setHex(hex);
+  };
 }
 
 /** Do two yawed boxes come within `margin` of each other? (physics yaw convention) */
@@ -303,7 +546,7 @@ function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
 
 /**
  * @param {any} region @param {any} scene THREE.Scene or null
- * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,pitch:number,roll:number,speed:number,specKey:string,color:number}) => boolean,
+ * @param {{count: number, seed?: number, onPromote: (car: {x:number,z:number,yaw:number,pitch:number,roll:number,speed:number,specKey:string,color:number,postCrashState?:string,impactSeverity?:number}) => boolean,
  *   near?: {count?: number, radius?: number, detail?: 'high'|'low', build: (specKey: string) => any}}} opts
  *   near: the closest `count` cars within `radius` m are drawn with full vehicle models from a fixed pool
  */
@@ -330,7 +573,105 @@ export function createTraffic(region, scene, opts) {
   let lastDt = 1 / 60;
   let headlightsOn = false;
 
+  // PROP-052: Pre-allocated scratch structs (zero allocations in 60 Hz hot loop)
   const _ptScratch = { x: 0, z: 0, fx: 0, fz: 1 };
+  const _ptScratch2 = { x: 0, z: 0, fx: 0, fz: 1 };
+  const _approachScratch = { x: 0, z: 0 };
+  const _departScratch = { x: 0, z: 0 };
+  const _turnScratch = { p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0, turnLen: 1, exitS: 0, isStraight: false, qMask: 0 };
+  const _spawnPtScratch = new THREE.Vector3();
+
+  // PROP-032: 4-Quadrant intersection reservation table per nodeId -> [car|null, car|null, car|null, car|null]
+  const nodeReservations = new Map();
+  function getNodeQuads(nodeId) {
+    let q = nodeReservations.get(nodeId);
+    if (!q) { q = [null, null, null, null]; nodeReservations.set(nodeId, q); }
+    return q;
+  }
+
+  function releaseNodeQuadrants(c) {
+    if (c.reservedNode < 0) return;
+    const q = nodeReservations.get(c.reservedNode);
+    if (q) {
+      for (let i = 0; i < 4; i++) if (q[i] === c) q[i] = null;
+    }
+    c.reservedNode = -1;
+    c.reservedMask = 0;
+  }
+
+  function computeTurnQuadrants(nodeId, p0x, p0z, p1x, p1z, p2x, p2z) {
+    const np = nodes[nodeId];
+    if (!np) return 15;
+    let mask = 0;
+    for (let k = 0; k <= 6; k++) {
+      const u = k / 6;
+      const om = 1 - u;
+      const bx = om * om * p0x + 2 * om * u * p1x + u * u * p2x;
+      const bz = om * om * p0z + 2 * om * u * p1z + u * u * p2z;
+      const dx = bx - np.x, dz = bz - np.z;
+      const bit = dx >= 0 ? (dz >= 0 ? 1 : 8) : (dz >= 0 ? 2 : 4);
+      mask |= bit;
+    }
+    return mask || 15;
+  }
+
+  function areQuadrantsFree(nodeId, qMask, c) {
+    const q = nodeReservations.get(nodeId);
+    if (!q) return true;
+    for (let i = 0; i < 4; i++) {
+      if ((qMask & (1 << i)) === 0) continue;
+      const holder = q[i];
+      if (!holder || holder === c) continue;
+      // Clean stale reservation if holder is no longer turning through this node
+      if (!holder.turning || holder.turnNode !== nodeId) {
+        q[i] = null;
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function reserveNodeQuadrants(nodeId, qMask, c) {
+    releaseNodeQuadrants(c);
+    const q = getNodeQuads(nodeId);
+    for (let i = 0; i < 4; i++) {
+      if (qMask & (1 << i)) q[i] = c;
+    }
+    c.reservedNode = nodeId;
+    c.reservedMask = qMask;
+  }
+
+  // PROP-037: Acoustic / Emergency Event Bus (fixed-size zero-alloc ring buffers)
+  const MAX_EVENTS = 8;
+  const hornEvents = Array.from({ length: MAX_EVENTS }, () => ({ x: 0, z: 0, dx: 0, dz: 0, expires: -1 }));
+  let hornEventIdx = 0;
+  const sirenEvents = Array.from({ length: MAX_EVENTS }, () => ({ x: 0, z: 0, expires: -1 }));
+  let sirenEventIdx = 0;
+  const crashEvents = Array.from({ length: MAX_EVENTS }, () => ({ x: 0, z: 0, expires: -1 }));
+  let crashEventIdx = 0;
+
+  function notifyHorn(x, z, dirX = 0, dirZ = 0) {
+    const ev = hornEvents[hornEventIdx++ % MAX_EVENTS];
+    const l = Math.hypot(dirX, dirZ);
+    ev.x = x; ev.z = z;
+    ev.dx = l > 1e-4 ? dirX / l : 0;
+    ev.dz = l > 1e-4 ? dirZ / l : 0;
+    ev.expires = simTime + 1.2;
+  }
+
+  function notifySiren(x, z) {
+    const ev = sirenEvents[sirenEventIdx++ % MAX_EVENTS];
+    ev.x = x; ev.z = z;
+    ev.expires = simTime + 1.5;
+  }
+
+  function notifyCrash(x, z) {
+    const ev = crashEvents[crashEventIdx++ % MAX_EVENTS];
+    ev.x = x; ev.z = z;
+    ev.expires = simTime + 4.0;
+  }
+
   function sampleEdgeLane(edgeId, dir, sDist, latOff, out) {
     const e = edges[edgeId], cum = lengths[edgeId], L = cum[cum.length - 1];
     const u = dir > 0 ? sDist : L - sDist;
@@ -358,24 +699,37 @@ export function createTraffic(region, scene, opts) {
       if (tx * tx + tz * tz > 1e-6) c.yaw = Math.atan2(-tx, -tz);
       return;
     }
-    sampleEdgeLane(c.edgeId, c.dir, c.s, c.laneOffsetCur, _ptScratch);
+    const totalLat = c.laneOffsetCur + c.bypassOffset + c.pullOverOffset;
+    sampleEdgeLane(c.edgeId, c.dir, c.s, totalLat, _ptScratch);
     c.x = _ptScratch.x;
     c.z = _ptScratch.z;
-    c.yaw = Math.atan2(-_ptScratch.fx, -_ptScratch.fz); // cars face (-sin yaw, -cos yaw)
+    const baseYaw = Math.atan2(-_ptScratch.fx, -_ptScratch.fz); // cars face (-sin yaw, -cos yaw)
+    // Smooth Stanley/PD heading offset during lateral transitions (lane changes, contraflow bypass, curb pull-over)
+    const latVel = c.latVel || 0;
+    const latYaw = c.speed > 0.6 ? clamp(-Math.atan2(latVel, c.speed + 1.5), -0.32, 0.32) : 0;
+    c.yaw = wrapAngle(baseYaw + latYaw);
   }
 
   const laneLen = (c) => { const cum = lengths[c.edgeId]; return cum[cum.length - 1]; };
   const endNode = (c) => (c.dir > 0 ? edges[c.edgeId].b : edges[c.edgeId].a);
-  function approachDir(c) {
+  function approachDir(c, out) {
     const p = edges[c.edgeId].pts;
-    const [a, b] = c.dir > 0 ? [p[p.length - 2], p[p.length - 1]] : [p[1], p[0]];
-    return [b.x - a.x, b.z - a.z];
+    const a = c.dir > 0 ? p[p.length - 2] : p[1];
+    const b = c.dir > 0 ? p[p.length - 1] : p[0];
+    const r = out || _approachScratch;
+    r.x = b.x - a.x;
+    r.z = b.z - a.z;
+    return r;
   }
-  function departDir(edge, dir) {
+  function departDir(edge, dir, out) {
     const p = edge.pts;
-    const [a, b] = dir > 0 ? [p[0], p[1]] : [p[p.length - 1], p[p.length - 2]];
+    const a = dir > 0 ? p[0] : p[p.length - 1];
+    const b = dir > 0 ? p[1] : p[p.length - 2];
     const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
-    return [dx / l, dz / l];
+    const r = out || _departScratch;
+    r.x = dx / l;
+    r.z = dz / l;
+    return r;
   }
 
   /** True if car `o` currently occupies `laneIdx` (including its previous lane during lateral transitions). */
@@ -423,10 +777,19 @@ export function createTraffic(region, scene, opts) {
     return false;
   }
 
-  function trySpawn(px, pz, vx, vz, filling) {
+  function hasObstacleNear(x, z, minDistSq) {
+    for (let i = 0; i < obstacles.length; i++) {
+      const o = obstacles[i];
+      const dx = o.x - x, dz = o.z - z;
+      if (dx * dx + dz * dz < minDistSq) return true;
+    }
+    return false;
+  }
+
+  // PROP-040: Frustum + obstacle clearance check during spawning
+  function trySpawn(px, pz, vx, vz, filling, frustum) {
     if (!cand.length) return;
     for (let attempt = 0; attempt < 12; attempt++) {
-      // Keep inner urban streets lively while still populating long avenues out to SPAWN_MAX (460 m)
       const useNear = candNear.length > 0 && (filling || rng() < 0.6);
       const src = useNear ? candNear : cand;
       const id = src[Math.floor(rng() * src.length)];
@@ -436,8 +799,16 @@ export function createTraffic(region, scene, opts) {
       const c = {
         id: nextId, edgeId: id, dir: rng() < 0.5 ? 1 : -1,
         laneIndex: lIdx, prevLaneIndex: lIdx, laneBlend: 1, laneOffsetCur: lOff,
-        laneChangeCooldown: 0, s: 0, speed: 0, prevSpeed: 0, acc: 0, stop: 0, waitTimer: 0, waited: false, committedSig: false,
-        x: 0, z: 0, gy: 0, yaw: 0, prevYaw: 0, pitch: 0, roll: 0, steerAngle: 0, wheelSpin: 0, braking: false,
+        laneChangeCooldown: 0, s: 0, speed: 0, prevSpeed: 0, acc: 0, stop: 0,
+        waitTimer: 0, blockedTimer: 0, waited: false, committedSig: false,
+        bypassActive: false, bypassOffset: 0, bypassTarget: 0, bypassEndS: 0,
+        pullOverOffset: 0, pullOverTarget: 0, pullOverTimer: 0,
+        latVel: 0, flashTimer: 0, hornBoostTimer: 0,
+        postCrashState: 'NORMAL', crashTimer: 0, damageLevel: 0,
+        reservedNode: -1, reservedMask: 0,
+        x: 0, z: 0, gy: 0, yaw: 0, prevYaw: 0, pitch: 0, roll: 0,
+        suspPitch: 0, suspRoll: 0,
+        steerAngle: 0, wheelSpin: 0, braking: false, hazardOn: false, hornCooldown: 0,
         shape: 0, color: 0,
         turning: false, turnT: 0, turnLen: 1, turnNode: -1, turnIsStraight: false,
         p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0,
@@ -449,16 +820,28 @@ export function createTraffic(region, scene, opts) {
       c.prevYaw = c.yaw;
       const dd = Math.hypot(c.x - px, c.z - pz);
       if (dd > SPAWN_MAX) continue;
-      // Use real camera viewDir when provided so cars never pop in 25-40 m in front of the camera
-      const ahead = (vx || vz) ? ((c.x - px) * vx + (c.z - pz) * vz) / (dd || 1) : 1;
+
+      const hasView = !!(vx || vz);
+      const ahead = hasView ? ((c.x - px) * vx + (c.z - pz) * vz) / (dd || 1) : 1;
       let minD;
       if (filling) {
         minD = ahead > 0.35 ? Math.max(SPAWN_MIN * 0.8, 96) : SPAWN_FILL;
       } else {
-        minD = ahead > 0.25 ? SPAWN_MIN : (ahead < -0.3 ? SPAWN_BEHIND : 82);
+        minD = ahead > 0.05 ? SPAWN_MIN : (ahead < -0.35 ? SPAWN_BEHIND : 88);
       }
       if (dd < minD) continue;
+
+      // PROP-040: Reject spawns strictly inside camera frustum when closer than SPAWN_MIN
+      if (frustum && typeof frustum.containsPoint === 'function' && dd < SPAWN_MIN) {
+        const gyEst = H(c.x, c.z);
+        _spawnPtScratch.set(c.x, gyEst + 1.0, c.z);
+        if (frustum.containsPoint(_spawnPtScratch)) continue;
+      }
+
       if (hasLaneCarNear(c.edgeId, c.dir, c.laneIndex, c.s, GAP + 3)) continue;
+      // PROP-040: Never spawn overlapping player, AI fleet, parked cars, or walkers (< 9 m)
+      if (hasObstacleNear(c.x, c.z, OBSTACLE_SPAWN_CLEAR_SQ)) continue;
+
       const r = rng();
       c.shape = r < 0.42 ? 0 : r < 0.68 ? 1 : r < 0.84 ? 2 : 3;
       c.color = COLORS[Math.floor(rng() * COLORS.length)];
@@ -474,7 +857,7 @@ export function createTraffic(region, scene, opts) {
     }
   }
 
-  // physics cars (the player, promoted traffic, AI) and road walkers ahead: brake & warn
+  // physics cars (the player, promoted traffic, AI), parked cars, and road walkers ahead: brake & warn
   const obstacles = [];
   const obstaclePool = [];
   const _hornScratch = { x: 0, z: 0 };
@@ -487,10 +870,10 @@ export function createTraffic(region, scene, opts) {
     obstacles.push(o);
   }
 
-  const _ogRes = { gap: Infinity, speed: 0, isWalker: false, isProne: false };
+  const _ogRes = { gap: Infinity, speed: 0, r: 2.3, isWalker: false, isProne: false };
   function obstacleGap(c) {
     const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw), hz = SHAPES[c.shape].hz;
-    let gap = Infinity, leadSpd = 0, isWalker = false, isProne = false;
+    let gap = Infinity, leadSpd = 0, obsR = 2.3, isWalker = false, isProne = false;
     for (let i = 0; i < obstacles.length; i++) {
       const o = obstacles[i];
       const dx = o.x - c.x, dz = o.z - c.z;
@@ -501,6 +884,7 @@ export function createTraffic(region, scene, opts) {
         if (g < gap) {
           gap = g;
           leadSpd = Math.max(0, o.vx * fx + o.vz * fz);
+          obsR = o.r;
           isWalker = o.isWalker;
           isProne = o.isProne;
         }
@@ -508,80 +892,121 @@ export function createTraffic(region, scene, opts) {
     }
     _ogRes.gap = gap;
     _ogRes.speed = leadSpd;
+    _ogRes.r = obsR;
     _ogRes.isWalker = isWalker;
     _ogRes.isProne = isProne;
     return _ogRes;
   }
 
   /**
-   * Check whether another traffic car occupies or conflicts with `nodeId` for `c`.
-   * Opposing straight-through cars on the same edge (or collinear opposite leg) NEVER block each other;
-   * only cross-traffic on different edges or oncoming traffic when making a left turn yields.
+   * PROP-029 / PROP-030: Check if target lane (or contraflow corridor) is clear of BOTH traffic cars
+   * and all dynamic/static obstacles (player, AI fleet, parked cars, pedestrians).
+   * Returns MOBIL-aware clearance & rear-follower safety check.
    */
-  function isNodeBusy(nodeId, c, isLeftTurn) {
-    const np = nodes[nodeId];
-    if (!np) return false;
-    const [adx, adz] = approachDir(c);
-    const al = Math.hypot(adx, adz) || 1;
-    const cFx = adx / al, cFz = adz / al;
+  function isTargetLaneClear(c, targetLane, targetDir, targetLatOff, lookBack, lookAhead) {
+    const cSh = SHAPES[c.shape];
+    const e = edges[c.edgeId];
+    const L = laneLen(c);
+    const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
+    // Right vector in world XZ is (-fz, fx); deltaLat is signed shift to the right
+    const curLat = c.laneOffsetCur + c.bypassOffset + c.pullOverOffset;
+    const deltaLat = targetLatOff - curLat;
 
+    // 1. Check all traffic cars on the same edge
     for (let i = 0; i < cars.length; i++) {
       const o = cars[i];
       if (o === c) continue;
-      // Car currently executing a curve through this node
-      if (o.turning && o.turnNode === nodeId) {
-        if (!isLeftTurn && o.turnIsStraight) {
-          const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
-          // Parallel opposing straight-through traffic in opposite lane does not conflict
-          if (cFx * oFx + cFz * oFz < -0.82) continue;
-        }
-        return true;
-      }
-      if (o.turning) continue;
-      // Same edge, same direction is handled by lane following
-      if (o.edgeId === c.edgeId && o.dir === c.dir) continue;
-      // Same edge, opposite direction: NEVER block straight/right; only yield on left turn if approaching
-      if (o.edgeId === c.edgeId && o.dir !== c.dir) {
-        if (!isLeftTurn) continue;
-        if (endNode(o) === nodeId) {
-          const d = Math.hypot(o.x - np.x, o.z - np.z);
-          if (d < 14.0 && (o.speed > 0.8 || o.id < c.id)) return true;
-        }
+      if (o.turning) {
+        const dx = o.x - c.x, dz = o.z - c.z;
+        if (dx * dx + dz * dz < 16 * 16) return false;
         continue;
       }
-      // Different edge: check if opposing straight-through vs cross-traffic
-      const d = Math.hypot(o.x - np.x, o.z - np.z);
-      if (d >= 14.0) continue;
-      const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
-      const dot = cFx * oFx + cFz * oFz;
-      if (dot < -0.82) {
-        // Collinear oncoming leg: only yield when making a left turn
-        if (isLeftTurn && endNode(o) === nodeId && (o.speed > 0.8 || o.id < c.id)) return true;
-        continue;
+      if (o.edgeId !== c.edgeId) continue;
+      if (targetDir === c.dir) {
+        if (o.dir !== c.dir || !occupiesLane(o, targetLane)) continue;
+        const ds = o.s - c.s;
+        if (ds > -lookBack && ds < lookAhead) return false;
+        // MOBIL safety criterion for approaching rear follower in target lane
+        if (ds <= -lookBack && ds > -(lookBack + 18) && o.speed > c.speed + 2.0) {
+          const rearGap = -ds - (cSh.hz + SHAPES[o.shape].hz);
+          const aNewRear = idmAccel(o.speed, SPEED[e.kind], Math.max(0.5, rearGap), c.speed);
+          if (aNewRear < -MOBIL_B_SAFE) return false;
+        }
+      } else {
+        // Contraflow check: oncoming cars have s measured from opposite end -> convert to c's s coordinate
+        if (o.dir !== targetDir) continue;
+        const oSInMyFrame = L - o.s;
+        const ds = oSInMyFrame - c.s;
+        if (ds > -10 && ds < lookAhead) return false;
       }
-      // Cross-traffic on another edge within the intersection conflict zone
-      if (d < 10.5 && (o.speed > 0.8 || o.id < c.id)) return true;
     }
-    return false;
+
+    // 2. Project all obstacles (player, AI, parked cars, pedestrians) into target lane (s, d)
+    for (let i = 0; i < obstacles.length; i++) {
+      const o = obstacles[i];
+      const dx = o.x - c.x, dz = o.z - c.z;
+      const maxR = lookAhead + 8;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const along = dx * fx + dz * fz;
+      if (along < -lookBack || along > lookAhead) continue;
+      // Signed lateral coordinate to the right of c: rx = -fz, rz = fx
+      const signedRight = dx * (-fz) + dz * fx;
+      if (Math.abs(signedRight - deltaLat) < cSh.hx + o.lat * 0.72 + 0.55) {
+        return false;
+      }
+    }
+    return true;
   }
 
-  /** True if another vehicle is actually occupying or approaching the conflict zone of unsignalized `nodeId`. */
+  /**
+   * PROP-035: Unsignalized intersection priority check using ROAD_PRIORITY + Right-Hand Rule.
+   * Only lower-priority approaches (or the left vehicle on equal priority) yield.
+   */
   function hasConflictNearNode(nodeId, c) {
     const np = nodes[nodeId];
     if (!np) return false;
-    const [adx, adz] = approachDir(c);
-    const al = Math.hypot(adx, adz) || 1;
-    const cFx = adx / al, cFz = adz / al;
+    const ad = approachDir(c, _approachScratch);
+    const al = Math.hypot(ad.x, ad.z) || 1;
+    const cFx = ad.x / al, cFz = ad.z / al;
+    const cRx = -cFz, cRz = cFx; // right-hand vector of c
+    const myPrio = ROAD_PRIORITY[edges[c.edgeId].kind] ?? 1;
+
     for (let i = 0; i < cars.length; i++) {
       const o = cars[i];
       if (o === c) continue;
       if (o.turning && o.turnNode === nodeId) return true;
       if (!o.turning && o.edgeId === c.edgeId) continue;
       const d = Math.hypot(o.x - np.x, o.z - np.z);
-      if (d > 18.0) continue;
+      if (d > 22.0) continue;
       const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
       if (cFx * oFx + cFz * oFz < -0.82) continue; // opposing straight lane doesn't conflict
-      if (d < 11.0 || (!o.turning && endNode(o) === nodeId && o.speed > 1.2)) return true;
+
+      // Already physically inside junction core -> always yield
+      if (d < 7.5) return true;
+
+      if (!o.turning && endNode(o) === nodeId) {
+        const oPrio = ROAD_PRIORITY[edges[o.edgeId].kind] ?? 1;
+        if (oPrio > myPrio) {
+          // Higher-priority road approaching -> yield
+          if (d < 20.0 && o.speed > 0.6) return true;
+        } else if (oPrio === myPrio) {
+          // Equal priority -> Right-Hand Rule: yield if other car is approaching from our right
+          const relX = o.x - np.x, relZ = o.z - np.z;
+          const onMyRight = relX * cRx + relZ * cRz;
+          if (onMyRight > 0.5 && d < 16.0 && (o.speed > 0.6 || o.id < c.id)) return true;
+        }
+        // oPrio < myPrio -> we have priority on arterial; do not yield
+      }
+    }
+
+    // Also yield to moving player / AI fleet obstacles crossing the junction
+    for (let i = 0; i < obstacles.length; i++) {
+      const o = obstacles[i];
+      if (o.isWalker) continue;
+      const d = Math.hypot(o.x - np.x, o.z - np.z);
+      if (d > 16.0) continue;
+      const oSpd = Math.hypot(o.vx, o.vz);
+      if (d < 8.5 || oSpd > 1.8) return true;
     }
     return false;
   }
@@ -599,22 +1024,20 @@ export function createTraffic(region, scene, opts) {
     return Math.max(-IDM_MAX_DECEL, Math.min(IDM_ACCEL, acc));
   }
 
-  function startTurn(c, e, node, next, nextDir, nextLane) {
+  /** Compute planned Bézier turn geometry & 4-quadrant mask into _turnScratch (zero allocation). */
+  function planTurnBezier(c, e, node, next, nextDir, nextLane, out) {
     const nextCum = lengths[next.id];
     const nextL = nextCum[nextCum.length - 1];
     const exitS = Math.min(6.5, nextL * 0.25);
     const nextOff = laneOffset(next, nextLane);
 
-    // Entry point p0 and incoming unit tangent
     const p0x = c.x, p0z = c.z;
     const t0x = -Math.sin(c.yaw), t0z = -Math.cos(c.yaw);
 
-    // Exit point p2 and outgoing unit tangent
-    sampleEdgeLane(next.id, nextDir, exitS, nextOff, _ptScratch);
-    const p2x = _ptScratch.x, p2z = _ptScratch.z;
-    const t2x = _ptScratch.fx, t2z = _ptScratch.fz;
+    sampleEdgeLane(next.id, nextDir, exitS, nextOff, _ptScratch2);
+    const p2x = _ptScratch2.x, p2z = _ptScratch2.z;
+    const t2x = _ptScratch2.fx, t2z = _ptScratch2.fz;
 
-    // Control point p1: tangent intersection clamped cleanly inside the intersection asphalt footprint
     const np = nodes[node];
     const maxHalfW = Math.max(e.width || 10, next.width || 10) * 0.5;
     let p1x = (p0x + p2x) * 0.5, p1z = (p0z + p2z) * 0.5;
@@ -631,7 +1054,6 @@ export function createTraffic(region, scene, opts) {
         p1z = (p1z + np.z) * 0.5;
       }
     }
-    // Clamp p1 inside the junction asphalt footprint so turns never sweep across sidewalks or parked cars
     if (np) {
       const dx1 = p1x - np.x, dz1 = p1z - np.z;
       const d1 = Math.hypot(dx1, dz1);
@@ -642,34 +1064,215 @@ export function createTraffic(region, scene, opts) {
         p1z = np.z + dz1 * k;
       }
     }
-
     const chord = Math.hypot(p2x - p0x, p2z - p0z);
     const poly = Math.hypot(p1x - p0x, p1z - p0z) + Math.hypot(p2x - p1x, p2z - p1z);
+    out.p0x = p0x; out.p0z = p0z;
+    out.p1x = p1x; out.p1z = p1z;
+    out.p2x = p2x; out.p2z = p2z;
+    out.turnLen = Math.max(2.0, 0.5 * (chord + poly));
+    out.exitS = exitS;
+    out.isStraight = isStraight;
+    out.qMask = computeTurnQuadrants(node, p0x, p0z, p1x, p1z, p2x, p2z);
+    return out;
+  }
+
+  /** Check whether a planned turn Bézier & exit lane are clear of both traffic cars and obstacles. */
+  function isTurnAndExitClear(c, node, next, nextDir, nextLane, plan) {
+    // 1. 4-quadrant reservation check
+    if (!areQuadrantsFree(node, plan.qMask, c)) return false;
+
+    // 2. Check exit edge ENTRY_CLEAR against traffic cars
+    for (let i = 0; i < cars.length; i++) {
+      const o = cars[i];
+      if (o === c) continue;
+      if (!o.turning && o.edgeId === next.id && o.dir === nextDir && occupiesLane(o, nextLane) && o.s < ENTRY_CLEAR) {
+        return false;
+      }
+    }
+
+    // 3. Check Bézier path & exit lane against obstacles (player, AI, parked cars, walkers)
+    if (obstacles.length) {
+      const nextOff = laneOffset(next, nextLane);
+      sampleEdgeLane(next.id, nextDir, Math.min(ENTRY_CLEAR * 0.7, lengths[next.id][lengths[next.id].length - 1]), nextOff, _ptScratch2);
+      const exX = _ptScratch2.x, exZ = _ptScratch2.z;
+      for (let i = 0; i < obstacles.length; i++) {
+        const o = obstacles[i];
+        const rad = o.r + 1.4;
+        const radSq = rad * rad;
+        // Exit entry point check
+        const edx = o.x - exX, edz = o.z - exZ;
+        if (edx * edx + edz * edz < radSq) return false;
+        // Sample 4 interior points along the Bézier curve
+        for (let k = 1; k <= 4; k++) {
+          const u = k * 0.22;
+          const om = 1 - u;
+          const bx = om * om * plan.p0x + 2 * om * u * plan.p1x + u * u * plan.p2x;
+          const bz = om * om * plan.p0z + 2 * om * u * plan.p1z + u * u * plan.p2z;
+          const bdx = o.x - bx, bdz = o.z - bz;
+          if (bdx * bdx + bdz * bdz < radSq) return false;
+        }
+      }
+    }
+
+    // 4. Left-turn oncoming yield check (without disabling collision)
+    const ad = approachDir(c, _approachScratch);
+    const al = Math.hypot(ad.x, ad.z) || 1;
+    const dd = departDir(next, nextDir, _departScratch);
+    const turnCross = (ad.x / al) * dd.z - (ad.z / al) * dd.x;
+    const isLeftTurn = turnCross < -0.35;
+    if (isLeftTurn) {
+      const np = nodes[node];
+      if (np) {
+        const cFx = ad.x / al, cFz = ad.z / al;
+        for (let i = 0; i < cars.length; i++) {
+          const o = cars[i];
+          if (o === c || o.turning) continue;
+          if (endNode(o) !== node) continue;
+          const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
+          if (cFx * oFx + cFz * oFz < -0.82) {
+            const d = Math.hypot(o.x - np.x, o.z - np.z);
+            if (d < 15.0 && (o.speed > 0.8 || o.id < c.id)) return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  function startTurn(c, e, node, next, nextDir, nextLane, plan) {
+    reserveNodeQuadrants(node, plan.qMask, c);
     c.turning = true;
     c.turnT = 0;
-    c.turnLen = Math.max(2.0, 0.5 * (chord + poly));
+    c.turnLen = plan.turnLen;
     c.turnNode = node;
-    c.turnIsStraight = isStraight;
-    c.p0x = p0x; c.p0z = p0z;
-    c.p1x = p1x; c.p1z = p1z;
-    c.p2x = p2x; c.p2z = p2z;
+    c.turnIsStraight = plan.isStraight;
+    c.p0x = plan.p0x; c.p0z = plan.p0z;
+    c.p1x = plan.p1x; c.p1z = plan.p1z;
+    c.p2x = plan.p2x; c.p2z = plan.p2z;
     c.nextEdgeId = next.id;
     c.nextDir = nextDir;
     c.nextLane = nextLane;
-    c.nextS = exitS;
+    c.nextS = plan.exitS;
+    c.bypassActive = false;
+    c.bypassOffset = 0;
+    c.bypassTarget = 0;
+  }
+
+  /** PROP-037: Evaluate active horn, siren, and crash stimuli for car `c`. */
+  function processAcousticStimuli(c, e, multi, toEnd, dt) {
+    if (c.flashTimer > 0) c.flashTimer = Math.max(0, c.flashTimer - dt);
+    if (c.hornBoostTimer > 0) c.hornBoostTimer = Math.max(0, c.hornBoostTimer - dt);
+    if (c.pullOverTimer > 0) {
+      c.pullOverTimer = Math.max(0, c.pullOverTimer - dt);
+      if (c.pullOverTimer <= 0 && c.postCrashState === 'NORMAL') c.pullOverTarget = 0;
+    }
+
+    const maxCurbPull = Math.max(0, (e.width || 10) * 0.5 - laneOffset(e, c.laneIndex) - SHAPES[c.shape].hx - 0.35);
+
+    // 1. Player horn events (22 m forward cone)
+    for (let i = 0; i < MAX_EVENTS; i++) {
+      const ev = hornEvents[i];
+      if (ev.expires < simTime) continue;
+      const dx = c.x - ev.x, dz = c.z - ev.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 22 * 22 || d2 < 0.25) continue;
+      const hasDir = ev.dx !== 0 || ev.dz !== 0;
+      const along = hasDir ? (dx * ev.dx + dz * ev.dz) : Math.sqrt(d2);
+      const lat = hasDir ? Math.abs(dx * ev.dz - dz * ev.dx) : 0;
+      if (along > -2.0 && along < 22.0 && lat < 7.5) {
+        c.flashTimer = Math.max(c.flashTimer, 0.75);
+        c.hornBoostTimer = Math.max(c.hornBoostTimer, 1.4);
+        // Try to yield lane or pull slightly aside if slow
+        if (multi && c.laneBlend >= 1 && c.laneChangeCooldown <= 0 && toEnd > 28) {
+          const altLane = c.laneIndex === 0 ? 1 : 0;
+          if (isTargetLaneClear(c, altLane, c.dir, laneOffset(e, altLane), 12, 22)) {
+            c.prevLaneIndex = c.laneIndex;
+            c.laneIndex = altLane;
+            c.laneBlend = 0;
+            c.laneChangeCooldown = 4.5;
+          }
+        } else if (maxCurbPull > 0.3) {
+          c.pullOverTarget = Math.min(1.4, maxCurbPull);
+          c.pullOverTimer = Math.max(c.pullOverTimer, 2.5);
+        }
+        // Occasionally honk back
+        if (!(c.hornCooldown > 0) && (c.id & 1) === 0) {
+          c.hornCooldown = 4.0;
+          _hornScratch.x = c.x; _hornScratch.z = c.z;
+          _hornPending = true;
+        }
+      }
+    }
+
+    // 2. Active siren events (45 m radius -> pull over to right curb with hazards)
+    for (let i = 0; i < MAX_EVENTS; i++) {
+      const ev = sirenEvents[i];
+      if (ev.expires < simTime) continue;
+      const dx = c.x - ev.x, dz = c.z - ev.z;
+      if (dx * dx + dz * dz > 45 * 45) continue;
+      c.hazardOn = true;
+      c.pullOverTarget = Math.min(2.0, maxCurbPull);
+      c.pullOverTimer = Math.max(c.pullOverTimer, 2.2);
+    }
+
+    // 3. Recent crash events (32 m radius -> slow/pull over with hazards, or panic-flee if already clear)
+    for (let i = 0; i < MAX_EVENTS; i++) {
+      const ev = crashEvents[i];
+      if (ev.expires < simTime) continue;
+      const dx = c.x - ev.x, dz = c.z - ev.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 32 * 32) continue;
+      c.hazardOn = true;
+      if (d2 < 18 * 18) {
+        c.pullOverTarget = Math.min(1.8, maxCurbPull);
+        c.pullOverTimer = Math.max(c.pullOverTimer, 3.5);
+      }
+    }
   }
 
   function advance(c, dt) {
     c.prevSpeed = c.speed;
     c.prevYaw = c.yaw;
     if (c.laneChangeCooldown > 0) c.laneChangeCooldown -= dt;
+    if (c.hornCooldown > 0) c.hornCooldown -= dt;
     const cSh = SHAPES[c.shape];
 
-    // Smooth curve traversal across a junction with conflict-zone checks against other traffic cars
+    // PROP-038: Post-crash state machine for hit/damaged traffic cars
+    if (c.postCrashState !== 'NORMAL') {
+      c.crashTimer -= dt;
+      if (c.postCrashState === 'STOPPED_HAZARD') {
+        c.hazardOn = true;
+        c.acc = -IDM_MAX_DECEL;
+        c.speed = Math.max(0, c.speed - IDM_MAX_DECEL * dt);
+        c.braking = true;
+        // Gently settle onto right shoulder if still rolling slightly
+        const poDiff = c.pullOverTarget - c.pullOverOffset;
+        const poStep = 1.6 * dt;
+        if (Math.abs(poDiff) <= poStep) c.pullOverOffset = c.pullOverTarget;
+        else c.pullOverOffset += Math.sign(poDiff) * poStep;
+        if (c.crashTimer <= 0 && c.damageLevel < 0.75) {
+          c.postCrashState = 'REJOIN_TRAFFIC';
+          c.crashTimer = 4.0;
+          c.pullOverTarget = 0;
+        }
+        return;
+      } else if (c.postCrashState === 'FLEE_PANIC') {
+        if (c.crashTimer <= 0) {
+          c.postCrashState = 'REJOIN_TRAFFIC';
+          c.crashTimer = 3.0;
+        }
+      } else if (c.postCrashState === 'REJOIN_TRAFFIC') {
+        if (c.crashTimer <= 0) {
+          c.postCrashState = 'NORMAL';
+          c.hazardOn = false;
+        }
+      }
+    }
+
+    // Smooth Bézier curve traversal across a junction with unified kinematic hard-stop (no collision bypass!)
     if (c.turning) {
       const eNext = edges[c.nextEdgeId];
       const turnCruise = Math.min(SPEED[eNext.kind], c.turnIsStraight ? SPEED[eNext.kind] : 11.5);
-      if (c.hornCooldown > 0) c.hornCooldown -= dt;
       let gap = Infinity, leadSpd = 0, walkerAhead = false;
       c.hazardOn = false;
       if (obstacles.length) {
@@ -682,7 +1285,7 @@ export function createTraffic(region, scene, opts) {
         _hornScratch.x = c.x; _hornScratch.z = c.z;
         _hornPending = true;
       }
-      // Yield to other traffic cars (turning or straight) ahead in the intersection conflict zone
+      // Yield to ALL other traffic cars ahead in the intersection conflict zone (PROP-033: NEVER bypass collision!)
       const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw);
       for (let i = 0; i < cars.length; i++) {
         const o = cars[i];
@@ -693,9 +1296,7 @@ export function createTraffic(region, scene, opts) {
         if (along <= 0) continue;
         const lat = Math.abs(dx * fz - dz * fx);
         const oSh = SHAPES[o.shape];
-        if (lat < cSh.hx + oSh.hx + 0.85) {
-          // Avoid deadlocks between two mutually facing stopped turning cars via id tie-break
-          if ((c.speed < 0.6 && o.speed < 0.6 && o.turning && c.id < o.id) || (c.waitTimer > DEADLOCK_TIMEOUT && c.id < o.id)) continue;
+        if (lat < cSh.hx + oSh.hx + 0.75) {
           const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
           const align = Math.abs(oFx * fx + oFz * fz);
           const oProj = oSh.hz * align + oSh.hx * (1 - align);
@@ -712,9 +1313,17 @@ export function createTraffic(region, scene, opts) {
       if (walkerAhead && gap < 8.0 && c.speed > 0.8) acc = Math.min(acc, -IDM_MAX_DECEL * 1.5);
       c.acc = acc;
       c.speed = Math.max(0, c.speed + acc * dt);
-      c.turnT += (c.speed * dt) / c.turnLen;
-      c.wheelSpin += c.speed * dt;
+      // PROP-034: Unified kinematic hard-stop inside turns (zero creeping through bumpers)
+      let step = c.speed * dt;
+      if (gap < Infinity) {
+        const maxStep = Math.max(0, gap - 0.35);
+        if (step > maxStep) step = maxStep;
+        if (gap <= 0.38) c.speed = 0;
+      }
+      c.turnT += step / c.turnLen;
+      c.wheelSpin += step;
       if (c.turnT >= 1) {
+        releaseNodeQuadrants(c);
         c.turning = false;
         c.turnNode = -1;
         c.turnIsStraight = false;
@@ -733,10 +1342,27 @@ export function createTraffic(region, scene, opts) {
 
     const e = edges[c.edgeId], L = laneLen(c);
     const multi = isMultiLane(e);
-    const cruise = SPEED[e.kind] * (multi && c.laneIndex === 1 ? 1.12 : 1.0);
+    let cruise = SPEED[e.kind] * (multi && c.laneIndex === 1 ? 1.12 : 1.0);
+    if (c.postCrashState === 'FLEE_PANIC') cruise *= 1.25;
+    else if (c.postCrashState === 'REJOIN_TRAFFIC') cruise *= 0.65;
+    else if (c.hornBoostTimer > 0) cruise *= 1.15;
     let target = cruise;
 
-    // Smooth lateral lane-offset convergence (dual-lane occupancy stays active until laneBlend === 1)
+    const enterBack = Math.min(6.5, L * 0.25);
+    const toEnd = L - c.s;
+    const node = endNode(c);
+    const isSig = signalized.has(node);
+    const junction = !isSig && degree(node) >= 3;
+
+    // Reset hazard before stimuli / prone check (preserve if REJOIN_TRAFFIC or STOPPED_HAZARD)
+    c.hazardOn = (c.postCrashState === 'REJOIN_TRAFFIC');
+    processAcousticStimuli(c, e, multi, toEnd, dt);
+    if (c.pullOverTimer > 0 && c.pullOverTarget > 0.4) {
+      target = Math.min(target, 4.5);
+    }
+
+    // Smooth lateral convergence (lane change + contraflow bypass + curb pull-over)
+    const prevLatTotal = c.laneOffsetCur + c.bypassOffset + c.pullOverOffset;
     const desiredOff = laneOffset(e, c.laneIndex);
     const offDiff = desiredOff - c.laneOffsetCur;
     const maxLatStep = 3.2 * dt;
@@ -751,19 +1377,51 @@ export function createTraffic(region, scene, opts) {
       c.laneBlend = totalSpan > 0.01 ? Math.max(0, Math.min(1, 1 - Math.abs(desiredOff - c.laneOffsetCur) / totalSpan)) : 1;
     }
 
-    const enterBack = Math.min(6.5, L * 0.25);
-    const toEnd = L - c.s;
-    const node = endNode(c);
-    const isSig = signalized.has(node);
-    const junction = !isSig && degree(node) >= 3;
+    // PROP-030: Smooth contraflow bypass lateral offset slew
+    if (c.bypassActive) {
+      if (c.s >= c.bypassEndS || toEnd < 14) {
+        c.bypassTarget = 0;
+      } else {
+        // Abort safely if oncoming car closes within 16 m
+        for (let i = 0; i < cars.length; i++) {
+          const o = cars[i];
+          if (!o.turning && o.edgeId === c.edgeId && o.dir === -c.dir) {
+            const oSInMyFrame = L - o.s;
+            const ds = oSInMyFrame - c.s;
+            if (ds > 0 && ds < 16) { c.bypassTarget = 0; break; }
+          }
+        }
+      }
+      const bDiff = c.bypassTarget - c.bypassOffset;
+      const bStep = 3.0 * dt;
+      if (Math.abs(bDiff) <= bStep) {
+        c.bypassOffset = c.bypassTarget;
+        if (c.bypassTarget === 0) {
+          c.bypassActive = false;
+          c.blockedTimer = 0;
+        }
+      } else {
+        c.bypassOffset += Math.sign(bDiff) * bStep;
+      }
+    }
+
+    // Smooth curb pull-over offset slew
+    const poDiff = c.pullOverTarget - c.pullOverOffset;
+    const poStep = 2.4 * dt;
+    if (Math.abs(poDiff) <= poStep) c.pullOverOffset = c.pullOverTarget;
+    else c.pullOverOffset += Math.sign(poDiff) * poStep;
+
+    const newLatTotal = c.laneOffsetCur + c.bypassOffset + c.pullOverOffset;
+    c.latVel = (newLatTotal - prevLatTotal) / Math.max(dt, 1e-4);
 
     // Closest constraint gap for IDM
-    let bestGap = Infinity, bestLeadSpd = 0;
+    let bestGap = Infinity, bestLeadSpd = 0, bestObsR = 2.3;
     let sigPhase = 'green';
+    let waitingAtRedLight = false;
 
     if (isSig) {
-      const [adx, adz] = approachDir(c);
-      sigPhase = signalPhase(node, simTime, adx, adz);
+      const ad = approachDir(c, _approachScratch);
+      sigPhase = signalPhase(node, simTime, ad.x, ad.z);
       const stopLineBack = Math.min(L * 0.35, Math.max(enterBack + 2.5, (e.width || 12) * 0.5 + 3.5));
       const distToStopLine = toEnd - stopLineBack - cSh.hz;
       if (sigPhase === 'green') {
@@ -771,15 +1429,13 @@ export function createTraffic(region, scene, opts) {
       } else if (sigPhase === 'yellow') {
         const comfBrakeDist = (c.speed * c.speed) / (2 * IDM_COMF_DECEL) + 1.5;
         if (!c.committedSig && distToStopLine > 0 && distToStopLine >= comfBrakeDist * 0.75 && toEnd < 52) {
-          if (distToStopLine < bestGap) { bestGap = Math.max(0.1, distToStopLine); bestLeadSpd = 0; }
+          if (distToStopLine < bestGap) { bestGap = Math.max(0.1, distToStopLine); bestLeadSpd = 0; waitingAtRedLight = true; }
         } else if (distToStopLine <= comfBrakeDist * 0.75) {
-          // Already past stop line or inside the yellow dilemma zone: commit cleanly instead of slamming on crosswalk
           c.committedSig = true;
         }
       } else if (!c.committedSig && distToStopLine >= -1.0 && toEnd < 52) {
-        // Red phase before stop line: stop smoothly at the stop line
-        const g = Math.max(0.1, distToStopLine);
-        if (g < bestGap) { bestGap = g; bestLeadSpd = 0; }
+        const g = Math.max(0.0, distToStopLine);
+        if (g < bestGap) { bestGap = g; bestLeadSpd = 0; waitingAtRedLight = true; }
       }
     } else if (junction && !c.waited) {
       const stopDist = toEnd - (enterBack + 1.0);
@@ -798,41 +1454,80 @@ export function createTraffic(region, scene, opts) {
         }
       }
     }
+
+    let lGap = Infinity;
     if (leader) {
-      const lGap = leader.s - c.s - (cSh.hz + SHAPES[leader.shape].hz);
-      // Highway / ring overtaking when leader is slow and adjacent lane is clear
-      if (multi && c.laneBlend >= 1 && c.laneChangeCooldown <= 0 && lGap < 28 && leader.speed < cruise * 0.78 && toEnd > 35) {
-        const altLane = c.laneIndex === 0 ? 1 : 0;
-        let altClear = true;
-        for (let i = 0; i < cars.length; i++) {
-          const o = cars[i];
-          if (o !== c && !o.turning && o.edgeId === c.edgeId && o.dir === c.dir && occupiesLane(o, altLane)) {
-            const ds = o.s - c.s;
-            if (ds > -14 && ds < 28) { altClear = false; break; }
-          }
-        }
-        if (altClear) {
-          c.prevLaneIndex = c.laneIndex;
-          c.laneIndex = altLane;
-          c.laneBlend = 0;
-          c.laneChangeCooldown = 4.0;
-          leader = null;
-        }
-      }
-      if (leader && lGap < bestGap) {
+      lGap = leader.s - c.s - (cSh.hz + SHAPES[leader.shape].hz);
+      if (lGap < bestGap) {
         bestGap = lGap;
         bestLeadSpd = leader.speed;
+        bestObsR = SHAPES[leader.shape].hz;
       }
     }
 
-    if (c.hornCooldown > 0) c.hornCooldown -= dt;
-    let walkerAhead = false, proneAhead = false;
-    c.hazardOn = false;
+    // Check obstacles ahead (player, AI fleet, promoted cars, parked cars, walkers)
+    let walkerAhead = false, proneAhead = false, obstacleIsClosest = false;
     if (obstacles.length) {
       const og = obstacleGap(c);
-      if (og.gap < bestGap) { bestGap = og.gap; bestLeadSpd = og.speed; walkerAhead = og.isWalker; proneAhead = og.isProne; }
+      if (og.gap < bestGap) {
+        bestGap = og.gap;
+        bestLeadSpd = og.speed;
+        bestObsR = og.r;
+        walkerAhead = og.isWalker;
+        proneAhead = og.isProne;
+        obstacleIsClosest = true;
+      }
       if (og.isProne && og.gap < 8.0) c.hazardOn = true;
     }
+
+    // Track blocked duration for MOBIL lane change & contraflow bypass (excluding red-light stops)
+    const isBlockedByVehicleOrObs = !waitingAtRedLight && !walkerAhead && bestGap < 24 && bestLeadSpd < 1.5;
+    if (isBlockedByVehicleOrObs) {
+      c.blockedTimer += dt;
+    } else {
+      c.blockedTimer = Math.max(0, c.blockedTimer - dt * 2.0);
+    }
+
+    // PROP-029: MOBIL-inspired lane-change evaluation (considers both slow leaders AND static obstacles)
+    if (multi && c.laneBlend >= 1 && c.laneChangeCooldown <= 0 && toEnd > 30 && !waitingAtRedLight) {
+      const slowLeader = leader && lGap < 28 && leader.speed < cruise * 0.78;
+      const blockedLong = c.blockedTimer > 2.0 && bestGap < 26 && bestLeadSpd < 1.5;
+      if (slowLeader || blockedLong) {
+        const altLane = c.laneIndex === 0 ? 1 : 0;
+        const altOff = laneOffset(e, altLane);
+        if (isTargetLaneClear(c, altLane, c.dir, altOff, 14, 28)) {
+          // MOBIL acceleration gain vs current lane
+          const aCur = idmAccel(c.speed, target, bestGap, bestLeadSpd);
+          const aNew = idmAccel(c.speed, SPEED[e.kind] * (altLane === 1 ? 1.12 : 1.0), 40, cruise);
+          const incentive = (aNew - aCur) * (1 - MOBIL_POLITENESS);
+          if (blockedLong || incentive > MOBIL_THRESHOLD) {
+            c.prevLaneIndex = c.laneIndex;
+            c.laneIndex = altLane;
+            c.laneBlend = 0;
+            c.laneChangeCooldown = 4.0;
+            c.blockedTimer = 0;
+            if (leader && !obstacleIsClosest) {
+              leader = null;
+              bestGap = Infinity;
+              bestLeadSpd = 0;
+            }
+          }
+        }
+      }
+    }
+
+    // PROP-030: Contraflow bypass on single-lane streets when blocked > 3.0 s with 35 m oncoming clearance
+    if (!multi && !c.bypassActive && c.blockedTimer > 3.0 && bestGap < 18 && bestLeadSpd < 1.0 && toEnd > 24 && !waitingAtRedLight && !walkerAhead && !isSig) {
+      const baseOff = laneOffset(e, 0);
+      const contraflowLat = -baseOff;
+      if (isTargetLaneClear(c, 0, -c.dir, contraflowLat, 10, 35)) {
+        c.bypassActive = true;
+        c.bypassTarget = -Math.min(baseOff * 1.95, (e.width || 10) * 0.42);
+        c.bypassEndS = c.s + Math.max(0, bestGap) + cSh.hz + bestObsR + 6.0;
+        c.blockedTimer = 0;
+      }
+    }
+
     if (walkerAhead && bestGap < 14 && c.speed > 2.2 && !(c.hornCooldown > 0)) {
       c.hornCooldown = 3.5;
       _hornScratch.x = c.x; _hornScratch.z = c.z;
@@ -853,22 +1548,34 @@ export function createTraffic(region, scene, opts) {
       c.acc = acc;
       c.speed = Math.max(0, c.speed + acc * dt);
     }
-    if (c.speed < 0.5) c.waitTimer += dt;
-    else c.waitTimer = 0;
 
+    // PROP-043: Queue hysteresis on waitTimer — don't falsely escalate deadlock while waiting patiently at red light or crosswalk
+    const queuedAtRedOrWalker = waitingAtRedLight || walkerAhead || (leader && leader.speed < 0.5 && lGap < 12 && isSig && sigPhase === 'red');
+    if (c.speed < 0.5 && !queuedAtRedOrWalker) {
+      c.waitTimer += dt;
+    } else if (c.speed >= 0.8 || queuedAtRedOrWalker) {
+      c.waitTimer = Math.max(0, c.waitTimer - dt * 2.0);
+    }
+
+    // PROP-034: Unified kinematic hard-stop across leader, obstacles, red light, and crosswalks (v = 0 cleanly, zero bumper creep)
     const prevS = c.s;
-    if (leader) {
-      // Proportional minimum center-to-center spacing (no backward teleportation)
+    let maxS = Infinity;
+    if (leader && !c.bypassActive) {
       const minGap = cSh.hz + SHAPES[leader.shape].hz + 2.8;
-      const maxS = Math.max(prevS, leader.s - minGap);
-      if (c.s + c.speed * dt > maxS) {
-        c.s = maxS;
-        c.speed = Math.min(c.speed, leader.speed, Math.max(0, (maxS - prevS) / Math.max(dt, 1e-4)));
-      } else {
-        c.s += c.speed * dt;
-      }
+      maxS = Math.min(maxS, Math.max(prevS, leader.s - minGap));
+    }
+    if (bestGap < Infinity && !c.bypassActive) {
+      const hardMaxS = Math.max(prevS, prevS + Math.max(0, bestGap - 0.35));
+      if (hardMaxS < maxS) maxS = hardMaxS;
+    }
+    const desiredNextS = c.s + c.speed * dt;
+    if (desiredNextS > maxS) {
+      c.s = maxS;
+      const clampedSpd = Math.max(0, (maxS - prevS) / Math.max(dt, 1e-4));
+      c.speed = Math.min(c.speed, clampedSpd);
+      if (bestGap <= 0.38 || clampedSpd < 0.05) c.speed = 0;
     } else {
-      c.s += c.speed * dt;
+      c.s = desiredNextS;
     }
     c.wheelSpin += Math.max(0, c.s - prevS);
 
@@ -876,7 +1583,8 @@ export function createTraffic(region, scene, opts) {
       c.s = L - enterBack;
       // Do not enter a red-light intersection unless already legally committed past the stop line
       if (isSig && sigPhase === 'red' && !c.committedSig) {
-        c.speed = Math.max(0, c.speed - IDM_MAX_DECEL * dt);
+        c.speed = 0;
+        c.acc = -IDM_MAX_DECEL;
         return;
       }
       if (junction && !c.waited && c.stop <= 0) {
@@ -887,7 +1595,8 @@ export function createTraffic(region, scene, opts) {
         }
       }
       if (c.stop > 0) return;
-      // PROP-82: Persist planned turn while waiting instead of re-rolling every frame (prevents oscillation/deadlock)
+
+      // Persist planned turn while waiting instead of re-rolling every frame
       let next = c.plannedNextEdgeId >= 0 ? edges[c.plannedNextEdgeId] : null;
       let nextDir = c.plannedNextDir;
       let nextLane = c.plannedNextLane;
@@ -903,54 +1612,71 @@ export function createTraffic(region, scene, opts) {
         c.plannedNextLane = nextLane;
       }
 
-      // Determine whether this maneuver is a left turn (requires yielding to oncoming traffic)
-      const [adx, adz] = approachDir(c);
-      const al = Math.hypot(adx, adz) || 1;
-      const [nFx, nFz] = departDir(next, nextDir);
-      const turnCross = (adx / al) * nFz - (adz / al) * nFx;
-      const isLeftTurn = turnCross < -0.35;
+      // PROP-032: 4-quadrant reservation + exit clearance against cars & obstacles
+      let plan = planTurnBezier(c, e, node, next, nextDir, nextLane, _turnScratch);
+      let clear = isTurnAndExitClear(c, node, next, nextDir, nextLane, plan);
 
-      // PROP-82: Anti-deadlock tie-break (> 6 s stopped at intersection -> lowest c.id gets priority)
-      let hasDeadlockPriority = false;
-      if (c.waitTimer > DEADLOCK_TIMEOUT) {
-        hasDeadlockPriority = true;
-        const np = nodes[node];
-        if (np) {
-          for (let i = 0; i < cars.length; i++) {
-            const o = cars[i];
-            if (o === c || o.speed > 0.8) continue;
-            if (Math.hypot(o.x - np.x, o.z - np.z) < 16.0 && o.id < c.id && o.waitTimer > DEADLOCK_TIMEOUT) {
-              hasDeadlockPriority = false;
+      // PROP-033: Deadlock resolution by exit replanning (NEVER disabling collision!)
+      if (!clear && c.waitTimer > DEADLOCK_TIMEOUT) {
+        const adjList = adj.get(node);
+        if (adjList && adjList.length > 1) {
+          for (let i = 0; i < adjList.length; i++) {
+            const altEdge = adjList[i];
+            if (altEdge === e || altEdge === next || altEdge.kind === 'dirt') continue;
+            const altDir = altEdge.a === node ? 1 : -1;
+            const altLane = isMultiLane(altEdge) ? (c.laneIndex & 1) : 0;
+            const altPlan = planTurnBezier(c, e, node, altEdge, altDir, altLane, _turnScratch);
+            if (isTurnAndExitClear(c, node, altEdge, altDir, altLane, altPlan)) {
+              next = altEdge;
+              nextDir = altDir;
+              nextLane = altLane;
+              plan = altPlan;
+              clear = true;
               break;
             }
           }
         }
-      }
-
-      // Check node occupancy & next-edge entry clearance before entering the junction
-      let blocked = hasDeadlockPriority ? false : isNodeBusy(node, c, isLeftTurn);
-      if (!blocked) {
-        for (let i = 0; i < cars.length; i++) {
-          const o = cars[i];
-          if (!o.turning && o.edgeId === next.id && o.dir === nextDir && occupiesLane(o, nextLane) && o.s < ENTRY_CLEAR) {
-            blocked = true;
-            break;
+        // Clean box-lock priority tie-breaker if all exits share quadrants: lowest c.id with clear exit goes first
+        if (!clear) {
+          let exitClear = true;
+          for (let i = 0; i < cars.length; i++) {
+            const o = cars[i];
+            if (!o.turning && o.edgeId === next.id && o.dir === nextDir && occupiesLane(o, nextLane) && o.s < ENTRY_CLEAR) {
+              exitClear = false;
+              break;
+            }
+          }
+          if (exitClear && areQuadrantsFree(node, plan.qMask, c)) {
+            let lowestWaiting = true;
+            const np = nodes[node];
+            if (np) {
+              for (let i = 0; i < cars.length; i++) {
+                const o = cars[i];
+                if (o === c || o.turning || o.speed > 0.6) continue;
+                if (o.waitTimer > DEADLOCK_TIMEOUT && Math.hypot(o.x - np.x, o.z - np.z) < 16.0 && o.id < c.id) {
+                  lowestWaiting = false;
+                  break;
+                }
+              }
+            }
+            if (lowestWaiting) clear = true;
           }
         }
       }
-      if (blocked) {
+
+      if (!clear) {
         c.acc = -IDM_MAX_DECEL;
-        c.speed = Math.max(0, c.speed - IDM_MAX_DECEL * dt);
+        c.speed = 0;
         return;
       }
       c.plannedNextEdgeId = -1;
       c.waitTimer = 0;
       c.committedSig = false;
-      startTurn(c, e, node, next, nextDir, nextLane);
+      startTurn(c, e, node, next, nextDir, nextLane, plan);
     }
   }
 
-  // ---- rendering (PROP-83: 4 sculpted atlas archetypes, 4 spinning wheels, brake lights, contact shadow) ----
+  // ---- rendering (PROP-044/045: 512x512 mipmapped alpha-masked atlas, 14-side wheels, per-shape lights, shadows) ----
   let meshes = null;
   let wheelsMesh = null;
   let lightsMesh = null;
@@ -962,8 +1688,9 @@ export function createTraffic(region, scene, opts) {
   if (scene) {
     const p = registry.PSXPipeline;
     const atlas = createTrafficAtlasTexture();
-    const matOpts = atlas ? { vertexColors: true, map: atlas } : { vertexColors: true };
+    const matOpts = atlas ? { vertexColors: true, map: atlas, transparent: false } : { vertexColors: true };
     const mat = p && p.makePSXMaterial ? p.makePSXMaterial(matOpts) : new THREE.MeshLambertMaterial(matOpts);
+    applyAlphaPaintMaskShader(mat);
     meshes = SHAPES.map((sh) => {
       const m = new THREE.InstancedMesh(shapeGeometry(sh), mat, opts.count);
       m.setColorAt(0, new THREE.Color(1, 1, 1));
@@ -1003,13 +1730,13 @@ export function createTraffic(region, scene, opts) {
     scene.add(shadowMesh);
   }
 
-  // full models for the nearest cars: a pool per shape, built on first use and reused, with ±25 m hysteresis
+  // Full models for the nearest cars: pre-warmed at initialization (PROP-041) with ±25 m hysteresis
   const near = scene && opts.near ? {
     count: opts.near.count != null ? opts.near.count : (opts.near.detail === 'low' ? NEAR_LOW_COUNT : NEAR_DEFAULT_COUNT),
     radius: opts.near.radius != null ? opts.near.radius : NEAR_DEFAULT_RADIUS,
     build: opts.near.build,
   } : null;
-  const pool = SHAPES.map(() => []); // {vis, car}
+  const pool = SHAPES.map(() => []); // {vis, car, driver}
   const nearSet = new Set();
   const prevNearSet = new Set();
   let prevNearPx = Infinity, prevNearPz = Infinity;
@@ -1026,6 +1753,56 @@ export function createTraffic(region, scene, opts) {
     lightStates: { brake: 0, reverse: 0, hlL: 1, hlR: 1, tlL: 1, tlR: 1 },
   };
 
+  function resolveNearSpecKey(shapeIdx) {
+    const sh = SHAPES[shapeIdx];
+    if (sh.name === 'van') {
+      const VM = registry.VehicleModels;
+      if (VM && VM.VEHICLE_SPECS && VM.VEHICLE_SPECS.van) return 'van';
+    }
+    return sh.specKey;
+  }
+
+  function buildNearSlot(shapeIdx) {
+    const sh = SHAPES[shapeIdx];
+    const vis = near.build(resolveNearSpecKey(shapeIdx));
+    if (sh.name === 'van') attachVanCanopy(vis);
+    // PROP-039: Attach low-poly driver silhouette inside occupied traffic vehicle cabin
+    let driver = null;
+    if (vis && vis.root) {
+      driver = createDriverSilhouette(sh);
+      vis.root.add(driver);
+      vis.root.visible = false;
+    }
+    if (vis && vis.shadow) vis.shadow.visible = false;
+    if (vis && vis.setHeadlights) vis.setHeadlights(headlightsOn);
+    const slot = { vis, car: null, driver };
+    pool[shapeIdx].push(slot);
+    if (vis && vis.root) scene.add(vis.root);
+    return slot;
+  }
+
+  // PROP-041: Pre-warm the near vehicle pool at initialization to eliminate mid-drive allocation stutters
+  if (near && near.count > 0 && typeof near.build === 'function') {
+    const totalPrewarm = near.count;
+    const perShape = [0, 0, 0, 0];
+    let assigned = 0;
+    if (totalPrewarm >= SHAPES.length) {
+      for (let s = 0; s < SHAPES.length; s++) { perShape[s] = 1; assigned++; }
+    }
+    while (assigned < totalPrewarm) {
+      let bestS = 0, bestDeficit = -Infinity;
+      for (let s = 0; s < SHAPES.length; s++) {
+        const deficit = SHAPE_WEIGHTS[s] * totalPrewarm - perShape[s];
+        if (deficit > bestDeficit) { bestDeficit = deficit; bestS = s; }
+      }
+      perShape[bestS]++;
+      assigned++;
+    }
+    for (let s = 0; s < SHAPES.length; s++) {
+      for (let k = 0; k < perShape[s]; k++) buildNearSlot(s);
+    }
+  }
+
   function setHeadlights(on) {
     headlightsOn = !!on;
     for (let s = 0; s < pool.length; s++) {
@@ -1040,7 +1817,6 @@ export function createTraffic(region, scene, opts) {
   }
 
   function pickNear(px, pz) {
-    // Reset hysteresis cleanly if the camera/player teleported
     if (Math.hypot(px - prevNearPx, pz - prevNearPz) > NEAR_HYSTERESIS) {
       prevNearSet.clear();
     } else {
@@ -1062,13 +1838,11 @@ export function createTraffic(region, scene, opts) {
         let slot = candPool[candCount];
         if (!slot) { slot = { d: 0, effD: 0, c: null }; candPool[candCount] = slot; }
         slot.d = d;
-        // ±25 m hysteresis bias keeps already-promoted models from popping back and forth at the boundary
         slot.effD = wasNear ? d - NEAR_HYSTERESIS : d;
         slot.c = c;
         candCount++;
       }
     }
-    // partial selection sort for the nearest near.count entries (zero allocation)
     const take = Math.min(near.count, candCount);
     for (let i = 0; i < take; i++) {
       let best = i;
@@ -1077,7 +1851,6 @@ export function createTraffic(region, scene, opts) {
       nearSet.add(candPool[i].c);
     }
     for (const list of pool) for (const p of list) if (p.car && !nearSet.has(p.car)) p.car = null;
-    let builtThisFrame = 0;
     for (const c of nearSet) {
       const list = pool[c.shape];
       let p = null;
@@ -1085,16 +1858,7 @@ export function createTraffic(region, scene, opts) {
       if (!p) {
         for (let i = 0; i < list.length; i++) if (!list[i].car) { p = list[i]; break; }
         if (!p) {
-          if (builtThisFrame >= 1) {
-            nearSet.delete(c);
-            continue;
-          }
-          builtThisFrame++;
-          const vis = near.build(SHAPES[c.shape].specKey);
-          if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
-          p = { vis, car: null };
-          list.push(p);
-          scene.add(p.vis.root);
+          p = buildNearSlot(c.shape);
         }
         p.car = c;
         if (p.vis.setPaintColor) p.vis.setPaintColor(c.color);
@@ -1108,6 +1872,7 @@ export function createTraffic(region, scene, opts) {
         const c = p.car, r = p.vis.root, sh = p.vis.shadow;
         r.visible = !!c;
         if (sh) sh.visible = !!c;
+        if (p.driver) p.driver.visible = !!c;
         if (!c) {
           if (typeof p.vis.setCastShadow === 'function') p.vis.setCastShadow(false);
           continue;
@@ -1117,10 +1882,15 @@ export function createTraffic(region, scene, opts) {
           p.vis.setCastShadow(dNear <= 55);
         }
         const s = p.vis.spec || {};
-        // a physics car at rest sits with its body centre halfHeight above the visual road surface
+        // PROP-054: Apply dynamic suspension pitch & roll on top of terrain slope
+        const totalPitch = c.pitch + c.suspPitch;
+        const totalRoll = c.roll + c.suspRoll;
         r.position.set(c.x, c.gy + ROAD_LIFT + (s.halfHeight || 0.6), c.z);
         r.rotation.order = 'YXZ';
-        r.rotation.set(c.pitch, c.yaw, c.roll);
+        r.rotation.set(totalPitch, c.yaw, totalRoll);
+        if (p.driver && p.driver.userData && p.driver.userData.headPivot) {
+          p.driver.userData.headPivot.rotation.y = clamp(c.steerAngle * 0.65, -0.45, 0.45);
+        }
         if (sh) {
           sh.position.set(c.x, c.gy + ROAD_LIFT + 0.04, c.z);
           sh.rotation.order = 'YXZ';
@@ -1133,7 +1903,11 @@ export function createTraffic(region, scene, opts) {
           dynPayload.speedMs = c.speed;
           dynPayload.steerAngle = c.steerAngle;
           for (let w = 0; w < 4; w++) dynPayload.wheelStates[w].spinAngle = spin;
-          dynPayload.lightStates.brake = c.hazardOn ? (((Math.floor(simTime * 2.5) & 1) === 0) ? 1 : 0) : (c.braking ? 1 : 0);
+          const hazBlink = c.hazardOn && ((Math.floor(simTime * 2.5) & 1) === 0);
+          dynPayload.lightStates.brake = hazBlink ? 1 : (c.braking ? 1 : 0);
+          const hlFlash = c.flashTimer > 0 && ((Math.floor(simTime * 8) & 1) === 0);
+          dynPayload.lightStates.hlL = (headlightsOn || hlFlash) ? 1 : 0;
+          dynPayload.lightStates.hlR = (headlightsOn || hlFlash) ? 1 : 0;
           p.vis.updateDynamicParts(lastDt, dynPayload);
         }
       }
@@ -1160,7 +1934,9 @@ export function createTraffic(region, scene, opts) {
       if (nearSet.has(c)) continue;
       const sh = SHAPES[c.shape];
       const m = meshes[c.shape];
-      _euler.set(c.pitch, c.yaw, c.roll, 'YXZ');
+      const totalPitch = c.pitch + c.suspPitch;
+      const totalRoll = c.roll + c.suspRoll;
+      _euler.set(totalPitch, c.yaw, totalRoll, 'YXZ');
       _q.setFromEuler(_euler);
       _p.set(c.x, c.gy + ROAD_LIFT, c.z);
       _m.compose(_p, _q, _s);
@@ -1186,11 +1962,18 @@ export function createTraffic(region, scene, opts) {
         }
       }
 
+      // PROP-045: Per-shape headlight & taillight Y placement
       if (lightsMesh) {
-        _ls.set(sh.hx, 1, sh.hz);
-        _wm.compose(_p, _q, _ls);
+        _wp.set(0, sh.hlY, 0);
+        _ls.set(sh.hx, sh.hlH, sh.hz);
+        _wLocal.compose(_wp, _wq.identity(), _ls);
+        _wm.multiplyMatrices(_m, _wLocal);
         lightsMesh.setMatrixAt(lightCount, _wm);
         if (brakeMesh) {
+          _wp.set(0, sh.tlY, 0);
+          _ls.set(sh.hx, sh.tlH, sh.hz);
+          _wLocal.compose(_wp, _wq, _ls);
+          _wm.multiplyMatrices(_m, _wLocal);
           brakeMesh.setMatrixAt(lightCount, _wm);
           const hazFlash = c.hazardOn && ((Math.floor(simTime * 2.5) & 1) === 0);
           brakeMesh.setColorAt(lightCount, hazFlash ? _hazardOnCol : (c.braking ? _brakeOnCol : _brakeDimCol));
@@ -1199,6 +1982,8 @@ export function createTraffic(region, scene, opts) {
       }
 
       if (shadowMesh) {
+        _euler.set(c.pitch, c.yaw, c.roll, 'YXZ');
+        _q.setFromEuler(_euler);
         _wp.set(c.x, c.gy + ROAD_LIFT + 0.03, c.z);
         _ss.set(sh.hx * 2.15, 1, sh.hz * 2.15);
         _wm.compose(_wp, _q, _ss);
@@ -1238,9 +2023,9 @@ export function createTraffic(region, scene, opts) {
       const dx = s.pos.x - c.x, dz = s.pos.z - c.z;
       if (dx * dx + dz * dz > 144) continue;
       const sp = s.spec || { halfWidth: 0.9, halfLength: 2.2 };
-      if (nearOBB(s.pos.x, s.pos.z, sp.halfWidth, sp.halfLength, s.yaw || 0, c.x, c.z, sh.hx, sh.hz, c.yaw, 0.6)) return true;
+      if (nearOBB(s.pos.x, s.pos.z, sp.halfWidth, sp.halfLength, s.yaw || 0, c.x, c.z, sh.hx, sh.hz, c.yaw, 0.6)) return s;
     }
-    return false;
+    return null;
   }
 
   const simsScratch = [];
@@ -1249,11 +2034,24 @@ export function createTraffic(region, scene, opts) {
   let frameCount = 0;
   const SLOPE_FULL_DIST_SQ = 160 * 160;
 
-  /** walkers: people in the road ({x, z}); viewDir: optional camera forward {x, z} */
-  function update(px, pz, dt, playerSim, otherSims, walkers, viewDir) {
+  /**
+   * walkers: people in the road ({x, z}); viewDir: optional camera forward {x, z, frustum?};
+   * worldEvents: optional { frustum?, horn?, siren?, crash? }
+   */
+  function update(px, pz, dt, playerSim, otherSims, walkers, viewDir, worldEvents) {
     frameCount++;
     simTime += dt;
     lastDt = dt > 0 ? dt : 1 / 60;
+
+    // Feed optional worldEvents into the acoustic/event bus
+    let frustum = (viewDir && viewDir.frustum) ? viewDir.frustum : null;
+    if (worldEvents) {
+      if (worldEvents.frustum) frustum = worldEvents.frustum;
+      if (worldEvents.horn) notifyHorn(worldEvents.horn.x, worldEvents.horn.z, worldEvents.horn.dirX || 0, worldEvents.horn.dirZ || 0);
+      if (worldEvents.siren) notifySiren(worldEvents.siren.x, worldEvents.siren.z);
+      if (worldEvents.crash) notifyCrash(worldEvents.crash.x, worldEvents.crash.z);
+    }
+
     let vx = 0, vz = 0;
     if (viewDir && (viewDir.x || viewDir.z)) {
       const vl = Math.hypot(viewDir.x, viewDir.z) || 1;
@@ -1263,18 +2061,8 @@ export function createTraffic(region, scene, opts) {
       vx = -Math.sin(playerSim.yaw || 0);
       vz = -Math.cos(playerSim.yaw || 0);
     }
-    refreshCandidates(px, pz);
-    // a fresh pool or a teleport: fill the streets around the player for a moment (the screen
-    // is loading or the view just cut), afterwards cars only appear out of view or far ahead
-    if (!(Math.hypot(px - lastX, pz - lastZ) < 150)) fillLeft = 20;
-    lastX = px; lastZ = pz;
-    const filling = fillLeft > 0;
-    if (filling) fillLeft--;
-    // about one car per LANE_SPACING m of lane nearby, so a lone country road gets a few cars
-    // instead of the whole pool queueing on it
-    const want = Math.min(opts.count, Math.round((candLen * 2) / LANE_SPACING));
-    for (let k = 0; k < (filling ? 12 : 4) && cars.length < want; k++) trySpawn(px, pz, vx, vz, filling);
 
+    // Build obstacles list BEFORE trySpawn so PROP-040 spawn clearance checks current obstacles
     simsScratch.length = 0;
     if (playerSim) simsScratch.push(playerSim);
     if (otherSims) {
@@ -1292,11 +2080,9 @@ export function createTraffic(region, scene, opts) {
     if (walkers) {
       for (let i = 0; i < walkers.length; i++) {
         const w = walkers[i];
-        // PROP-08: Prone fallen victims keep a 4 m safety buffer so traffic stops with hazards on
         if (w) pushObstacle(w.x, w.z, w.prone ? 4.0 : 1.15, w.prone ? 2.2 : 1.9, 0, 0, true, !!w.prone);
       }
     }
-    // PROP-82: Include curb-parked vehicles in traffic IDM braking cone so traffic never clips through parked cars
     if (S) {
       const pcx = Math.floor(px / lotSize), pcz = Math.floor(pz / lotSize);
       for (let ox = -1; ox <= 1; ox++) {
@@ -1313,15 +2099,23 @@ export function createTraffic(region, scene, opts) {
       }
     }
 
+    refreshCandidates(px, pz);
+    if (!(Math.hypot(px - lastX, pz - lastZ) < 150)) fillLeft = 20;
+    lastX = px; lastZ = pz;
+    const filling = fillLeft > 0;
+    if (filling) fillLeft--;
+    const want = Math.min(opts.count, Math.round((candLen * 2) / LANE_SPACING));
+    for (let k = 0; k < (filling ? 12 : 4) && cars.length < want; k++) trySpawn(px, pz, vx, vz, filling, frustum);
+
     // leaders first so followers see where they are now
     cars.sort((a, b) => (a.edgeId - b.edgeId) || (a.dir - b.dir) || (a.laneIndex - b.laneIndex) || (b.s - a.s));
     const invDt = 1 / Math.max(dt, 1e-4);
     const slopeAlpha = Math.min(1, dt * 8);
+    const suspAlpha = Math.min(1, dt * 10);
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
       advance(c, dt);
       place(c);
-      // Spring-damped suspension smoothing over terrain facets; throttle distant cars (>160m) to 1/4 rate
       const cdx = c.x - px, cdz = c.z - pz;
       if (cdx * cdx + cdz * cdz <= SLOPE_FULL_DIST_SQ || ((frameCount + c.id) & 3) === 0) {
         sampleSlope(c, _slopeRes);
@@ -1332,25 +2126,55 @@ export function createTraffic(region, scene, opts) {
         c.gy = H(c.x, c.z);
       }
       const yawRate = wrapAngle(c.yaw - c.prevYaw) * invDt;
-      const targetSteer = Math.max(-0.55, Math.min(0.55, yawRate * 0.45));
+      const targetSteer = clamp(yawRate * 0.45, -0.55, 0.55);
       c.steerAngle += (targetSteer - c.steerAngle) * Math.min(1, dt * 10);
-      c.braking = (c.acc < -1.5) || (c.speed < c.prevSpeed - 1.5 * dt) || c.speed < 0.45 || c.stop > 0;
+      c.braking = (c.acc < -1.5) || (c.speed < c.prevSpeed - 1.5 * dt) || c.speed < 0.45 || c.stop > 0 || c.postCrashState === 'STOPPED_HAZARD';
+
+      // PROP-054: Dynamic suspension pitch (brake dive / accel squat) & roll (cornering lean)
+      const longAcc = clamp(c.acc, -12, 6);
+      const latAcc = clamp(c.speed * yawRate, -10, 10);
+      const targetSuspPitch = clamp(-longAcc * 0.0085, -0.065, 0.085);
+      const targetSuspRoll = clamp(latAcc * 0.011, -0.085, 0.085);
+      c.suspPitch += (targetSuspPitch - c.suspPitch) * suspAlpha;
+      c.suspRoll += (targetSuspRoll - c.suspRoll) * suspAlpha;
     }
+
     for (let i = cars.length - 1; i >= 0; i--) {
       const c = cars[i];
-      if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) { cars.splice(i, 1); continue; }
-      if (touching(c, simsScratch)) {
+      if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) {
+        releaseNodeQuadrants(c);
+        cars.splice(i, 1);
+        continue;
+      }
+      const hitter = touching(c, simsScratch);
+      if (hitter) {
+        const cFx = -Math.sin(c.yaw), cFz = -Math.cos(c.yaw);
+        const hvx = hitter.vel ? hitter.vel.x : 0;
+        const hvz = hitter.vel ? hitter.vel.z : 0;
+        const relSpd = Math.hypot(hvx - cFx * c.speed, hvz - cFz * c.speed);
+        const impactSeverity = clamp(relSpd / 18.0, 0.1, 1.0);
+        const suggestedPostState = impactSeverity > 0.45 ? 'STOPPED_HAZARD' : (impactSeverity > 0.2 ? 'REJOIN_TRAFFIC' : 'FLEE_PANIC');
         const ok = opts.onPromote({
           x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
-          speed: c.speed, specKey: SHAPES[c.shape].specKey, color: c.color,
+          speed: c.speed, specKey: resolveNearSpecKey(c.shape), color: c.color,
+          postCrashState: suggestedPostState, impactSeverity,
         });
         if (ok) {
+          notifyCrash(c.x, c.z);
+          releaseNodeQuadrants(c);
           cars.splice(i, 1);
         } else {
-          // PROP-82: Prevent ghosting through player/AI when promotion pool is full
+          // PROP-038: Realistic post-crash state (hazard blinkers, damaged stall, pull-over) instead of brief freeze
+          c.damageLevel = Math.min(1.0, c.damageLevel + impactSeverity * 0.65);
           c.speed = 0;
-          c.stop = Math.max(c.stop, 0.8);
           c.braking = true;
+          c.hazardOn = true;
+          const eHit = edges[c.edgeId];
+          const maxPull = eHit ? Math.max(0, (eHit.width || 10) * 0.5 - laneOffset(eHit, c.laneIndex) - SHAPES[c.shape].hx - 0.35) : 0.8;
+          c.pullOverTarget = Math.min(1.5, maxPull);
+          c.postCrashState = 'STOPPED_HAZARD';
+          c.crashTimer = c.damageLevel >= 0.45 ? 14.0 : 5.5;
+          notifyCrash(c.x, c.z);
         }
       }
     }
@@ -1361,6 +2185,9 @@ export function createTraffic(region, scene, opts) {
   return {
     update,
     setHeadlights,
+    notifyHorn,
+    notifySiren,
+    notifyCrash,
     getSimTime: () => simTime,
     consumeHorn() {
       if (!_hornPending) return null;
@@ -1374,17 +2201,20 @@ export function createTraffic(region, scene, opts) {
         const sh = SHAPES[c.shape];
         let o = carsOutPool[i];
         if (!o) {
-          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0 };
+          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, hazardOn: false, postCrashState: 'NORMAL' };
           carsOutPool[i] = o;
         }
         o.id = c.id; o.x = c.x; o.z = c.z; o.yaw = c.yaw; o.pitch = c.pitch; o.roll = c.roll;
         o.speed = c.speed; o.edgeId = c.edgeId; o.dir = c.dir; o.laneIndex = c.laneIndex;
         o.s = c.s; o.hx = sh.hx; o.hz = sh.hz;
+        o.hazardOn = !!c.hazardOn; o.postCrashState = c.postCrashState;
         carsOutScratch[i] = o;
       }
       return carsOutScratch;
     },
     dispose() {
+      for (let i = 0; i < cars.length; i++) releaseNodeQuadrants(cars[i]);
+      nodeReservations.clear();
       cars.length = 0;
       carsOutScratch.length = 0;
       nearSet.clear();
@@ -1417,9 +2247,9 @@ export function createTraffic(region, scene, opts) {
       wheelsMesh = null; brakeMesh = null; brakeMat = null; shadowMesh = null; shadowMat = null;
       for (const list of pool) {
         for (const p of list) {
-          if (scene) scene.remove(p.vis.root);
-          if (typeof p.vis.dispose === 'function') p.vis.dispose();
-          else p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+          if (scene && p.vis && p.vis.root) scene.remove(p.vis.root);
+          if (p.vis && typeof p.vis.dispose === 'function') p.vis.dispose();
+          else if (p.vis && p.vis.root) p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
         }
       }
       for (const list of pool) list.length = 0;

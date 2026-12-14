@@ -1,4 +1,18 @@
 import { streetscape, signalPhase, CURB } from './streetscape.js';
+
+/**
+ * PROP-081: Canonical shared traffic signal phase query used across traffic AI,
+ * pedestrians, and visual traffic light lenses.
+ * @param {number | { id: number }} nodeId
+ * @param {number} time
+ * @param {number} [dx=0]
+ * @param {number} [dz=1]
+ * @returns {'green'|'yellow'|'red'}
+ */
+export function signalPhaseAt(nodeId, time, dx = 0, dz = 1) {
+  const id = (nodeId && typeof nodeId === 'object') ? nodeId.id : nodeId;
+  return signalPhase(id, time, dx, dz);
+}
 import { ROAD_LIFT } from './bucket.js';
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
@@ -10,12 +24,18 @@ import { createRouter } from './route.js';
 // The procedural open world as a map for the engine (replaces the old City Crossing map id).
 // Same interface as the other maps, plus update / respawnPoint / isOutOfBounds.
 
+if (registry) registry.signalPhaseAt = signalPhaseAt;
+
 const BOUND = 4400;
 const RIDGE = -3900;
 const SPAWN_REFRESH = 100;
 
-/** PROP-52: Single-draw-call low-resolution terrain shell spanning +-4500 m, sunk -3.2 m under streamed chunks. */
-function buildDistantTerrainRing(region, terrainMat) {
+/**
+ * PROP-52, PROP-077 & PROP-078: Single-draw-call low-resolution terrain shell spanning +-4500 m,
+ * with radial inner-radius shader discard (zero overlap/Z-fighting with active streamed chunks)
+ * and submarine vertex clamp (y <= -4.0 where terrain.sample < 0.5) so coastal tris never poke through sea.
+ */
+function buildDistantTerrainRing(region, terrainMat, innerRadius) {
   const N = 64;
   const vn = N + 1;
   const half = region.terrain.half || 4500;
@@ -39,7 +59,8 @@ function buildDistantTerrainRing(region, terrainMat) {
       const x = -half + i * step;
       const h = hGrid[k];
       pos[k * 3] = x;
-      pos[k * 3 + 1] = h - 3.2;
+      // PROP-078: Submarine clamp ensures coastal triangles never pierce sea plane (y = 0)
+      pos[k * 3 + 1] = h < 0.5 ? Math.min(-4.0, h - 3.2) : (h - 3.2);
       pos[k * 3 + 2] = z;
       const hL = hGrid[j * vn + Math.max(0, i - 1)];
       const hR = hGrid[j * vn + Math.min(N, i + 1)];
@@ -71,10 +92,40 @@ function buildDistantTerrainRing(region, terrainMat) {
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeBoundingSphere();
-  const mesh = new THREE.Mesh(geo, terrainMat);
+  const ringUniforms = {
+    uCenterXZ: { value: new THREE.Vector2(0, 0) },
+    uInnerRadius: { value: Math.max(0, innerRadius || 0) },
+  };
+  const ringMat = terrainMat && typeof terrainMat.clone === 'function' ? terrainMat.clone() : terrainMat;
+  if (ringMat) {
+    const prevKey = typeof ringMat.customProgramCacheKey === 'function' ? ringMat.customProgramCacheKey.bind(ringMat) : null;
+    const prevCompile = typeof ringMat.onBeforeCompile === 'function' ? ringMat.onBeforeCompile.bind(ringMat) : null;
+    ringMat.customProgramCacheKey = function () {
+      return (prevKey ? prevKey() : '') + '_distant_ring_discard';
+    };
+    ringMat.onBeforeCompile = function (shader, renderer) {
+      if (prevCompile) prevCompile(shader, renderer);
+      shader.uniforms.uCenterXZ = ringUniforms.uCenterXZ;
+      shader.uniforms.uInnerRadius = ringUniforms.uInnerRadius;
+      shader.vertexShader = 'varying vec2 vDistantWorldXZ;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvec4 _dRingWp = modelMatrix * vec4(transformed, 1.0);\nvDistantWorldXZ = _dRingWp.xz;'
+      );
+      shader.fragmentShader = 'varying vec2 vDistantWorldXZ;\nuniform vec2 uCenterXZ;\nuniform float uInnerRadius;\n' + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace(
+        'void main() {',
+        'void main() {\n  if (length(vDistantWorldXZ - uCenterXZ) < uInnerRadius) discard;'
+      );
+    };
+    ringMat.needsUpdate = true;
+  }
+  const mesh = new THREE.Mesh(geo, ringMat);
   mesh.name = 'distant-terrain-ring';
   mesh.receiveShadow = false;
   mesh.castShadow = false;
+  mesh.userData.ringUniforms = ringUniforms;
+  mesh.userData.ownMaterial = ringMat && ringMat !== terrainMat;
   return mesh;
 }
 
@@ -119,8 +170,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     budgetMs: 3.5,
   });
 
-  // PROP-52: Continuous low-res distant terrain shell (1 draw call) spanning +-4500 m
-  const distantTerrain = buildDistantTerrainRing(region, mats.terrain);
+  // PROP-52, PROP-077 & PROP-078: Continuous low-res distant terrain shell with inner discard & submarine clamp
+  const distantTerrain = buildDistantTerrainRing(region, mats.terrain, Math.max(0, guaranteedChunkEdge - 16));
+  const distantRingUniforms = distantTerrain.userData.ringUniforms;
   group.add(distantTerrain);
 
   const SEA_SIZE = 3600;
@@ -187,9 +239,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
 
   function updateSignalLights(t, px = lastSigPx, pz = lastSigPz) {
     if (!signalMesh) return;
-    const tick = Math.floor(t * 4);
+    const tick = Math.floor(t * 10);
     const mdx = px - lastSigUpdateX, mdz = pz - lastSigUpdateZ;
-    if (tick === lastSignalTick && mdx * mdx + mdz * mdz < 144) return;
+    if (tick === lastSignalTick && mdx * mdx + mdz * mdz < 16) return;
     lastSignalTick = tick;
     lastSigUpdateX = px;
     lastSigUpdateZ = pz;
@@ -198,7 +250,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       const tl = signalLights[i];
       const dx = tl.x - px, dz = tl.z - pz;
       if (dx * dx + dz * dz > signalCullDistSq) continue;
-      const phase = signalPhase(tl.nodeId, t, tl.adx, tl.adz);
+      const phase = signalPhaseAt(tl.nodeId, t, tl.adx, tl.adz);
       const dy = phase === 'red' ? 0.86 : phase === 'yellow' ? 0.54 : 0.22;
       const col = phase === 'red' ? _tlColRed : phase === 'yellow' ? _tlColYellow : _tlColGreen;
       for (let h = 0; h < 2; h++) {
@@ -236,7 +288,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       if (along <= 5 || along >= 44) continue;
       const lat = Math.abs(dx * fz - dz * fx);
       if (lat > 10) continue;
-      const phase = signalPhase(n.id, signalTime, fx, fz);
+      const phase = signalPhaseAt(n.id, signalTime, fx, fz);
       if (phase !== 'green' && along < _sigAheadRes.dist) {
         _sigAheadRes.dist = along;
         _sigAheadRes.phase = phase;
@@ -421,8 +473,18 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
 
   let waterDriftX = 0;
   let waterDriftY = 0;
+  if (distantRingUniforms) {
+    distantRingUniforms.uCenterXZ.value.set(player.x, player.z);
+  }
+
   function update(px, pz, yaw, dt) {
     streamer.update(px, pz, yaw);
+    if (distantRingUniforms) {
+      distantRingUniforms.uCenterXZ.value.set(px, pz);
+      const effEdge = streamer.radii && typeof streamer.radii.guaranteedEdge === 'number'
+        ? streamer.radii.guaranteedEdge : guaranteedChunkEdge;
+      distantRingUniforms.uInnerRadius.value = Math.max(0, effEdge - 16);
+    }
     lastSigPx = px;
     lastSigPz = pz;
     if (!signalTimeSynced && dt > 0) signalTime += dt;
@@ -470,6 +532,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     setSignalTime,
     getSignalTime: () => signalTime,
     signalAhead,
+    signalPhaseAt,
     buildRoadPath,
     respawnPoint,
     refreshSpawns,
@@ -493,6 +556,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       }
       group.remove(distantTerrain);
       distantTerrain.geometry.dispose();
+      if (distantTerrain.userData && distantTerrain.userData.ownMaterial && distantTerrain.material) {
+        distantTerrain.material.dispose();
+      }
       group.remove(sea);
       sea.geometry.dispose();
       if (sea.material !== mats.water) sea.material.dispose();

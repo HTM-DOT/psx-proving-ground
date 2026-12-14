@@ -169,8 +169,8 @@ function buildSkirtedRingGeo(radius, height) {
 
 function followHorizonRing(mesh) {
   mesh.onBeforeRender = function (renderer, scene, camera) {
-    // PROP-56: Anchor mountain ring base below water level (y <= -18 m) so skirt never bleeds through coastal sea
-    const baseY = Math.min(-18, camera.position.y * 0.05 - 18);
+    // PROP-102: Altitude-tracked infinite backdrop baseY prevents vertical sky gap on high climbs
+    const baseY = camera.position.y * 0.65 - 24;
     mesh.position.set(camera.position.x, baseY, camera.position.z);
     mesh.updateMatrixWorld();
   };
@@ -181,18 +181,46 @@ export function createHorizon(scene) {
   root.name = 'horizon';
   scene.add(root);
 
-  // Sky dome with per-vertex gradient: fog color at the horizon, map zenith overhead
+  // PROP-102: Sky dome rendered as infinite backdrop via GLSL uniforms (zero per-frame CPU color uploads)
   const domeGeo = new THREE.SphereGeometry(DOME_RADIUS, 24, 12);
-  const domeColors = new Float32Array(domeGeo.attributes.position.count * 3);
-  domeGeo.setAttribute('color', new THREE.BufferAttribute(domeColors, 3));
-  const domeMat = new THREE.MeshBasicMaterial({
-    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false, depthTest: false,
+  const domeUniforms = {
+    uFogColor: { value: new THREE.Color(0x9fb3c4) },
+    uZenithColor: { value: new THREE.Color(0x6f93bd) },
+    uDomeRadius: { value: DOME_RADIUS },
+  };
+  const bayerGlsl = (registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
+    ? registry.PSXPipeline.BAYER_GLSL
+    : 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
+  const domeMat = new THREE.ShaderMaterial({
+    uniforms: domeUniforms,
+    vertexShader: [
+      'varying float vLocalY;',
+      'void main() {',
+      '  vLocalY = position.y;',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+      '}'
+    ].join('\n'),
+    fragmentShader: [
+      'uniform vec3 uFogColor;',
+      'uniform vec3 uZenithColor;',
+      'uniform float uDomeRadius;',
+      'varying float vLocalY;',
+      bayerGlsl,
+      'void main() {',
+      '  float t = pow(clamp(vLocalY / max(1.0, uDomeRadius), 0.0, 1.0), 0.55);',
+      '  vec3 col = mix(uFogColor, uZenithColor, t);',
+      '  float dither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
+      '  col = clamp(floor(col * 31.0 + dither + 0.5) / 31.0, 0.0, 1.0);',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n'),
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false,
+    depthTest: false,
   });
-  if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
-    registry.PSXPipeline.applyPSXDitherToMaterial(domeMat, 'sky_dome');
-  }
   const dome = new THREE.Mesh(domeGeo, domeMat);
-  dome.renderOrder = -20;
+  dome.renderOrder = -60;
   dome.frustumCulled = false;
   followCamera(dome, 0);
   root.add(dome);
@@ -238,13 +266,8 @@ export function createHorizon(scene) {
     zenith.setHex(style.zenith).lerp(fog, 0.25 + h * 0.75);
     // night and thermal skies stay dark: the zenith never ends up much brighter than the fog
     if (zenith.getHSL(hsl).l > fogL + 0.15) zenith.copy(fog).multiplyScalar(0.8);
-    const pos = domeGeo.attributes.position;
-    for (let i = 0; i < pos.count; i++) {
-      const t = Math.pow(Math.max(0, pos.getY(i) / DOME_RADIUS), 0.55);
-      tmp.copy(fog).lerp(zenith, t);
-      domeColors[i * 3] = tmp.r; domeColors[i * 3 + 1] = tmp.g; domeColors[i * 3 + 2] = tmp.b;
-    }
-    domeGeo.attributes.color.needsUpdate = true;
+    domeUniforms.uFogColor.value.copy(fog);
+    domeUniforms.uZenithColor.value.copy(zenith);
     for (let idx = 0; idx < rings.length; idx++) {
       const ring = rings[idx];
       // PROP-56: Progressive aerial haze across 2 parallax planes (mix(mountainCol, fogCol, 0.55..0.82))
@@ -275,16 +298,17 @@ export function createHorizon(scene) {
     style.layers.forEach((layer, i) => {
       const radius = RING_RADIUS - i * 18; // 2 concentric parallax silhouette planes
       const geo = buildSkirtedRingGeo(radius, layer.height);
-      // PROP-56: depthTest: true prevents underwater skirt from bleeding through semi-transparent coastal sea
+      // PROP-102: Infinite backdrop rendering (depthTest: false, depthWrite: false, renderOrder: -50 + i)
+      // so horizon silhouettes never clip through LOD2 chunks regardless of camera.far.
       const mat = new THREE.MeshBasicMaterial({
         map: silhouetteTexture(layer), side: THREE.BackSide, fog: false,
-        alphaTest: 0.5, depthWrite: false, depthTest: true,
+        alphaTest: 0.5, depthWrite: false, depthTest: false,
       });
       if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
         registry.PSXPipeline.applyPSXDitherToMaterial(mat, 'horizon_ring');
       }
       const ring = new THREE.Mesh(geo, mat);
-      ring.renderOrder = -10 + i;
+      ring.renderOrder = -50 + i;
       ring.frustumCulled = false;
       ring.userData.shade = layer.shade;
       ring.scale.set(curRingScale, 1.0, curRingScale);
@@ -304,6 +328,14 @@ export function createHorizon(scene) {
     follow.call(this, renderer, s, camera, geometry, material, group);
   };
 
+  function dispose() {
+    clearRings();
+    root.remove(dome);
+    domeGeo.dispose();
+    domeMat.dispose();
+    if (scene) scene.remove(root);
+  }
+
   setMap('proving');
-  return { setMap, root };
+  return { setMap, root, dispose };
 }

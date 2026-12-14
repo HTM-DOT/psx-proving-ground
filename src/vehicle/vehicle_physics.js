@@ -59,7 +59,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     brakeForce: 11500
   };
 
-  // Module-scoped zero-allocation scratch structures
+  // Module-scoped zero-allocation scratch structures & CCD constants
+  const _CCD_SPEED_THRESHOLD = 35.0; // m/s (~126 km/h) triggers adaptive substepping
+  const _MAX_ADAPTIVE_SUBSTEPS = 4;
+  let _nextSimId = 1;
+
   const _basis = {
     r00: 1, r01: 0, r02: 0,
     r10: 0, r11: 1, r12: 0,
@@ -71,6 +75,51 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
   const _localPt = { x: 0, y: 0, z: 0 };
   const _localPtB = { x: 0, y: 0, z: 0 };
   const _worldPt = { x: 0, y: 0, z: 0 };
+  const _impactLp = { x: 0, y: 0, z: 0 };
+  const _impactWp = { x: 0, y: 0, z: 0 };
+  const _defaultControls = { throttle: 0, brake: 0, steer: 0, handbrake: 0, nitro: 0 };
+  const _contactPtB = { x: 0, z: 0 };
+
+  function evalLamp(simTime, dmg, phase) {
+    if (dmg >= 0.58) return 0.0;
+    if (dmg >= 0.28) {
+      const wave = Math.sin(simTime * 31.0 + phase) * Math.cos(simTime * 19.0 + phase * 1.7);
+      return wave > -0.15 ? clamp(1.0 - (dmg - 0.28) * 1.6, 0.25, 0.9) : 0.0;
+    }
+    return 1.0;
+  }
+
+  /**
+   * Computes clipped contact midpoint on OBB B's outer face along +normal (zero allocation).
+   */
+  function computeFaceContactB(ax, az, ahx, ahz, aYaw, bx, bz, bhx, bhz, bYaw, nx, nz, out) {
+    const ac = Math.cos(aYaw), as = Math.sin(aYaw);
+    const bc = Math.cos(bYaw), bs = Math.sin(bYaw);
+    const aXx = ac, aXz = -as, aZx = as, aZz = ac;
+    const bXx = bc, bXz = -bs, bZx = bs, bZz = bc;
+
+    const nBx = nx * bXx + nz * bXz;
+    const nBz = nx * bZx + nz * bZz;
+    let hitX;
+    let hitZ;
+    if (Math.abs(nBz) >= Math.abs(nBx)) {
+      hitZ = nBz >= 0 ? bhz : -bhz;
+      const aInBx = (ax - bx) * bXx + (az - bz) * bXz;
+      const aProjX = ahx * Math.abs(bXx * aXx + bXz * aXz) + ahz * Math.abs(bXx * aZx + bXz * aZz);
+      const ovMin = Math.max(-bhx, aInBx - aProjX);
+      const ovMax = Math.min(bhx, aInBx + aProjX);
+      hitX = ovMin <= ovMax ? (ovMin + ovMax) * 0.5 : clamp(aInBx, -bhx, bhx);
+    } else {
+      hitX = nBx >= 0 ? bhx : -bhx;
+      const aInBz = (ax - bx) * bZx + (az - bz) * bZz;
+      const aProjZ = ahx * Math.abs(bZx * aXx + bZz * aXz) + ahz * Math.abs(bZx * aZx + bZz * aZz);
+      const ovMin = Math.max(-bhz, aInBz - aProjZ);
+      const ovMax = Math.min(bhz, aInBz + aProjZ);
+      hitZ = ovMin <= ovMax ? (ovMin + ovMax) * 0.5 : clamp(aInBz, -bhz, bhz);
+    }
+    out.x = bx + bXx * hitX + bZx * hitZ;
+    out.z = bz + bXz * hitX + bZz * hitZ;
+  }
 
   function resolveSpec(specKey, optSpec) {
     if (optSpec) return optSpec;
@@ -331,6 +380,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
   class VehicleSim {
     constructor(specKey, options) {
       const opts = options || {};
+      this._simId = _nextSimId++;
       this.specKey = specKey || 'sedan90';
       this.spec = resolveSpec(this.specKey, opts.spec);
       this.visuals = opts.visuals || null;
@@ -418,6 +468,77 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         coolantTemp: 84,
         hinges: this._hingePayload,
         lightStates: this._lightPayload
+      };
+      this._telScratch = {
+        speedKmh: 0,
+        speedMs: 0,
+        rpm: s.idleRpm,
+        redlineRpm: s.redlineRpm,
+        gear: 1,
+        throttle: 0,
+        brake: 0,
+        steer: 0,
+        tireSlip: 0,
+        suspensionImpulse: 0,
+        engineTemp: 86,
+        coolantTemp: 84,
+        oilTemp: 90,
+        brakeTemp: 35,
+        radiatorHealth: 1,
+        engineHealth: 1,
+        exhaustHealth: 1,
+        engineSeized: false,
+        steamRate: 0,
+        smokeRate: 0,
+        zones: { FL: 0, FC: 0, FR: 0, ML: 0, MR: 0, RL: 0, RR: 0, ROOF: 0 },
+        wheelDamage: [0, 0, 0, 0],
+        tireBlown: [false, false, false, false],
+        wheelDetached: [false, false, false, false],
+        springBroken: [false, false, false, false],
+        rearAxleDetached: false,
+        glassStage: 0,
+        engineEjected: false,
+        brakeFade: 1,
+        turboBoost: 0,
+        engineSwap: 'stock',
+        bullbarActive: false,
+        rollcageActive: false,
+        spoilerActive: false,
+        wheelSkid: [0, 0, 0, 0],
+        wheelWorldPos: [
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 0 },
+          { x: 0, y: 0, z: 0 }
+        ],
+        wheelCompression: [0, 0, 0, 0],
+        fuelLeak: 0,
+        oilLeak: 0,
+        fireIntensity: 0,
+        exploded: false,
+        driveshaftBroken: false,
+        exhaustDragging: false,
+        steeringBroken: false,
+        chassisBend: 0,
+        splitInHalf: false,
+        hydrolocked: false,
+        hazardType: null,
+        hazardDepth: 0,
+        hydroplaneFactor: 0,
+        scrapeIntensity: 0,
+        rimGrindIntensity: 0,
+        scrapePoint: { x: 0, y: 0, z: 0 },
+        detachedParts: [],
+        overallIntegrity: 1,
+        surface: 'concrete',
+        transmissionMode: 'auto',
+        nitroAmount: 1,
+        nitroActive: false,
+        backfireActive: false,
+        hinges: { hood: 0, doorL: 0, doorR: 0, trunk: 0 },
+        lightStates: { hlL: 1, hlR: 1, tlL: 1, tlR: 1 },
+        lastEvents: [],
+        realismEvents: []
       };
 
       this.tuning = {
@@ -853,21 +974,30 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     }
 
     applyImpact(localPoint, worldImpulse, impactSpeedMs, worldPoint, isCarToCar) {
-      const rawLp = localPoint || { x: 0, y: 0, z: -this.spec.halfLength };
-      const lp = {
-        x: clamp(safeFinite(rawLp.x, 0), -this.spec.halfWidth * 1.1, this.spec.halfWidth * 1.1),
-        y: clamp(safeFinite(rawLp.y, 0), -this.spec.halfHeight * 1.1, this.spec.halfHeight * 1.1),
-        z: clamp(safeFinite(rawLp.z, -this.spec.halfLength), -this.spec.halfLength * 1.1, this.spec.halfLength * 1.1)
-      };
+      const lp = _impactLp;
+      if (localPoint) {
+        lp.x = clamp(safeFinite(localPoint.x, 0), -this.spec.halfWidth * 1.1, this.spec.halfWidth * 1.1);
+        lp.y = clamp(safeFinite(localPoint.y, 0), -this.spec.halfHeight * 1.1, this.spec.halfHeight * 1.1);
+        lp.z = clamp(safeFinite(localPoint.z, -this.spec.halfLength), -this.spec.halfLength * 1.1, this.spec.halfLength * 1.1);
+      } else {
+        lp.x = 0;
+        lp.y = 0;
+        lp.z = -this.spec.halfLength;
+      }
       const imp = safeFinite(worldImpulse, 0);
       const spd = safeFinite(impactSpeedMs, imp / this.spec.mass);
       const dv = Math.max(spd, imp / this.spec.mass);
 
-      const wp = worldPoint || {
-        x: this.pos.x + lp.x * _basis.r00 + lp.y * _basis.r01 + lp.z * _basis.r02,
-        y: this.pos.y + lp.x * _basis.r10 + lp.y * _basis.r11 + lp.z * _basis.r12,
-        z: this.pos.z + lp.x * _basis.r20 + lp.y * _basis.r21 + lp.z * _basis.r22
-      };
+      const wp = _impactWp;
+      if (worldPoint) {
+        wp.x = safeFinite(worldPoint.x, this.pos.x);
+        wp.y = safeFinite(worldPoint.y, this.pos.y);
+        wp.z = safeFinite(worldPoint.z, this.pos.z);
+      } else {
+        wp.x = this.pos.x + lp.x * _basis.r00 + lp.y * _basis.r01 + lp.z * _basis.r02;
+        wp.y = this.pos.y + lp.x * _basis.r10 + lp.y * _basis.r11 + lp.z * _basis.r12;
+        wp.z = this.pos.z + lp.x * _basis.r20 + lp.y * _basis.r21 + lp.z * _basis.r22;
+      }
 
       if (dv > 1.2) {
         this.lastEvents.push({
@@ -1321,7 +1451,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.applyImpact(localPoint, worldImpulse, impactSpeedMs, worldPoint, isCarToCar);
     }
 
-    _resolveStaticColliders(track) {
+    _resolveStaticColliders(track, prevX, prevZ) {
       if (!track) return;
       const colliders = (typeof track.collidersNear === 'function')
         ? track.collidersNear(this.pos.x, this.pos.z)
@@ -1331,7 +1461,16 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const minY = this.pos.y - s.halfHeight;
       const maxY = this.pos.y + s.halfHeight;
 
-      const reach = Math.hypot(s.halfWidth, s.halfLength);
+      const hasPrev = Number.isFinite(prevX) && Number.isFinite(prevZ);
+      const moveDx = hasPrev ? (this.pos.x - prevX) : 0;
+      const moveDz = hasPrev ? (this.pos.z - prevZ) : 0;
+      const moveDist = hasPrev ? Math.hypot(moveDx, moveDz) : 0;
+      const doSweep = hasPrev && moveDist > 0.2;
+      const midX = doSweep ? (prevX + moveDx * 0.5) : this.pos.x;
+      const midZ = doSweep ? (prevZ + moveDz * 0.5) : this.pos.z;
+      const maxStaticPen = Math.max(s.halfWidth, s.halfLength) * 1.5;
+
+      const reach = Math.hypot(s.halfWidth, s.halfLength) + (doSweep ? moveDist * 0.5 : 0);
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         if (!c.solid) continue;
@@ -1342,18 +1481,46 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         // Vertical overlap check
         if (maxY < c.cy - c.hy || minY > c.cy + c.hy) continue;
 
-        if (!testOBB2D(
+        let hit = testOBB2D(
           this.pos.x, this.pos.z, s.halfWidth, s.halfLength, this.yaw,
           c.cx, c.cz, c.hx, c.hz, c.yaw || 0
-        )) continue;
+        );
 
-        const pen = _satRes.pen;
-        const nx = _satRes.nx;
-        const nz = _satRes.nz;
+        // Swept midpoint CCD test prevents high-speed tunneling through thin walls & props
+        if (!hit && doSweep) {
+          hit = testOBB2D(
+            midX, midZ, s.halfWidth, s.halfLength, this.yaw,
+            c.cx, c.cz, c.hx, c.hz, c.yaw || 0
+          );
+          if (hit) {
+            this.pos.x = midX;
+            this.pos.z = midZ;
+          }
+        }
+        if (!hit) continue;
 
-        // Positional separation
-        this.pos.x += nx * pen;
-        this.pos.z += nz * pen;
+        let pen = _satRes.pen;
+        let nx = _satRes.nx;
+        let nz = _satRes.nz;
+
+        // Guard against thin-wall center-crossing flip: roll back to swept midpoint on entry side
+        if (doSweep && (moveDx * nx + moveDz * nz) > 0 && (c.hx < 0.75 || c.hz < 0.75) && pen > Math.min(c.hx, c.hz) * 0.5) {
+          if (testOBB2D(
+            midX, midZ, s.halfWidth, s.halfLength, this.yaw,
+            c.cx, c.cz, c.hx, c.hz, c.yaw || 0
+          )) {
+            this.pos.x = midX;
+            this.pos.z = midZ;
+            pen = _satRes.pen;
+            nx = _satRes.nx;
+            nz = _satRes.nz;
+          }
+        }
+
+        // Clamped positional separation prevents explosive teleportation on deep overlaps
+        const clampedPen = Math.min(pen, maxStaticPen);
+        this.pos.x += nx * clampedPen;
+        this.pos.z += nz * clampedPen;
 
         const vRelN = this.vel.x * nx + this.vel.z * nz;
         // Tangential vector along wall surface
@@ -2037,6 +2204,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.angVel.y = clamp(this.angVel.y + (tauYaw / this.inertiaY - this.angVel.y * yawDamp) * dt, -6.2, 6.2);
       this.angVel.z = clamp(this.angVel.z + (tauRoll / this.inertiaZ - rollRestore - this.angVel.z * (isUpright ? 7.8 : 2.0)) * dt, -6.5, 6.5);
 
+      const prevX = this.pos.x;
+      const prevZ = this.pos.z;
       this.pos.x += this.vel.x * dt;
       this.pos.y += this.vel.y * dt;
       this.pos.z += this.vel.z * dt;
@@ -2143,7 +2312,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       // 5. Static Colliders & Car-to-Car OBB Collisions
       updateBasis(this.yaw, this.pitch, this.roll);
-      this._resolveStaticColliders(track);
+      this._resolveStaticColliders(track, prevX, prevZ);
       this._resolveCarCollisions(otherVehicles);
 
       // 6. Physical Hinge Spring-Damper Dynamics (hood wind lift, door lateral swing, trunk bounce)
@@ -2195,18 +2364,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
 
       // 7. Destructible Headlights & Taillights with Short-Circuit Flicker
-      const evalLamp = (dmg, phase) => {
-        if (dmg >= 0.58) return 0.0;
-        if (dmg >= 0.28) {
-          const wave = Math.sin(this._simTime * 31.0 + phase) * Math.cos(this._simTime * 19.0 + phase * 1.7);
-          return wave > -0.15 ? clamp(1.0 - (dmg - 0.28) * 1.6, 0.25, 0.9) : 0.0;
-        }
-        return 1.0;
-      };
-      this.lightHealth.hlL = evalLamp(Math.max(this.zones.FL, this.zones.FC * 0.65), 1.1);
-      this.lightHealth.hlR = evalLamp(Math.max(this.zones.FR, this.zones.FC * 0.65), 2.7);
-      this.lightHealth.tlL = evalLamp(this.zones.RL, 4.3);
-      this.lightHealth.tlR = evalLamp(this.zones.RR, 5.9);
+      this.lightHealth.hlL = evalLamp(this._simTime, Math.max(this.zones.FL, this.zones.FC * 0.65), 1.1);
+      this.lightHealth.hlR = evalLamp(this._simTime, Math.max(this.zones.FR, this.zones.FC * 0.65), 2.7);
+      this.lightHealth.tlL = evalLamp(this._simTime, this.zones.RL, 4.3);
+      this.lightHealth.tlR = evalLamp(this._simTime, this.zones.RR, 5.9);
 
       // 8. Coupled Thermal Update
       this._updateThermal(dt, throttle, brake, absSpeed);
@@ -2214,15 +2375,29 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
     step(rawDt, controls, track, otherVehicles) {
       const clampedDt = clamp(safeFinite(rawDt, 0), 0, MAX_FRAME_DT);
-      const ctrl = controls || { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+      const ctrl = controls || _defaultControls;
 
       this.lastEvents.length = 0;
       this.suspensionImpulse = 0;
 
       this.accumulator += clampedDt;
       let steps = 0;
+      const safeHalf = Math.max(0.25, this.spec.halfWidth * 0.5);
       while (this.accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
-        this._substep(FIXED_DT, ctrl, track, otherVehicles);
+        // Adaptive substepping at high speeds (>35 m/s or displacement > halfWidth * 0.5) prevents CCD tunneling
+        const speedNow = Math.hypot(this.vel.x, this.vel.z);
+        const travel = speedNow * FIXED_DT;
+        const nSub = (speedNow > _CCD_SPEED_THRESHOLD || travel > safeHalf)
+          ? clamp(Math.ceil(travel / safeHalf), 2, _MAX_ADAPTIVE_SUBSTEPS)
+          : 1;
+        if (nSub === 1) {
+          this._substep(FIXED_DT, ctrl, track, otherVehicles);
+        } else {
+          const subDt = FIXED_DT / nSub;
+          for (let sIdx = 0; sIdx < nSub; sIdx++) {
+            this._substep(subDt, ctrl, track, otherVehicles);
+          }
+        }
         this.accumulator -= FIXED_DT;
         steps++;
       }
@@ -2268,107 +2443,137 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const mechHealth = (this.radiatorHealth + this.engineHealth + this.exhaustHealth) / 3;
       const overallIntegrity = clamp(1.0 - avgZoneDmg * 0.65 - (1.0 - mechHealth) * 0.35, 0, 1);
 
-      return {
-        speedKmh: speedMs * 3.6,
-        speedMs: speedMs,
-        rpm: this.rpm,
-        redlineRpm: this.spec.redlineRpm,
-        gear: this.gear,
-        throttle: this.throttleInput,
-        brake: this.brakeInput,
-        steer: this.steerInput,
-        tireSlip: this.tireSlip,
-        suspensionImpulse: this.suspensionImpulse,
-        engineTemp: this.engineTemp,
-        coolantTemp: this.coolantTemp,
-        oilTemp: this.oilTemp,
-        brakeTemp: this.brakeTemp,
-        radiatorHealth: this.radiatorHealth,
-        engineHealth: this.engineHealth,
-        exhaustHealth: this.exhaustHealth,
-        engineSeized: this.engineSeized,
-        steamRate: this.steamRate,
-        smokeRate: this.smokeRate,
-        zones: {
-          FL: this.zones.FL,
-          FC: this.zones.FC,
-          FR: this.zones.FR,
-          ML: this.zones.ML,
-          MR: this.zones.MR,
-          RL: this.zones.RL,
-          RR: this.zones.RR,
-          ROOF: this.zones.ROOF
-        },
-        wheelDamage: [this.wheelDamage[0], this.wheelDamage[1], this.wheelDamage[2], this.wheelDamage[3]],
-        tireBlown: [this.tireBlown[0], this.tireBlown[1], this.tireBlown[2], this.tireBlown[3]],
-        wheelDetached: [this.wheelDetached[0], this.wheelDetached[1], this.wheelDetached[2], this.wheelDetached[3]],
-        springBroken: [this.springBroken[0], this.springBroken[1], this.springBroken[2], this.springBroken[3]],
-        rearAxleDetached: this.rearAxleDetached,
-        glassStage: this.glassStage,
-        engineEjected: this.engineEjected,
-        brakeFade: this.brakeFade,
-        turboBoost: this.turboBoost,
-        engineSwap: this.tuning ? this.tuning.engineSwap : 'stock',
-        bullbarActive: Boolean(this.tuning && this.tuning.bullbar && !this.bullbarDetached),
-        rollcageActive: Boolean(this.tuning && this.tuning.rollcage),
-        spoilerActive: Boolean(this.tuning && this.tuning.spoiler && !this.spoilerDetached),
-        wheelSkid: [this.wheelSkid[0], this.wheelSkid[1], this.wheelSkid[2], this.wheelSkid[3]],
-        wheelWorldPos: [
-          { x: this.wheelWorldPos[0].x, y: this.wheelWorldPos[0].y, z: this.wheelWorldPos[0].z },
-          { x: this.wheelWorldPos[1].x, y: this.wheelWorldPos[1].y, z: this.wheelWorldPos[1].z },
-          { x: this.wheelWorldPos[2].x, y: this.wheelWorldPos[2].y, z: this.wheelWorldPos[2].z },
-          { x: this.wheelWorldPos[3].x, y: this.wheelWorldPos[3].y, z: this.wheelWorldPos[3].z }
-        ],
-        wheelCompression: [this.wheelCompression[0], this.wheelCompression[1], this.wheelCompression[2], this.wheelCompression[3]],
-        fuelLeak: this.fuelLeak,
-        oilLeak: this.oilLeak,
-        fireIntensity: this.fireIntensity,
-        exploded: this.exploded,
-        driveshaftBroken: this.driveshaftBroken,
-        exhaustDragging: this.exhaustDragging,
-        steeringBroken: this.steeringBroken,
-        chassisBend: this.chassisBend,
-        splitInHalf: this.splitInHalf,
-        hydrolocked: this.hydrolocked,
-        hazardType: this.hazardType,
-        hazardDepth: this.hazardDepth,
-        hydroplaneFactor: this.hydroplaneFactor,
-        scrapeIntensity: this.scrapeIntensity,
-        rimGrindIntensity: this.rimGrindIntensity,
-        scrapePoint: { x: this.scrapePoint.x, y: this.scrapePoint.y, z: this.scrapePoint.z },
-        detachedParts: Array.from(this.detachedSet),
-        overallIntegrity: overallIntegrity,
-        surface: this.surface,
-        transmissionMode: this.tuning.transmissionMode,
-        nitroAmount: this.nitroAmount,
-        nitroActive: this.nitroActive,
-        backfireActive: this.backfireTimer > 0,
-        hinges: {
-          hood: this.hoodAngle,
-          doorL: this.doorLAngle,
-          doorR: this.doorRAngle,
-          trunk: this.trunkAngle
-        },
-        lightStates: {
-          hlL: this.lightHealth.hlL,
-          hlR: this.lightHealth.hlR,
-          tlL: this.lightHealth.tlL,
-          tlR: this.lightHealth.tlR
-        },
-        lastEvents: this.lastEvents.slice(),
-        realismEvents: this.realismEvents.splice(0, this.realismEvents.length)
-      };
+      const t = this._telScratch;
+      t.speedKmh = speedMs * 3.6;
+      t.speedMs = speedMs;
+      t.rpm = this.rpm;
+      t.redlineRpm = this.spec.redlineRpm;
+      t.gear = this.gear;
+      t.throttle = this.throttleInput;
+      t.brake = this.brakeInput;
+      t.steer = this.steerInput;
+      t.tireSlip = this.tireSlip;
+      t.suspensionImpulse = this.suspensionImpulse;
+      t.engineTemp = this.engineTemp;
+      t.coolantTemp = this.coolantTemp;
+      t.oilTemp = this.oilTemp;
+      t.brakeTemp = this.brakeTemp;
+      t.radiatorHealth = this.radiatorHealth;
+      t.engineHealth = this.engineHealth;
+      t.exhaustHealth = this.exhaustHealth;
+      t.engineSeized = this.engineSeized;
+      t.steamRate = this.steamRate;
+      t.smokeRate = this.smokeRate;
+
+      const tz = t.zones;
+      tz.FL = this.zones.FL;
+      tz.FC = this.zones.FC;
+      tz.FR = this.zones.FR;
+      tz.ML = this.zones.ML;
+      tz.MR = this.zones.MR;
+      tz.RL = this.zones.RL;
+      tz.RR = this.zones.RR;
+      tz.ROOF = this.zones.ROOF;
+
+      for (let i = 0; i < 4; i++) {
+        t.wheelDamage[i] = this.wheelDamage[i];
+        t.tireBlown[i] = this.tireBlown[i];
+        t.wheelDetached[i] = this.wheelDetached[i];
+        t.springBroken[i] = this.springBroken[i];
+        t.wheelSkid[i] = this.wheelSkid[i];
+        t.wheelCompression[i] = this.wheelCompression[i];
+        const dstWp = t.wheelWorldPos[i];
+        const srcWp = this.wheelWorldPos[i];
+        dstWp.x = srcWp.x;
+        dstWp.y = srcWp.y;
+        dstWp.z = srcWp.z;
+      }
+
+      t.rearAxleDetached = this.rearAxleDetached;
+      t.glassStage = this.glassStage;
+      t.engineEjected = this.engineEjected;
+      t.brakeFade = this.brakeFade;
+      t.turboBoost = this.turboBoost;
+      t.engineSwap = this.tuning ? this.tuning.engineSwap : 'stock';
+      t.bullbarActive = Boolean(this.tuning && this.tuning.bullbar && !this.bullbarDetached);
+      t.rollcageActive = Boolean(this.tuning && this.tuning.rollcage);
+      t.spoilerActive = Boolean(this.tuning && this.tuning.spoiler && !this.spoilerDetached);
+
+      t.fuelLeak = this.fuelLeak;
+      t.oilLeak = this.oilLeak;
+      t.fireIntensity = this.fireIntensity;
+      t.exploded = this.exploded;
+      t.driveshaftBroken = this.driveshaftBroken;
+      t.exhaustDragging = this.exhaustDragging;
+      t.steeringBroken = this.steeringBroken;
+      t.chassisBend = this.chassisBend;
+      t.splitInHalf = this.splitInHalf;
+      t.hydrolocked = this.hydrolocked;
+      t.hazardType = this.hazardType;
+      t.hazardDepth = this.hazardDepth;
+      t.hydroplaneFactor = this.hydroplaneFactor;
+      t.scrapeIntensity = this.scrapeIntensity;
+      t.rimGrindIntensity = this.rimGrindIntensity;
+
+      t.scrapePoint.x = this.scrapePoint.x;
+      t.scrapePoint.y = this.scrapePoint.y;
+      t.scrapePoint.z = this.scrapePoint.z;
+
+      t.detachedParts.length = 0;
+      if (this.detachedSet.size > 0) {
+        this.detachedSet.forEach(function (part) { t.detachedParts.push(part); });
+      }
+
+      t.overallIntegrity = overallIntegrity;
+      t.surface = this.surface;
+      t.transmissionMode = this.tuning.transmissionMode;
+      t.nitroAmount = this.nitroAmount;
+      t.nitroActive = this.nitroActive;
+      t.backfireActive = this.backfireTimer > 0;
+
+      t.hinges.hood = this.hoodAngle;
+      t.hinges.doorL = this.doorLAngle;
+      t.hinges.doorR = this.doorRAngle;
+      t.hinges.trunk = this.trunkAngle;
+
+      t.lightStates.hlL = this.lightHealth.hlL;
+      t.lightStates.hlR = this.lightHealth.hlR;
+      t.lightStates.tlL = this.lightHealth.tlL;
+      t.lightStates.tlR = this.lightHealth.tlR;
+
+      t.lastEvents.length = 0;
+      for (let i = 0; i < this.lastEvents.length; i++) {
+        t.lastEvents.push(this.lastEvents[i]);
+      }
+
+      t.realismEvents.length = 0;
+      for (let i = 0; i < this.realismEvents.length; i++) {
+        t.realismEvents.push(this.realismEvents[i]);
+      }
+      this.realismEvents.length = 0;
+
+      return t;
     }
   }
 
   /**
-   * Standalone mass-weighted OBB collision resolver for any pair of VehicleSims
-   * (player vs AI or AI vs AI). Returns true if an overlap was resolved.
+   * Standalone symmetric mass-weighted OBB collision resolver for any pair of VehicleSims
+   * (player vs AI or AI vs AI). Canonicalizes pair order by _simId and averages both
+   * contact faces so impulse, torque, and separation are strictly equal-and-opposite.
    */
-  function resolveVehicleCollision(simA, simB) {
-    if (!simA || !simB || simA === simB) return false;
+  function resolveVehicleCollision(rawA, rawB) {
+    if (!rawA || !rawB || rawA === rawB) return false;
+    // Canonical ordering guarantees identical SAT normal & contact midpoint regardless of call order
+    const simA = (rawA._simId || 0) <= (rawB._simId || 0) ? rawA : rawB;
+    const simB = simA === rawA ? rawB : rawA;
     const sA = simA.spec;
     const sB = simB.spec;
+
+    // Cheap XZ broadphase reject before SAT
+    const reachSum = sA.halfWidth + sA.halfLength + sB.halfWidth + sB.halfLength;
+    const bdx = simA.pos.x - simB.pos.x;
+    const bdz = simA.pos.z - simB.pos.z;
+    if (bdx > reachSum || bdx < -reachSum || bdz > reachSum || bdz < -reachSum) return false;
 
     // Vertical overlap check
     if (simA.pos.y + sA.halfHeight < simB.pos.y - sB.halfHeight ||
@@ -2382,11 +2587,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     const invMA = 1.0 / sA.mass;
     const invMB = 1.0 / sB.mass;
     const invSum = invMA + invMB;
-    const pen = _satRes.pen;
     const nx = _satRes.nx;
     const nz = _satRes.nz;
 
-    // Mass-weighted positional separation
+    // Clamped mass-weighted equal-and-opposite positional separation
+    const maxSep = Math.max(sA.halfWidth + sB.halfWidth, sA.halfLength + sB.halfLength) * 0.75;
+    const pen = Math.min(_satRes.pen, maxSep);
     const ratioA = invMA / invSum;
     const ratioB = invMB / invSum;
     simA.pos.x += nx * pen * ratioA;
@@ -2394,16 +2600,36 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     simB.pos.x -= nx * pen * ratioB;
     simB.pos.z -= nz * pen * ratioB;
 
-    const rvx = simA.vel.x - simB.vel.x;
-    const rvz = simA.vel.z - simB.vel.z;
+    // Symmetric contact point midpoint between A's face (-n) and B's opposing face (+n)
+    computeFaceContactB(
+      simA.pos.x, simA.pos.z, sA.halfWidth, sA.halfLength, simA.yaw,
+      simB.pos.x, simB.pos.z, sB.halfWidth, sB.halfLength, simB.yaw,
+      nx, nz, _contactPtB
+    );
+    const cx = (_satRes.cx + _contactPtB.x) * 0.5;
+    const cz = (_satRes.cz + _contactPtB.z) * 0.5;
+
+    const rxA = cx - simA.pos.x, rzA = cz - simA.pos.z;
+    const rxB = cx - simB.pos.x, rzB = cz - simB.pos.z;
+
+    // Contact-point relative velocity including yaw angular velocity
+    const vAx = simA.vel.x + simA.angVel.y * rzA;
+    const vAz = simA.vel.z - simA.angVel.y * rxA;
+    const vBx = simB.vel.x + simB.angVel.y * rzB;
+    const vBz = simB.vel.z - simB.angVel.y * rxB;
+    const rvx = vAx - vBx;
+    const rvz = vAz - vBz;
     const vRelN = rvx * nx + rvz * nz;
 
     if (vRelN < 0) {
       const absVN = Math.abs(vRelN);
       // Inelastic steel-to-steel crunch: almost zero bounce at crash speeds (>5 m/s)
       const restitution = absVN < 3.5 ? 0.07 : clamp(0.07 - (absVN - 3.5) * 0.0085, 0.015, 0.07);
+      const rAxN = rzA * nx - rxA * nz;
+      const rBxN = rzB * nx - rxB * nz;
+      const effInvMassN = invSum + (rAxN * rAxN) / simA.inertiaY + (rBxN * rBxN) / simB.inertiaY;
       const maxJ = Math.max(sA.mass, sB.mass) * 60;
-      const j = clamp(-(1 + restitution) * vRelN / invSum, 0, maxJ);
+      const j = clamp(-(1 + restitution) * vRelN / effInvMassN, 0, maxJ);
 
       // Equal and opposite linear momentum transfer (deltaV inversely proportional to mass)
       simA.vel.x = clamp(simA.vel.x + nx * j * invMA, -85, 85);
@@ -2414,19 +2640,20 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       // Steel-on-steel tangential friction / crunch binding during side-swipes & T-bones
       const tx = -nz, tz = nx;
       const vRelT = rvx * tx + rvz * tz;
-      const jT = clamp(-vRelT * 0.34 / invSum, -j * 0.45, j * 0.45);
+      const rAxT = rzA * tx - rxA * tz;
+      const rBxT = rzB * tx - rxB * tz;
+      const effInvMassT = invSum + (rAxT * rAxT) / simA.inertiaY + (rBxT * rBxT) / simB.inertiaY;
+      const jT = clamp(-vRelT * 0.34 / effInvMassT, -j * 0.45, j * 0.45);
       simA.vel.x = clamp(simA.vel.x + tx * jT * invMA, -85, 85);
       simA.vel.z = clamp(simA.vel.z + tz * jT * invMA, -85, 85);
       simB.vel.x = clamp(simB.vel.x - tx * jT * invMB, -85, 85);
       simB.vel.z = clamp(simB.vel.z - tz * jT * invMB, -85, 85);
 
-      // Off-center yaw impulses on both vehicles (damped for steel mass)
-      const cx = _satRes.cx;
-      const cz = _satRes.cz;
-      const rxA = cx - simA.pos.x, rzA = cz - simA.pos.z;
-      const rxB = cx - simB.pos.x, rzB = cz - simB.pos.z;
-      simA.angVel.y = clamp(simA.angVel.y + ((rzA * nx - rxA * nz) * j * 0.30) / simA.inertiaY, -6.5, 6.5);
-      simB.angVel.y = clamp(simB.angVel.y - ((rzB * nx - rxB * nz) * j * 0.30) / simB.inertiaY, -6.5, 6.5);
+      // Equal-and-opposite off-center yaw impulses conserving angular momentum
+      const torqueA = (rAxN * j + rAxT * jT) * 0.30;
+      const torqueB = (rBxN * j + rBxT * jT) * 0.30;
+      simA.angVel.y = clamp(simA.angVel.y + torqueA / simA.inertiaY, -6.5, 6.5);
+      simB.angVel.y = clamp(simB.angVel.y - torqueB / simB.inertiaY, -6.5, 6.5);
 
       // Mutual plastic deformation at shared world contact point
       _worldPt.x = cx;
@@ -2435,19 +2662,42 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       updateBasis(simA.yaw, simA.pitch, simA.roll);
       simA._worldToLocal(_worldPt.x, _worldPt.y, _worldPt.z, _localPt);
-      simA._applyContactImpact(_localPt, j, Math.abs(vRelN), _worldPt, true);
+      simA._applyContactImpact(_localPt, j, absVN, _worldPt, true);
 
       updateBasis(simB.yaw, simB.pitch, simB.roll);
       simB._worldToLocal(_worldPt.x, _worldPt.y, _worldPt.z, _localPtB);
-      simB._applyContactImpact(_localPtB, j, Math.abs(vRelN), _worldPt, true);
+      simB._applyContactImpact(_localPtB, j, absVN, _worldPt, true);
 
-      // Restore basis for simA
-      updateBasis(simA.yaw, simA.pitch, simA.roll);
+      // Restore basis for caller's primary vehicle
+      updateBasis(rawA.yaw, rawA.pitch, rawA.roll);
     }
     return true;
   }
 
+  /**
+   * Symmetric single-phase pairwise collision resolver over an array of VehicleSims.
+   * Iterates strictly over unique pairs (i < j) so each pair is resolved once with
+   * equal-and-opposite impulse and separation.
+   */
+  function resolveVehiclePairs(vehicles) {
+    if (!vehicles || vehicles.length < 2) return 0;
+    let resolved = 0;
+    const n = vehicles.length;
+    for (let i = 0; i < n; i++) {
+      const a = vehicles[i];
+      if (!a) continue;
+      for (let j = i + 1; j < n; j++) {
+        const b = vehicles[j];
+        if (!b || a === b) continue;
+        if (resolveVehicleCollision(a, b)) resolved++;
+      }
+    }
+    return resolved;
+  }
+
   VehicleSim.resolveVehicleCollision = resolveVehicleCollision;
+  VehicleSim.resolveVehiclePairs = resolveVehiclePairs;
+  VehicleSim.resolveAllVehicleCollisions = resolveVehiclePairs;
 
   /**
    * createTargetAIController(targetPath)
@@ -2458,6 +2708,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       ? targetPath
       : [{ x: 0, z: -40, targetSpeed: 18 }, { x: 0, z: 40, targetSpeed: 18 }];
     let wpIndex = 0;
+    const _ctrlOut = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
 
     function computeSteerToward(sim, tx, tz) {
       const dx = tx - sim.pos.x;
@@ -2479,17 +2730,28 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       update: function (targetSim, playerSim, mode) {
         const m = mode || 'parked';
         if (m === 'parked' || !targetSim) {
-          return { throttle: 0, brake: 0.4, steer: 0, handbrake: 1 };
+          _ctrlOut.throttle = 0;
+          _ctrlOut.brake = 0.4;
+          _ctrlOut.steer = 0;
+          _ctrlOut.handbrake = 1;
+          return _ctrlOut;
         }
         if (targetSim.engineSeized) {
-          return { throttle: 0, brake: 0.6, steer: 0, handbrake: 0 };
+          _ctrlOut.throttle = 0;
+          _ctrlOut.brake = 0.6;
+          _ctrlOut.steer = 0;
+          _ctrlOut.handbrake = 0;
+          return _ctrlOut;
         }
 
         const speedMs = Math.hypot(targetSim.vel.x, targetSim.vel.z);
 
         if (m === 'headon' && playerSim) {
-          const steer = computeSteerToward(targetSim, playerSim.pos.x, playerSim.pos.z);
-          return { throttle: 1.0, brake: 0, steer: steer, handbrake: 0 };
+          _ctrlOut.throttle = 1.0;
+          _ctrlOut.brake = 0;
+          _ctrlOut.steer = computeSteerToward(targetSim, playerSim.pos.x, playerSim.pos.z);
+          _ctrlOut.handbrake = 0;
+          return _ctrlOut;
         }
 
         // 'patrol' mode: follow waypoints cyclically
@@ -2502,10 +2764,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const steer = computeSteerToward(targetSim, activeWp.x, activeWp.z);
         const targetSpeed = activeWp.targetSpeed || 18.0;
         const speedErr = targetSpeed - speedMs;
-        const throttle = speedErr > 0.5 ? clamp(speedErr * 0.25, 0.25, 1.0) : 0;
-        const brake = speedErr < -2.0 ? clamp(-speedErr * 0.15, 0, 0.7) : 0;
-
-        return { throttle: throttle, brake: brake, steer: steer, handbrake: 0 };
+        _ctrlOut.throttle = speedErr > 0.5 ? clamp(speedErr * 0.25, 0.25, 1.0) : 0;
+        _ctrlOut.brake = speedErr < -2.0 ? clamp(-speedErr * 0.15, 0, 0.7) : 0;
+        _ctrlOut.steer = steer;
+        _ctrlOut.handbrake = 0;
+        return _ctrlOut;
       }
     };
   }
@@ -2515,7 +2778,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     VehicleSim: VehicleSim,
     DetachedDebrisManager: DetachedDebrisManager,
     createTargetAIController: createTargetAIController,
-    resolveVehicleCollision: resolveVehicleCollision
+    resolveVehicleCollision: resolveVehicleCollision,
+    resolveVehiclePairs: resolveVehiclePairs,
+    resolveAllVehicleCollisions: resolveVehiclePairs
   };
 });
 

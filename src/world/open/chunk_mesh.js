@@ -1,14 +1,121 @@
 import * as THREE from 'three';
+import { registry } from '../../registry.js';
 import { valueNoise2 } from './rng.js';
-import { Bucket, ROAD_LIFT, ROAD_LAYER_LIFT } from './bucket.js';
+import { Bucket, ROAD_LIFT } from './bucket.js';
+import { ROAD_LAYER_LIFT } from './ground.js';
 import { buildStreetLevel } from './street_mesh.js';
+
+const BAYER_FALLBACK_GLSL = 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
+
+/**
+ * PROP-079: Samples the 4 rotated footprint corners of a wide building or prop and returns
+ * the required downward foundationDrop so no corner ever floats on sloped terrain.
+ */
+function sampleFoundationDrop(H, x, z, hx, hz, yaw, minDrop = 0.5, extra = 0.35) {
+  const centerH = H(x, z);
+  const c = Math.cos(yaw || 0), sn = Math.sin(yaw || 0);
+  const h00 = H(x + c * hx - sn * hz, z + sn * hx + c * hz);
+  const h01 = H(x + c * hx + sn * hz, z + sn * hx - c * hz);
+  const h10 = H(x - c * hx - sn * hz, z - sn * hx + c * hz);
+  const h11 = H(x - c * hx + sn * hz, z - sn * hx - c * hz);
+  const minH = Math.min(centerH, h00, h01, h10, h11);
+  return Math.max(minDrop, (centerH - minH) + extra);
+}
+
+/** PROP-101: Patch a material once with uChunkFade 4x4 Bayer ordered dither discard. */
+function ensureChunkFadeShader(mat) {
+  if (!mat || !mat.userData || mat.userData._chunkFadePatched) return;
+  mat.userData._chunkFadePatched = true;
+  if (!mat.userData.uChunkFade) mat.userData.uChunkFade = { value: 1.0 };
+  const prevKey = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey.bind(mat) : null;
+  const prevCompile = typeof mat.onBeforeCompile === 'function' ? mat.onBeforeCompile.bind(mat) : null;
+  mat.customProgramCacheKey = function () {
+    return (prevKey ? prevKey() : '') + '_psx_chunk_fade';
+  };
+  mat.onBeforeCompile = function (shader, renderer) {
+    if (prevCompile) prevCompile(shader, renderer);
+    const activeMat = this || mat;
+    const uFade = (activeMat.userData && activeMat.userData.uChunkFade)
+      ? activeMat.userData.uChunkFade
+      : (mat.userData.uChunkFade || { value: 1.0 });
+    shader.uniforms.uChunkFade = uFade;
+    const bayer = (registry && registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
+      ? registry.PSXPipeline.BAYER_GLSL
+      : BAYER_FALLBACK_GLSL;
+    if (shader.fragmentShader.indexOf('psxBayer4x4') < 0) {
+      shader.fragmentShader = bayer + '\n' + shader.fragmentShader;
+    }
+    if (shader.fragmentShader.indexOf('uniform float uChunkFade;') < 0) {
+      shader.fragmentShader = 'uniform float uChunkFade;\n' + shader.fragmentShader;
+    }
+    shader.fragmentShader = shader.fragmentShader.replace(
+      'void main() {',
+      'void main() {\n  if (uChunkFade < 0.999 && psxBayer4x4(gl_FragCoord.xy) >= uChunkFade) discard;'
+    );
+  };
+  mat.needsUpdate = true;
+}
+
+/** PROP-101: Attach a temporary per-chunk uChunkFade uniform (cloning unique materials only during the 350 ms fade). */
+export function beginChunkFade(group, initialFade = 0.0) {
+  if (!group) return;
+  if (group.userData && group.userData._chunkFade) {
+    group.userData._chunkFade.uniform.value = initialFade;
+    return;
+  }
+  const fadeUniform = { value: initialFade };
+  const cloneMap = new Map();
+  group.traverse((o) => {
+    if (!o.isMesh || !o.material || Array.isArray(o.material)) return;
+    const srcMat = o.material;
+    if (typeof srcMat.clone !== 'function') return;
+    ensureChunkFadeShader(srcMat);
+    let clone = cloneMap.get(srcMat);
+    if (!clone) {
+      clone = srcMat.clone();
+      clone.customProgramCacheKey = srcMat.customProgramCacheKey;
+      clone.onBeforeCompile = srcMat.onBeforeCompile;
+      clone.userData = Object.assign({}, srcMat.userData, {
+        uChunkFade: fadeUniform,
+        _chunkFadePatched: true,
+        _isFadeClone: true,
+      });
+      cloneMap.set(srcMat, clone);
+    }
+    o.userData._origMaterial = srcMat;
+    o.material = clone;
+  });
+  group.userData._chunkFade = { uniform: fadeUniform, clones: Array.from(cloneMap.values()) };
+}
+
+/** PROP-101: Update chunk Bayer dither opacity [0..1]. */
+export function setChunkFade(group, fadeValue) {
+  if (!group || !group.userData || !group.userData._chunkFade) return;
+  group.userData._chunkFade.uniform.value = Math.max(0, Math.min(1, fadeValue));
+}
+
+/** PROP-101: Restore shared materials and dispose temporary fade clones once transition finishes. */
+export function finishChunkFade(group) {
+  if (!group || !group.userData || !group.userData._chunkFade) return;
+  const cf = group.userData._chunkFade;
+  group.traverse((o) => {
+    if (o.userData && o.userData._origMaterial) {
+      o.material = o.userData._origMaterial;
+      delete o.userData._origMaterial;
+    }
+  });
+  for (let i = 0; i < cf.clones.length; i++) {
+    cf.clones[i].dispose();
+  }
+  group.userData._chunkFade = null;
+}
 
 // Builds the meshes of one 256 m chunk of the open world at two levels of detail.
 // Geometry is in world coordinates; materials are shared and never disposed here.
 
 const SIZE = 256;
 
-export { Bucket, ROAD_LIFT };
+export { Bucket, ROAD_LIFT, ROAD_LAYER_LIFT };
 
 const tint = (col, k) => [col[0] * k, col[1] * k, col[2] * k];
 // PROP-31: Base contact AO darkening (0.68..1.0 over 0..2.5 m above ground)
@@ -23,6 +130,42 @@ const hash01 = (x, z) => { const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.
 const WHITE = [1, 1, 1];
 const CROPS = [[0.78, 0.68, 0.36], [0.42, 0.58, 0.26], [0.45, 0.34, 0.24]];
 const CONTAINER = [[0.7, 0.2, 0.15], [0.18, 0.32, 0.62], [0.2, 0.5, 0.3], [0.85, 0.5, 0.15]];
+
+const smooth01 = (e0, e1, v) => {
+  const t = Math.max(0, Math.min(1, (v - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * PROP-060: Smooth 4-biome splat weights [wUrban, wSuburban, wCoastal, wRural] summing to 1.0.
+ * Order matches uBiomeAtlas quadrants; wRural in .w ensures unbound aBiome (0,0,0,1) defaults safely to rural.
+ */
+function terrainBiomeWeights(region, x, z) {
+  const base = region.terrain.sample(x, z);
+  const macro = (valueNoise2(x / 64, z / 64, region.seed + 19) - 0.5) * 42;
+  let wUrban = 0, wSuburban = 0;
+  for (const s of region.roads.settlements) {
+    const d = Math.hypot(x - s.x, z - s.z) + macro;
+    if (s.kind === 'metro') {
+      wUrban = Math.max(wUrban, 1 - smooth01(980, 1080, d));
+      const inSub = smooth01(980, 1080, d) * (1 - smooth01(s.radius - 70, s.radius + 70, d));
+      wSuburban = Math.max(wSuburban, inSub);
+    } else if (s.kind === 'port' || s.kind === 'industry') {
+      wUrban = Math.max(wUrban, 1 - smooth01(s.radius - 50, s.radius + 50, d));
+    } else if (s.kind === 'village') {
+      wSuburban = Math.max(wSuburban, 1 - smooth01(s.radius - 45, s.radius + 45, d));
+    }
+  }
+  const wCoastLow = 1 - smooth01(1.8, 5.2, base + macro * 0.03);
+  const wRockHigh = smooth01(105, 165, base + macro * 0.15) * 0.85;
+  const wCoastal = Math.max(wCoastLow, wRockHigh);
+  const rem = Math.max(0, 1 - wCoastal);
+  const u = wUrban * rem;
+  const sub = wSuburban * rem;
+  const rural = Math.max(0, 1 - (u + sub + wCoastal));
+  const sum = u + sub + wCoastal + rural || 1;
+  return [u / sum, sub / sum, wCoastal / sum, rural / sum];
+}
 
 function terrainColor(region, fields, x, z) {
   const base = region.terrain.sample(x, z);
@@ -88,14 +231,17 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
   const nor = new Float32Array(totalVerts * 3);
   const uv = new Float32Array(totalVerts * 2);
   const col = new Float32Array(totalVerts * 3);
+  const biome = new Float32Array(totalVerts * 4);
   // heights on a grid padded by one cell, so border normals match the neighbour chunk
   const pn = vn + 2;
   const hp = new Float32Array(pn * pn);
-  const rwFn = lod >= 1 && region.ground.roadWeightAt ? region.ground.roadWeightAt : null;
+  // PROP-072: Apply roadbed terrain depression consistently in LOD0 (-0.06 m) and LOD1+ (-0.08 m)
+  const rwFn = region.ground.roadWeightAt ? region.ground.roadWeightAt : null;
+  const rwDrop = lod === 0 ? 0.06 : 0.08;
   for (let j = 0; j < pn; j++) for (let i = 0; i < pn; i++) {
     const gx = x0 + (i - 1) * step, gz = z0 + (j - 1) * step;
     let gh = H(gx, gz);
-    if (rwFn && rwFn(gx, gz) > 0.5) gh -= 0.08;
+    if (rwFn && rwFn(gx, gz) > 0.5) gh -= rwDrop;
     hp[j * pn + i] = gh;
   }
   for (let j = 0; j < vn; j++) for (let i = 0; i < vn; i++) {
@@ -105,9 +251,12 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
     const nx = hp[q - 1] - hp[q + 1], nz = hp[q - pn] - hp[q + pn], ny = 2 * step;
     const l = Math.hypot(nx, ny, nz);
     nor[k * 3] = nx / l; nor[k * 3 + 1] = ny / l; nor[k * 3 + 2] = nz / l;
-    uv[k * 2] = x / 16; uv[k * 2 + 1] = z / 16;
+    // PROP-060: 8 m tile period (32 px/m per 256×256 biome quadrant) + 4-biome splat weights
+    uv[k * 2] = x / 8; uv[k * 2 + 1] = z / 8;
     const c = terrainColor(region, fields, x, z);
     col[k * 3] = c[0]; col[k * 3 + 1] = c[1]; col[k * 3 + 2] = c[2];
+    const bw = terrainBiomeWeights(region, x, z);
+    biome[k * 4] = bw[0]; biome[k * 4 + 1] = bw[1]; biome[k * 4 + 2] = bw[2]; biome[k * 4 + 3] = bw[3];
   }
   const gridTris = n * n * 6;
   const skirtTris = n * 4 * 6;
@@ -118,7 +267,8 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
     idx[iPtr++] = a; idx[iPtr++] = c; idx[iPtr++] = b;
     idx[iPtr++] = b; idx[iPtr++] = c; idx[iPtr++] = d;
   }
-  // Append border skirts directly into the terrain BufferGeometry using smooth border normals
+  // PROP-101: Proportional border skirts (skirtDrop = max(6, step * 1.25)) eliminate LOD cracks on steep mountains
+  const skirtDrop = Math.max(6, step * 1.25);
   let vPtr = gridVerts;
   const ox = x0 + SIZE * 0.5, oz = z0 + SIZE * 0.5;
   const edges = [[0, 0, 1, 0], [n, 0, 0, 1], [n, n, -1, 0], [0, n, 0, -1]];
@@ -130,14 +280,17 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
       const ka = va * 3, kb = vb * 3;
       const vc = vPtr++, vd = vPtr++;
       const kc = vc * 3, kd = vd * 3;
-      pos[kc] = pos[kb]; pos[kc + 1] = pos[kb + 1] - 4; pos[kc + 2] = pos[kb + 2];
-      pos[kd] = pos[ka]; pos[kd + 1] = pos[ka + 1] - 4; pos[kd + 2] = pos[ka + 2];
+      pos[kc] = pos[kb]; pos[kc + 1] = pos[kb + 1] - skirtDrop; pos[kc + 2] = pos[kb + 2];
+      pos[kd] = pos[ka]; pos[kd + 1] = pos[ka + 1] - skirtDrop; pos[kd + 2] = pos[ka + 2];
       nor[kc] = nor[kb]; nor[kc + 1] = nor[kb + 1]; nor[kc + 2] = nor[kb + 2];
       nor[kd] = nor[ka]; nor[kd + 1] = nor[ka + 1]; nor[kd + 2] = nor[ka + 2];
       uv[vc * 2] = uv[vb * 2]; uv[vc * 2 + 1] = uv[vb * 2 + 1];
       uv[vd * 2] = uv[va * 2]; uv[vd * 2 + 1] = uv[va * 2 + 1];
       col[kc] = col[kb]; col[kc + 1] = col[kb + 1]; col[kc + 2] = col[kb + 2];
       col[kd] = col[ka]; col[kd + 1] = col[ka + 1]; col[kd + 2] = col[ka + 2];
+      const ba4 = va * 4, bb4 = vb * 4, bc4 = vc * 4, bd4 = vd * 4;
+      biome[bc4] = biome[bb4]; biome[bc4 + 1] = biome[bb4 + 1]; biome[bc4 + 2] = biome[bb4 + 2]; biome[bc4 + 3] = biome[bb4 + 3];
+      biome[bd4] = biome[ba4]; biome[bd4 + 1] = biome[ba4 + 1]; biome[bd4 + 2] = biome[ba4 + 2]; biome[bd4 + 3] = biome[ba4 + 3];
       // Orient outward from chunk center
       const ux = pos[kb] - pos[ka], uy = pos[kb + 1] - pos[ka + 1], uz = pos[kb + 2] - pos[ka + 2];
       const vx = pos[kc] - pos[ka], vy = pos[kc + 1] - pos[ka + 1], vz = pos[kc + 2] - pos[ka + 2];
@@ -156,6 +309,7 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aBiome', new THREE.BufferAttribute(biome, 4));
   g.setIndex(new THREE.BufferAttribute(idx, 1));
   g.computeBoundingSphere();
   const mesh = new THREE.Mesh(g, mats.terrain);
@@ -248,8 +402,9 @@ function buildRoads(region, cx, cz, lod, mats, group) {
       let totalLen = 0;
       for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
       const degA = cache.deg.get(e.a) || 0, degB = cache.deg.get(e.b) || 0;
-      const trimA = (lod === 0 && e.kind !== 'dirt' && degA >= 3) ? Math.min(totalLen * 0.25, (cache.wid.get(e.a) || e.width) * 0.42) : 0;
-      const trimB = (lod === 0 && e.kind !== 'dirt' && degB >= 3) ? Math.min(totalLen * 0.25, (cache.wid.get(e.b) || e.width) * 0.42) : 0;
+      // PROP-071: Keep trimA/trimB in LOD0 and LOD1 so mid-distance intersections stay non-coplanar
+      const trimA = (lod <= 1 && e.kind !== 'dirt' && degA >= 3) ? Math.min(totalLen * 0.25, (cache.wid.get(e.a) || e.width) * 0.42) : 0;
+      const trimB = (lod <= 1 && e.kind !== 'dirt' && degB >= 3) ? Math.min(totalLen * 0.25, (cache.wid.get(e.b) || e.width) * 0.42) : 0;
       let dist = 0;
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i];
@@ -283,7 +438,7 @@ function buildRoads(region, cx, cz, lod, mats, group) {
       }
     }
   }
-  if (lod === 0) {
+  if (lod <= 1) {
     const segs = lod === 0 ? 12 : 8;
     const jList = cache.junctionsByChunk.get(ck);
     if (jList) {
@@ -339,31 +494,52 @@ function buildStructures(region, cx, cz, lod, mats, group) {
   const chunk = region.lots.get(cx, cz);
   if (!chunk) return;
   const H = region.ground.sampleHeight;
-  // PROP-47 & PROP-57: LOD2 textured urban block massing (1 draw call/chunk, zero flat grey silhouettes)
+  // PROP-47, PROP-57, PROP-079 & PROP-101: LOD2 material-preserving massing (massGlass / massOffice / massHouse)
+  // preserves tower glass, house siding, and office facades cleanly across LOD1->LOD2 with foundationDrop on slopes.
   if (lod >= 2) {
-    const mass = new Bucket();
+    const massGlass = new Bucket();
+    const massOffice = new Bucket();
+    const massHouse = new Bucket();
     for (const b of chunk.buildings) {
-      if (b.h < 5.0 && b.kind !== 'tower' && b.kind !== 'midrise' && b.kind !== 'warehouse') continue;
+      if (b.h < 2.8 && b.kind !== 'tower' && b.kind !== 'midrise' && b.kind !== 'warehouse' && b.kind !== 'house') continue;
       const ground = H(b.x, b.z);
-      const y0 = ground - 2.0, y1 = ground + b.h;
+      const foundationDrop = sampleFoundationDrop(H, b.x, b.z, b.hx, b.hz, b.yaw, 2.0, 0.5);
+      const y0 = ground - foundationDrop, y1 = ground + b.h;
       const k = hash01(b.x, b.z);
-      let col;
-      if (b.kind === 'house' || b.kind === 'garage') col = SIDING[b.pal || 0];
-      else if (b.kind === 'tower') col = k < 0.6 ? [0.68, 0.78, 0.88] : [0.82, 0.80, 0.76];
-      else if (b.kind === 'warehouse') col = [0.64, 0.66, 0.70];
-      else col = [0.78 + 0.14 * k, 0.76 + 0.14 * hash01(b.z, b.x), 0.74 + 0.12 * k];
-      mass.box(b.x, b.z, y0, y1, b.hx, b.hz, b.yaw, col, 14);
+      const col = [0.85 + 0.15 * k, 0.85 + 0.15 * hash01(b.z, b.x), 0.85 + 0.15 * k];
+      if (b.kind === 'tower' && k < 0.6) {
+        massGlass.box(b.x, b.z, y0, y1, b.hx, b.hz, b.yaw, col, 14);
+      } else if (b.kind === 'house' || b.kind === 'garage') {
+        massHouse.box(b.x, b.z, y0, y1, b.hx, b.hz, b.yaw, SIDING[b.pal || 0], 10);
+      } else if (b.kind === 'warehouse') {
+        massOffice.box(b.x, b.z, y0, y1, b.hx, b.hz, b.yaw, [0.66, 0.68, 0.72], 14);
+      } else {
+        massOffice.box(b.x, b.z, y0, y1, b.hx, b.hz, b.yaw, col, 14);
+      }
     }
     for (const p of chunk.props) {
       if (p.kind !== 'crane' && p.kind !== 'watertower' && p.kind !== 'chimney') continue;
       const y = H(p.x, p.z);
-      if (p.kind === 'crane') mass.box(p.x, p.z, y - 0.5, y + 26, 2.2, 2.2, 0, [0.95, 0.82, 0.25], 8);
-      else if (p.kind === 'watertower') mass.box(p.x, p.z, y + 12, y + 21, 3.6, 3.6, p.yaw || 0, [0.74, 0.78, 0.82], 8);
-      else if (p.kind === 'chimney') mass.box(p.x, p.z, y - 0.5, y + 24, 1.4, 1.4, p.yaw || 0, [0.68, 0.36, 0.28], 8);
+      if (p.kind === 'crane') {
+        const drop = sampleFoundationDrop(H, p.x, p.z, 4, 4, 0, 0.6, 0.35);
+        massOffice.box(p.x, p.z, y - drop, y + 26, 2.2, 2.2, 0, [0.95, 0.82, 0.25], 8);
+      } else if (p.kind === 'watertower') {
+        massOffice.box(p.x, p.z, y + 12, y + 21, 3.6, 3.6, p.yaw || 0, [0.74, 0.78, 0.82], 8);
+      } else if (p.kind === 'chimney') {
+        const drop = sampleFoundationDrop(H, p.x, p.z, 1.4, 1.4, p.yaw || 0, 0.8, 0.35);
+        massOffice.box(p.x, p.z, y - drop, y + 24, 1.4, 1.4, p.yaw || 0, [0.68, 0.36, 0.28], 8);
+      }
     }
-    if (!mass.empty()) {
-      const m = new THREE.Mesh(mass.geometry(), mats.urbanMassing || mats.office);
-      m.name = 'b-massing';
+    const lod2Layers = [
+      [massGlass, mats.glass || mats.urbanMassing || mats.office, 'b-massing-glass'],
+      [massOffice, mats.urbanMassing || mats.office, 'b-massing-office'],
+      [massHouse, mats.house || mats.siding || mats.urbanMassing || mats.office, 'b-massing-house'],
+    ];
+    for (let li = 0; li < lod2Layers.length; li++) {
+      const [B, mat, name] = lod2Layers[li];
+      if (B.empty()) continue;
+      const m = new THREE.Mesh(B.geometry(), mat);
+      m.name = name;
       m.receiveShadow = false;
       m.castShadow = false;
       group.add(m);
@@ -377,9 +553,9 @@ function buildStructures(region, cx, cz, lod, mats, group) {
   for (const b of chunk.buildings) {
     const B = quads[quadOf(b.x, b.z)];
     const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
-    const cornerH = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => H(b.x + c * u * b.hx - s * v * b.hz, b.z + s * u * b.hx + c * v * b.hz));
     const ground = H(b.x, b.z);
-    const y0 = Math.min(ground, ...cornerH) - 2, y1 = ground + b.h;
+    const foundationDrop = sampleFoundationDrop(H, b.x, b.z, b.hx, b.hz, b.yaw, 2.0, 0.5);
+    const y0 = ground - foundationDrop, y1 = ground + b.h;
     const k = hash01(b.x, b.z);
     const col = [0.85 + 0.15 * k, 0.85 + 0.15 * hash01(b.z, b.x), 0.85 + 0.15 * k];
     if (b.kind === 'silo') {
@@ -406,8 +582,8 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     // PROP-40: Anchor v=0 at ground level + emit concrete structural plinth [y0, ground] so windows are never sliced on slopes
     let base = ground;
     if (family) {
-      if (lod === 0) {
-        const fc = [0.46, 0.45, 0.43]; // base AO darkened foundation
+      if (lod === 0 || ground - y0 > 0.15) {
+        const fc = [0.46, 0.45, 0.43]; // PROP-079: foundationDrop concrete plinth prevents floating corners in LOD0 & LOD1
         B.concrete.box(b.x, b.z, y0, ground + FOUNDATION, b.hx + 0.06, b.hz + 0.06, b.yaw, fc, 1);
         base = ground + FOUNDATION;
       }
@@ -472,34 +648,45 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         const t0 = R.v(r0[0], r0[1], r0[2], 0, vRoof, roofCol);
         R.quad(e0, e1, t1, t0, ox * side, 1, oz * side);
       }
-      // Put house gables into windowless siding bucket so attic triangles never show sliced ghost windows
+      // PROP-061: Metric gable UVs matching the walls below (zero 3x horizontal stretching)
       const gBucket = b.kind === 'house' ? B.siding : bucket;
+      const uGable = (2 * b.hz) / spec.bay;
+      const vGable = rise / spec.storey;
       for (const end of [1, -1]) {
         const ex = c * b.hx * end, ez = s * b.hx * end;
-        const g0 = gBucket.v(b.x + ex + -s * b.hz, y1, b.z + ez + c * b.hz, 0, 0, col), g1 = gBucket.v(b.x + ex + s * b.hz, y1, b.z + ez - c * b.hz, 1, 0, col);
-        const g2 = gBucket.v(b.x + ex, y1 + rise, b.z + ez, 0.5, 0.5, col);
+        const g0 = gBucket.v(b.x + ex + -s * b.hz, y1, b.z + ez + c * b.hz, 0, 0, col);
+        const g1 = gBucket.v(b.x + ex + s * b.hz, y1, b.z + ez - c * b.hz, uGable, 0, col);
+        const g2 = gBucket.v(b.x + ex, y1 + rise, b.z + ez, uGable * 0.5, vGable, col);
         gBucket.tri(g0, g1, g2, ex, 0, ez);
       }
       if (lod === 0 && b.kind === 'house' && b.chimney) { // brick chimney through the roof near one gable
         const cu = b.hx * 0.62 * (k < 0.5 ? -1 : 1), cv = b.hz * 0.3;
         B.props.box(b.x + c * cu - s * cv, b.z + s * cu + c * cv, top + rise * 0.4, top + rise + 0.9, 0.32, 0.4, b.yaw, [0.62, 0.32, 0.24], 0.5);
       }
-      if (lod === 0 && b.kind === 'garage') { // roll-up door and concrete driveway meeting sidewalk flush (+0.21 m)
+      if (lod === 0 && b.kind === 'garage') { // roll-up door and beveled driveway lifted >= 20 mm above sidewalk (PROP-075)
         const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.08), fz = b.z + nz * (b.hz + 0.08);
         const P = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
         B.gdoor.face(P(-1.35, 0, ground), P(1.35, 0, ground), P(1.35, 0, ground + 2.2), P(-1.35, 0, ground + 2.2), [nx, 0, nz], WHITE);
-        // PROP-80: Subdivide driveway every 1.0 m following H(x, z) so it conforms cleanly to slopes
+        // PROP-80 & PROP-075: Subdivide driveway following H(x, z), lifted +0.020 m with beveled side skirts (zero Z-fighting)
         const dSegs = 6;
-        let prevDL = null, prevDR = null;
+        const dCol = [0.8, 0.79, 0.76], dEdge = [0.64, 0.63, 0.60];
+        let prevDL = null, prevDR = null, prevSL = null, prevSR = null;
         for (let ds = 0; ds <= dSegs; ds++) {
           const t = ds / dSegs;
           const out = 5.6 * t;
-          const lift = 0.05 + (ROAD_LIFT + 0.15 - 0.05) * t;
+          const lift = 0.05 + (ROAD_LIFT + 0.15 + 0.020 - 0.05) * t;
           const qL = P(-1.5, out, 0), qR = P(1.5, out, 0);
-          const vL = B.drive.v(qL[0], H(qL[0], qL[2]) + lift, qL[2], 0, out / 2.0, [0.8, 0.79, 0.76]);
-          const vR = B.drive.v(qR[0], H(qR[0], qR[2]) + lift, qR[2], 1.5, out / 2.0, [0.8, 0.79, 0.76]);
-          if (prevDL !== null) B.drive.quad(prevDL, prevDR, vR, vL, 0, 1, 0);
-          prevDL = vL; prevDR = vR;
+          const yL = H(qL[0], qL[2]) + lift, yR = H(qR[0], qR[2]) + lift;
+          const vL = B.drive.v(qL[0], yL, qL[2], 0, out / 2.0, dCol);
+          const vR = B.drive.v(qR[0], yR, qR[2], 1.5, out / 2.0, dCol);
+          const sL = B.drive.v(qL[0] - c * 0.08, yL - 0.06, qL[2] - s * 0.08, 0, out / 2.0, dEdge);
+          const sR = B.drive.v(qR[0] + c * 0.08, yR - 0.06, qR[2] + s * 0.08, 1.5, out / 2.0, dEdge);
+          if (prevDL !== null) {
+            B.drive.quad(prevDL, prevDR, vR, vL, 0, 1, 0);
+            B.drive.quad(prevSL, prevDL, vL, sL, -c, 0.35, -s);
+            B.drive.quad(prevDR, prevSR, sR, vR, c, 0.35, s);
+          }
+          prevDL = vL; prevDR = vR; prevSL = sL; prevSR = sR;
         }
       }
     } else {
@@ -547,21 +734,47 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     if (lod !== 0 && !isLandmark) continue;
     const y = H(p.x, p.z);
     const k = hash01(p.x, p.z);
-    if (p.kind === 'container') B.metal.box(p.x, p.z, y - 0.2, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
+    if (p.kind === 'container') {
+      const cDrop = sampleFoundationDrop(H, p.x, p.z, 6, 1.3, p.yaw, 0.25, 0.2);
+      B.metal.box(p.x, p.z, y - cDrop, y + 2.6, 6, 1.3, p.yaw, CONTAINER[Math.floor(k * 4)], 2.6);
+    }
     else if (p.kind === 'crane') {
-      const col = [1.2, 1.0, 0.25];
+      // PROP-067 & PROP-061: Port gantry crane with cross-braced portal truss, lattice boom, glazed operator cab & hoist cables
+      const col = [1.15, 0.96, 0.24], darkSteel = [0.28, 0.30, 0.34];
       for (const [ox, oz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) {
         const lx = p.x + ox, lz = p.z + oz;
         const ly = Math.min(y, H(lx, lz)) - 0.5;
-        B.metal.box(lx, lz, ly, y + 26, 0.5, 0.5, 0, col);
+        B.metal.box(lx, lz, ly, y + 26, 0.45, 0.45, 0, col, 2.0);
       }
-      B.metal.box(p.x + 6, p.z, y + 26, y + 28, 22, 1.2, 0, col);
+      // Portal cross-beams & X-brace truss diagonals
+      for (const [by0, by1] of [[7.0, 7.8], [16.0, 16.8], [25.2, 26.0]]) {
+        for (const oz of [-4, 4]) B.metal.box(p.x, p.z + oz, y + by0, y + by1, 4.0, 0.32, 0, col, 2.0);
+        for (const ox of [-4, 4]) B.metal.box(p.x + ox, p.z, y + by0, y + by1, 0.32, 4.0, 0, col, 2.0);
+      }
+      for (const oz of [-4, 4]) {
+        const fnz = oz > 0 ? 1 : -1;
+        B.metal.face([p.x - 3.8, y + 7.8, p.z + oz], [p.x - 3.3, y + 7.8, p.z + oz], [p.x + 3.8, y + 16.0, p.z + oz], [p.x + 3.3, y + 16.0, p.z + oz], [0, 0, fnz], col, 1, 4);
+        B.metal.face([p.x + 3.3, y + 7.8, p.z + oz], [p.x + 3.8, y + 7.8, p.z + oz], [p.x - 3.3, y + 16.0, p.z + oz], [p.x - 3.8, y + 16.0, p.z + oz], [0, 0, fnz], col, 1, 4);
+        B.metal.face([p.x - 3.8, y + 16.8, p.z + oz], [p.x - 3.3, y + 16.8, p.z + oz], [p.x + 3.8, y + 25.2, p.z + oz], [p.x + 3.3, y + 25.2, p.z + oz], [0, 0, fnz], col, 1, 4);
+      }
+      // Open lattice boom (lower & upper chords + vertical truss posts along 44 m span)
+      B.metal.box(p.x + 6, p.z, y + 25.6, y + 26.2, 22, 1.15, 0, col, 4.0);
+      B.metal.box(p.x + 6, p.z, y + 27.7, y + 28.2, 22, 0.95, 0, col, 4.0);
+      for (let bx = -14; bx <= 26; bx += 5) {
+        for (const sz of [-0.95, 0.95]) B.metal.box(p.x + bx, p.z + sz, y + 26.2, y + 27.7, 0.16, 0.16, 0, col, 1.5);
+      }
+      // Machinery counterweight house + glazed operator cabin + hoist cables & spreader
+      B.metal.box(p.x - 10, p.z, y + 28.2, y + 30.6, 3.8, 1.4, 0, [0.95, 0.82, 0.22], 2.5);
+      B.glass.box(p.x + 5.5, p.z + 1.5, y + 22.8, y + 25.0, 1.25, 0.95, 0, [0.75, 0.85, 0.92], 2.0);
+      B.metal.box(p.x + 5.5, p.z + 1.5, y + 25.0, y + 25.4, 1.35, 1.05, 0, darkSteel, 2.0);
+      for (const dx of [-1.4, 1.4]) B.metal.box(p.x + 15 + dx, p.z, y + 16.0, y + 25.6, 0.06, 0.06, 0, darkSteel, 2.0);
+      B.metal.box(p.x + 15, p.z, y + 15.2, y + 16.0, 2.2, 0.9, 0, [0.95, 0.35, 0.14], 2.0);
     } else if (p.kind === 'watertower') {
       const steel = [0.58, 0.62, 0.68], tankCol = [0.78, 0.82, 0.86];
       for (const [ox, oz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) {
         const lx = p.x + ox, lz = p.z + oz;
         const ly = Math.min(y, H(lx, lz)) - 0.6;
-        B.metal.box(lx, lz, ly, y + 14.5, 0.35, 0.35, 0, steel);
+        B.metal.box(lx, lz, ly, y + 14.5, 0.35, 0.35, 0, steel, 2.0);
       }
       B.metal.box(p.x, p.z, y + 14.2, y + 20.5, 3.6, 3.6, p.yaw || 0, tankCol, 3.0);
       B.roof.box(p.x, p.z, y + 20.5, y + 21.8, 3.9, 3.9, p.yaw || 0, [0.42, 0.45, 0.5], 2.0);
@@ -570,7 +783,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       const h = p.kind === 'tank' ? 7.5 : 16.0;
       const seg = lod === 0 ? 8 : 6;
       const col = p.kind === 'tank' ? [0.84, 0.86, 0.88] : [0.76, 0.78, 0.80];
-      const y0 = y - 0.8;
+      const y0 = y - sampleFoundationDrop(H, p.x, p.z, rad, rad, 0, 0.8, 0.25);
       for (let q = 0; q < seg; q++) {
         const a0 = (q / seg) * Math.PI * 2, a1 = ((q + 1) / seg) * Math.PI * 2;
         const p0 = [p.x + Math.cos(a0) * rad, p.z + Math.sin(a0) * rad];
@@ -586,10 +799,20 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       }
     } else if (p.kind === 'chimney') {
       const col = [0.68, 0.36, 0.28];
-      B.concrete.box(p.x, p.z, y - 0.8, y + 24, 1.35, 1.35, p.yaw || 0, col, 3.0);
+      const chDrop = sampleFoundationDrop(H, p.x, p.z, 1.35, 1.35, p.yaw || 0, 0.8, 0.25);
+      B.concrete.box(p.x, p.z, y - chDrop, y + 24, 1.35, 1.35, p.yaw || 0, col, 3.0);
       B.concrete.box(p.x, p.z, y + 23.2, y + 24.4, 1.55, 1.55, p.yaw || 0, [0.46, 0.44, 0.44], 1.0);
-    } else if (p.kind === 'cone') B.props.box(p.x, p.z, y, y + 0.7, 0.2, 0.2, p.yaw, [1, 0.45, 0.1]);
-    else if (p.kind === 'barrel') B.props.box(p.x, p.z, y, y + 1.0, 0.35, 0.35, p.yaw, [0.25, 0.4, 0.65]);
+    } else if (p.kind === 'cone') {
+      // PROP-065: Weighted rubber base + 6-sided tapered safety cone + reflective white collar
+      B.props.box(p.x, p.z, y - 0.04, y + 0.05, 0.22, 0.22, p.yaw || 0, [0.16, 0.16, 0.18], 0.5);
+      B.props.prism(p.x, p.z, y + 0.05, y + 0.72, 0.16, 6, [1.0, 0.42, 0.08], { r1: 0.035, cap: true, uv: 0.5 });
+      B.props.prism(p.x, p.z, y + 0.36, y + 0.50, 0.108, 6, [0.95, 0.95, 0.92], { r1: 0.084, cap: false, uv: 0.5 });
+    } else if (p.kind === 'barrel') {
+      // PROP-065: 8-sided cylindrical drum with raised rolling hoops
+      B.props.prism(p.x, p.z, y - 0.04, y + 1.0, 0.33, 8, [0.22, 0.38, 0.64], { r1: 0.33, cap: true, uv: 0.6, top: [0.18, 0.32, 0.54] });
+      B.props.prism(p.x, p.z, y + 0.30, y + 0.36, 0.345, 8, [0.34, 0.48, 0.72], { r1: 0.345, cap: false, uv: 0.5 });
+      B.props.prism(p.x, p.z, y + 0.66, y + 0.72, 0.345, 8, [0.34, 0.48, 0.72], { r1: 0.345, cap: false, uv: 0.5 });
+    }
     else if (p.kind === 'sign') {
       // Offset support pole -0.22 m behind the sign panel so it never pokes through the front face
       const poleX = p.x + Math.cos(p.yaw) * 0.22, poleZ = p.z + Math.sin(p.yaw) * 0.22;
@@ -676,23 +899,14 @@ let _treeTrunkGeoCache = null;
 const TREE_GREENS = [new THREE.Color(0.28, 0.45, 0.2), new THREE.Color(0.22, 0.38, 0.18), new THREE.Color(0.36, 0.48, 0.22)];
 const TRUNK_BARKS = [new THREE.Color(0.92, 0.88, 0.82), new THREE.Color(0.84, 0.80, 0.75), new THREE.Color(0.98, 0.94, 0.88)];
 
-// PROP-32: Dedicated tapered 3D tree trunk geometry mapped cleanly to mats.bark (never foliage!)
+// PROP-32 & PROP-066: Dedicated 6-sided tapered 3D tree trunk with root flare mapped cleanly to mats.bark
 function treeTrunkGeometry() {
   if (_treeTrunkGeoCache) return _treeTrunkGeoCache;
   const b = new Bucket();
-  const baseCol = [0.72, 0.70, 0.68];
+  const baseCol = [0.70, 0.68, 0.66];
   const topCol = [1.0, 1.0, 1.0];
-  const rBot = 0.22, rTop = 0.15;
-  const seg = 5;
-  for (let q = 0; q < seg; q++) {
-    const a0 = (q / seg) * Math.PI * 2, a1 = ((q + 1) / seg) * Math.PI * 2;
-    const u0 = q / seg, u1 = (q + 1) / seg;
-    const i0 = b.v(Math.cos(a0) * rBot, 0, Math.sin(a0) * rBot, u0, 0, baseCol);
-    const i1 = b.v(Math.cos(a1) * rBot, 0, Math.sin(a1) * rBot, u1, 0, baseCol);
-    const i2 = b.v(Math.cos(a1) * rTop, 2.5, Math.sin(a1) * rTop, u1, 1.6, topCol);
-    const i3 = b.v(Math.cos(a0) * rTop, 2.5, Math.sin(a0) * rTop, u0, 1.6, topCol);
-    b.quad(i0, i1, i2, i3, Math.cos((a0 + a1) * 0.5), 0, Math.sin((a0 + a1) * 0.5));
-  }
+  b.prism(0, 0, -0.15, 0.55, 0.26, 6, baseCol, { r1: 0.18, uv: 1.0, cap: false, top: [0.88, 0.86, 0.84] });
+  b.prism(0, 0, 0.55, 2.9, 0.18, 6, [0.88, 0.86, 0.84], { r1: 0.12, uv: 1.4, cap: false, top: topCol });
   const g = b.geometry();
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 115);
   g.userData.shared = true;
@@ -705,19 +919,25 @@ function treeGeometry(lod) {
   if (_treeGeoCache[idx]) return _treeGeoCache[idx];
   const b = new Bucket();
   if (lod === 0) {
-    // Two-tiered leafy canopy only (trunk is rendered separately with mats.bark)
-    const tier = (yBase, yTop, rad, colLo, colHi) => {
-      const top = b.v(0, yTop, 0, 0.5, 0.82, colHi);
-      const ring = [];
-      for (let k = 0; k < 6; k++) {
-        const a = (k / 6) * Math.PI * 2;
-        const u = 0.24 + (k % 2) * 0.52;
-        ring.push(b.v(Math.cos(a) * rad, yBase, Math.sin(a) * rad, u, 0.24, colLo));
-      }
-      for (let k = 0; k < 6; k++) { const a = ((k + 0.5) / 6) * Math.PI * 2; b.tri(ring[k], ring[(k + 1) % 6], top, Math.cos(a), 0.55, Math.sin(a)); }
-    };
-    tier(1.9, 5.6, 2.4, [0.68, 0.84, 0.58], [0.92, 1.08, 0.82]);
-    tier(4.4, 8.4, 1.65, [0.76, 0.94, 0.66], [1.0, 1.15, 0.88]);
+    // PROP-066: Organic layered foliage clusters + 3 intersecting alpha-cutout branch/leaf cards
+    const startUv = b.vCount;
+    b.blob(0, 4.1, 0, 2.05, 1.65, 1.95, [0.74, 0.90, 0.64], 0.36, 11);
+    b.blob(0.55, 5.7, -0.35, 1.55, 1.35, 1.50, [0.86, 1.02, 0.74], 0.38, 12);
+    b.blob(-0.48, 5.2, 0.42, 1.45, 1.25, 1.42, [0.78, 0.94, 0.68], 0.35, 13);
+    for (let vi = startUv; vi < b.vCount; vi++) {
+      const ui = vi * 2;
+      b._uv[ui] = 0.26 + (((b._uv[ui] % 1) + 1) % 1) * 0.48;
+      b._uv[ui + 1] = 0.26 + (((b._uv[ui + 1] % 1) + 1) % 1) * 0.48;
+    }
+    for (let k = 0; k < 3; k++) {
+      const yaw = (k / 3) * Math.PI + 0.15;
+      const c = Math.cos(yaw) * 2.55, s = Math.sin(yaw) * 2.55;
+      const v0 = b.v(-c, 1.9, -s, 0, 0, [0.68, 0.84, 0.58]);
+      const v1 = b.v(c, 1.9, s, 1, 0, [0.68, 0.84, 0.58]);
+      const v2 = b.v(c, 8.3, s, 1, 1, [0.96, 1.12, 0.84]);
+      const v3 = b.v(-c, 8.3, -s, 0, 1, [0.96, 1.12, 0.84]);
+      b.quad(v0, v1, v2, v3, -s, 0.15, c);
+    }
   } else {
     for (const yaw of [0, Math.PI / 2]) {
       const c = Math.cos(yaw) * 2.4, s = Math.sin(yaw) * 2.4;
@@ -792,6 +1012,7 @@ export function buildChunk(region, cx, cz, lod, mats) {
 /** PROP-54: Frees all non-shared geometries, InstancedMesh buffers, and chunk-owned materials/textures. */
 export function disposeChunk(group) {
   if (!group) return;
+  finishChunkFade(group);
   group.traverse((o) => {
     if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) {
       o.geometry.dispose();
