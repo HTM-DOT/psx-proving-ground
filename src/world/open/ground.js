@@ -29,6 +29,28 @@ const key = (i, j) => (i + 1000) * 4096 + (j + 1000);
  * @param {{edges:any[], settlements:any[]}} roads
  * @param {{size:number, get(cx:number, cz:number):any}} lots
  */
+/** A34: Sample terrain-gradient surface normal at (x, z) via central differences. */
+export function sampleSurfaceNormal(ground, x, z, out) {
+  const H = typeof ground === 'function' ? ground : (ground && ground.sampleHeight);
+  const res = out || [0, 1, 0];
+  if (!H) {
+    if (Array.isArray(res)) { res[0] = 0; res[1] = 1; res[2] = 0; }
+    else { res.x = 0; res.y = 1; res.z = 0; }
+    return res;
+  }
+  const e = 0.6;
+  const hx0 = H(x - e, z), hx1 = H(x + e, z);
+  const hz0 = H(x, z - e), hz1 = H(x, z + e);
+  const nx = hx0 - hx1, ny = 2 * e, nz = hz0 - hz1;
+  const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+  if (Array.isArray(res)) {
+    res[0] = nx * inv; res[1] = ny * inv; res[2] = nz * inv;
+  } else {
+    res.x = nx * inv; res.y = ny * inv; res.z = nz * inv;
+  }
+  return res;
+}
+
 export function makeGround(terrain, roads, lots) {
   const segs = [];
   const cells = new Map();
@@ -285,5 +307,5 @@ export function makeGround(terrain, roads, lots) {
     return best;
   }
 
-  return { sampleHeight, sampleSurface, getGroundInfo, nearestRoadPoint, curbAt, porchLiftAt, porchAbsHeightAt, roadWeightAt };
+  return { sampleHeight, sampleSurface, sampleSurfaceNormal: (x, z, out) => sampleSurfaceNormal(sampleHeight, x, z, out), getGroundInfo, nearestRoadPoint, curbAt, porchLiftAt, porchAbsHeightAt, roadWeightAt };
 }

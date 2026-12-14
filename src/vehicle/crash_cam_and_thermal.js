@@ -173,6 +173,40 @@ import { resolveCameraCollision } from '../shared/camera.js';
       return true;
     }
 
+    function hasDrivingOrCameraCancelInput(inp, allowContinuous) {
+      if (!inp) return false;
+      if (inp === true) return true;
+      if (inp.cameraSwitch || inp.cancelCrash || inp.reset) return true;
+      if (!allowContinuous) return false;
+      if (Math.abs(inp.steer || 0) > 0.18) return true;
+      if ((inp.throttle || 0) > 0.22 || (inp.brake || 0) > 0.22 || (inp.handbrake || 0) > 0.4) return true;
+      return false;
+    }
+
+    function notifyUserInput(inp) {
+      if (!crashActive) return false;
+      if (hasDrivingOrCameraCancelInput(inp, crashTimer >= 0.12)) {
+        cancelCrash();
+        return true;
+      }
+      return false;
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', function (ev) {
+        if (!crashActive || !ev) return;
+        const code = ev.code || '';
+        if (code === 'KeyC' || code === 'KeyR' || code === 'Escape' || code === 'Space') {
+          cancelCrash();
+        } else if (crashTimer >= 0.12 && (
+          code === 'KeyW' || code === 'KeyS' || code === 'KeyA' || code === 'KeyD' ||
+          code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight'
+        )) {
+          cancelCrash();
+        }
+      });
+    }
+
     function cancelCrash() {
       if (!crashActive) return;
       crashActive = false;
@@ -197,6 +231,17 @@ import { resolveCameraCollision } from '../shared/camera.js';
       }
 
       if (!crashActive) return 1.0;
+
+      // A20: Immediate Crash Cam cancel on driving or camera input
+      const optInput = (onFootOrOpts && typeof onFootOrOpts === 'object')
+        ? (onFootOrOpts.input || onFootOrOpts.drivingInput || onFootOrOpts.cancelInput || null)
+        : null;
+      const simInput = playerSim && playerSim._lastInput ? playerSim._lastInput : null;
+      if (hasDrivingOrCameraCancelInput(optInput, crashTimer >= 0.12) ||
+          hasDrivingOrCameraCancelInput(simInput, crashTimer >= 0.18)) {
+        cancelCrash();
+        return 1.0;
+      }
 
       crashTimer += dt;
       if (crashTimer >= crashDuration) {
@@ -486,7 +531,105 @@ import { resolveCameraCollision } from '../shared/camera.js';
       }
     }
 
-    function setThermalVision(on, allSims) {
+    // A20: Thermal FLIR material helper so traffic, promoted cars, and pedestrians glow in FLIR
+    const registeredThermalObjects = new Map(); // obj/controller -> heat01
+
+    function computeFlirHex(heat01) {
+      const h = clamp(Number.isFinite(heat01) ? heat01 : 0.72, 0, 1);
+      if (h >= 0.85) return 0xfff2b8; // hot white-yellow (engines / exhaust / headlights)
+      if (h >= 0.60) return 0xffb62e; // warm yellow-orange (pedestrians / running cars)
+      if (h >= 0.35) return 0xe85a1c; // medium orange-red (body panels)
+      return 0x562288;                // cool violet (cold chassis / tires)
+    }
+
+    function applyThermalToMaterial(mat, heat01, on) {
+      if (!mat) return;
+      if (on) {
+        if (!savedMaterials.has(mat)) {
+          savedMaterials.set(mat, {
+            colorHex: (mat.color && typeof mat.color.getHex === 'function') ? mat.color.getHex() : null,
+            emissiveHex: (mat.emissive && typeof mat.emissive.getHex === 'function') ? mat.emissive.getHex() : null,
+            emissiveIntensity: Number.isFinite(mat.emissiveIntensity) ? mat.emissiveIntensity : null
+          });
+        }
+        const flirHex = computeFlirHex(heat01);
+        if (mat.color && typeof mat.color.setHex === 'function') mat.color.setHex(flirHex);
+        if (mat.emissive && typeof mat.emissive.setHex === 'function') {
+          mat.emissive.setHex(flirHex);
+          mat.emissiveIntensity = 0.65 + clamp(heat01 || 0.7, 0, 1) * 0.75;
+        }
+      } else {
+        const snap = savedMaterials.get(mat);
+        if (snap) {
+          if (snap.colorHex !== null && mat.color && mat.color.setHex) mat.color.setHex(snap.colorHex);
+          if (snap.emissiveHex !== null && mat.emissive && mat.emissive.setHex) mat.emissive.setHex(snap.emissiveHex);
+          if (snap.emissiveIntensity !== null && Number.isFinite(snap.emissiveIntensity)) mat.emissiveIntensity = snap.emissiveIntensity;
+          savedMaterials.delete(mat);
+        }
+      }
+    }
+
+    function applyThermalToObject(target, heat01, on) {
+      if (!target) return;
+      const enable = on === undefined ? thermalActive : Boolean(on);
+      if (typeof target.setThermalVision === 'function') {
+        target.setThermalVision(enable);
+        if (enable) activeThermalVisuals.add(target);
+        else activeThermalVisuals.delete(target);
+        return;
+      }
+      if (target.visuals && typeof target.visuals.setThermalVision === 'function') {
+        target.visuals.setThermalVision(enable);
+        if (enable) activeThermalVisuals.add(target.visuals);
+        else activeThermalVisuals.delete(target.visuals);
+        return;
+      }
+      if (typeof target.traverse === 'function') {
+        target.traverse(function (node) {
+          if (!node || !node.material) return;
+          const mats = Array.isArray(node.material) ? node.material : [node.material];
+          for (let i = 0; i < mats.length; i++) {
+            applyThermalToMaterial(mats[i], heat01, enable);
+          }
+        });
+      } else if (target.material) {
+        const mats = Array.isArray(target.material) ? target.material : [target.material];
+        for (let i = 0; i < mats.length; i++) {
+          applyThermalToMaterial(mats[i], heat01, enable);
+        }
+      }
+    }
+
+    function registerThermalObject(target, heat01) {
+      if (!target) return;
+      const h = Number.isFinite(heat01) ? heat01 : 0.72;
+      registeredThermalObjects.set(target, h);
+      if (thermalActive) applyThermalToObject(target, h, true);
+    }
+
+    function unregisterThermalObject(target) {
+      if (!target) return;
+      if (registeredThermalObjects.has(target)) {
+        if (thermalActive) applyThermalToObject(target, registeredThermalObjects.get(target), false);
+        registeredThermalObjects.delete(target);
+      }
+    }
+
+    function applyThermalExtras(extraTargets, on) {
+      registeredThermalObjects.forEach(function (heat01, target) {
+        applyThermalToObject(target, heat01, on);
+      });
+      if (Array.isArray(extraTargets)) {
+        for (let i = 0; i < extraTargets.length; i++) {
+          const item = extraTargets[i];
+          if (!item) continue;
+          if (item.object) applyThermalToObject(item.object, item.heat != null ? item.heat : 0.72, on);
+          else applyThermalToObject(item, 0.72, on);
+        }
+      }
+    }
+
+    function setThermalVision(on, allSims, extraTargets) {
       thermalActive = !!on;
       applyThermalScene(thermalActive, false);
       if (thermalOverlay) thermalOverlay.classList.toggle('flir-hidden', !thermalActive);
@@ -501,6 +644,7 @@ import { resolveCameraCollision } from '../shared/camera.js';
             }
           }
         }
+        applyThermalExtras(extraTargets, true);
       } else {
         // Restore every previously tinted vehicle visual even if absent from current allSims
         activeThermalVisuals.forEach(function (vis) {
@@ -517,15 +661,17 @@ import { resolveCameraCollision } from '../shared/camera.js';
             }
           }
         }
+        applyThermalExtras(extraTargets, false);
+        restoreSavedMaterials();
       }
       return thermalActive;
     }
 
-    function toggleThermalVision(allSims) {
-      return setThermalVision(!thermalActive, allSims);
+    function toggleThermalVision(allSims, extraTargets) {
+      return setThermalVision(!thermalActive, allSims, extraTargets);
     }
 
-    function refreshThermalAfterWeather(allSims) {
+    function refreshThermalAfterWeather(allSims, extraTargets) {
       if (!thermalActive) return;
       // Re-capture updated weather palette (ignoring FLIR hex values) before re-applying FLIR tint
       applyThermalScene(true, true);
@@ -538,6 +684,7 @@ import { resolveCameraCollision } from '../shared/camera.js';
           }
         }
       }
+      applyThermalExtras(extraTargets, true);
     }
 
     return {
@@ -548,11 +695,16 @@ import { resolveCameraCollision } from '../shared/camera.js';
       setOnFootProvider: function (provider) { onFootProvider = provider || null; },
       triggerCrash: triggerCrash,
       cancelCrash: cancelCrash,
+      notifyUserInput: notifyUserInput,
       stepCrashCam: stepCrashCam,
       isThermalActive: function () { return thermalActive; },
       setThermalVision: setThermalVision,
       toggleThermalVision: toggleThermalVision,
-      refreshThermalAfterWeather: refreshThermalAfterWeather
+      refreshThermalAfterWeather: refreshThermalAfterWeather,
+      applyThermalToObject: applyThermalToObject,
+      applyThermalToMaterial: applyThermalToMaterial,
+      registerThermalObject: registerThermalObject,
+      unregisterThermalObject: unregisterThermalObject
     };
   }
 

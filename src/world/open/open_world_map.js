@@ -18,17 +18,19 @@ import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { makeRng } from './rng.js';
 import { createOpenMaterials } from './materials.js';
-import { createStreamer } from './streamer.js';
+import { prewarmChunkFadeMaterials } from './chunk_mesh.js';
+import { createStreamer, chunkKey } from './streamer.js';
 import { createRouter } from './route.js';
 
 // The procedural open world as a map for the engine (replaces the old City Crossing map id).
-// Same interface as the other maps, plus update / respawnPoint / isOutOfBounds.
+// Same interface as the other maps, plus update / respawnPoint / isOutOfBounds / getStreamStats.
 
 if (registry) registry.signalPhaseAt = signalPhaseAt;
 
 const BOUND = 4400;
 const RIDGE = -3900;
 const SPAWN_REFRESH = 100;
+const CHUNK_SIZE = 256;
 
 /**
  * PROP-52, PROP-077 & PROP-078: Single-draw-call low-resolution terrain shell spanning +-4500 m,
@@ -59,7 +61,6 @@ function buildDistantTerrainRing(region, terrainMat, innerRadius) {
       const x = -half + i * step;
       const h = hGrid[k];
       pos[k * 3] = x;
-      // PROP-078: Submarine clamp ensures coastal triangles never pierce sea plane (y = 0)
       pos[k * 3 + 1] = h < 0.5 ? Math.min(-4.0, h - 3.2) : (h - 3.2);
       pos[k * 3 + 2] = z;
       const hL = hGrid[j * vn + Math.max(0, i - 1)];
@@ -138,7 +139,7 @@ function seaMaterial() {
 /**
  * @param {any} scene THREE.Scene or null (headless)
  * @param {any} texFactory psx_pipeline texture factory or null
- * @param {{seed: number, detail: 'high'|'low', region: any}} opts
+ * @param {{seed: number, detail: 'high'|'low', region: any, renderer?: any}} opts
  */
 export function buildOpenWorldMap(scene, texFactory, opts) {
   const { region, detail } = opts;
@@ -147,11 +148,13 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const group = new THREE.Group();
   group.name = 'Map_OpenWorld';
   const mats = createOpenMaterials(texFactory);
-  // PROP-47 & PROP-51: 3-tier LoD radii with strict fog coupling (fogFar <= guaranteedChunkEdge - 32 m)
+  // A39: Pre-patch all shared map materials with uChunkFade before frame 0 (zero mid-drive shader recompile)
+  prewarmChunkFadeMaterials(mats);
+
   const lod0Radius = detail === 'low' ? 240 : 320;
   const lod1Radius = detail === 'low' ? 520 : 640;
   const lod2Radius = detail === 'low' ? 880 : 1280;
-  const guaranteedChunkEdge = lod2Radius - 256;
+  const guaranteedChunkEdge = lod2Radius - CHUNK_SIZE;
   const safeFogFar = detail === 'low' ? Math.min(580, guaranteedChunkEdge - 32) : Math.min(960, guaranteedChunkEdge - 32);
   const fogConfig = {
     far: detail === 'low' ? 1000 : 1400,
@@ -162,15 +165,16 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     lod1Radius,
     lod2Radius,
   };
+  // A41 & A42: Forward opts.renderer so renderer.renderLists.dispose() executes cleanly on map dispose
   const streamer = createStreamer(region, group, mats, {
     lod0Radius,
     lod1Radius,
     lod2Radius,
     buildsPerUpdate: detail === 'low' ? 3 : 4,
-    budgetMs: 3.5,
+    budgetMs: 3.0,
+    renderer: opts && opts.renderer ? opts.renderer : null,
   });
 
-  // PROP-52, PROP-077 & PROP-078: Continuous low-res distant terrain shell with inner discard & submarine clamp
   const distantTerrain = buildDistantTerrainRing(region, mats.terrain, Math.max(0, guaranteedChunkEdge - 16));
   const distantRingUniforms = distantTerrain.userData.ringUniforms;
   group.add(distantTerrain);
@@ -180,11 +184,11 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_SIZE, SEA_SIZE, 32, 32), mats.water || seaMaterial());
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = 0;
-  sea.renderOrder = 1; // PROP-59: sea (1) < decals (2) < smoke (5) < rain (8)
+  sea.renderOrder = 1;
   sea.name = 'sea';
   group.add(sea);
 
-  // Dynamic traffic light lenses: 1 active lens (red/yellow/green) per signal head, 2 heads per pole
+  // A41: Circular 3-lens traffic signal indicator discs (red/yellow/green per head, 2 heads per pole)
   const S = streetscape(region);
   const signalLights = (S && S.trafficLights ? S.trafficLights : []).map((tl) => {
     const theta = -(tl.yaw || 0);
@@ -210,9 +214,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   }
   let signalMesh = null;
   if (signalLights.length > 0) {
-    const lensGeo = new THREE.BoxGeometry(0.24, 0.25, 0.04);
-    const lensMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    signalMesh = new THREE.InstancedMesh(lensGeo, lensMat, signalLights.length * 2);
+    const lensGeo = new THREE.CircleGeometry(0.13, 8);
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    signalMesh = new THREE.InstancedMesh(lensGeo, lensMat, signalLights.length * 6);
     signalMesh.setColorAt(0, new THREE.Color(1, 1, 1));
     signalMesh.count = 0;
     signalMesh.frustumCulled = false;
@@ -222,11 +226,15 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const _tlMat = new THREE.Matrix4();
   const _tlPos = new THREE.Vector3();
   const _tlScale = new THREE.Vector3(1, 1, 1);
-  const _tlColRed = new THREE.Color(1.0, 0.14, 0.10);
-  const _tlColYellow = new THREE.Color(1.0, 0.82, 0.12);
-  const _tlColGreen = new THREE.Color(0.14, 1.0, 0.34);
+  const _tlColRedOn = new THREE.Color(1.0, 0.14, 0.10);
+  const _tlColRedOff = new THREE.Color(0.18, 0.05, 0.04);
+  const _tlColYellowOn = new THREE.Color(1.0, 0.82, 0.12);
+  const _tlColYellowOff = new THREE.Color(0.18, 0.14, 0.04);
+  const _tlColGreenOn = new THREE.Color(0.14, 1.0, 0.34);
+  const _tlColGreenOff = new THREE.Color(0.04, 0.16, 0.07);
   const _tlHeadX = [-2.3, 0];
   const _tlHeadY = [4.35, 3.1];
+  const _tlLensY = [0.86, 0.54, 0.22]; // top=red, mid=yellow, bot=green
   const signalCullDist = lod0Radius - 10;
   const signalCullDistSq = signalCullDist * signalCullDist;
   let signalTime = 0;
@@ -251,18 +259,27 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       const dx = tl.x - px, dz = tl.z - pz;
       if (dx * dx + dz * dz > signalCullDistSq) continue;
       const phase = signalPhaseAt(tl.nodeId, t, tl.adx, tl.adz);
-      const dy = phase === 'red' ? 0.86 : phase === 'yellow' ? 0.54 : 0.22;
-      const col = phase === 'red' ? _tlColRed : phase === 'yellow' ? _tlColYellow : _tlColGreen;
+      const colR = phase === 'red' ? _tlColRedOn : _tlColRedOff;
+      const colY = phase === 'yellow' ? _tlColYellowOn : _tlColYellowOff;
+      const colG = phase === 'green' ? _tlColGreenOn : _tlColGreenOff;
       for (let h = 0; h < 2; h++) {
         const lx = _tlHeadX[h];
-        const lz = 0.265;
+        const lz = 0.27;
         const wx = tl.x + lx * tl.cosY + lz * tl.sinY;
-        const wy = tl.y + _tlHeadY[h] + dy;
         const wz = tl.z - lx * tl.sinY + lz * tl.cosY;
-        _tlMat.compose(_tlPos.set(wx, wy, wz), tl.quat, _tlScale);
+        const baseY = tl.y + _tlHeadY[h];
+
+        _tlMat.compose(_tlPos.set(wx, baseY + _tlLensY[0], wz), tl.quat, _tlScale);
         signalMesh.setMatrixAt(idx, _tlMat);
-        signalMesh.setColorAt(idx, col);
-        idx++;
+        signalMesh.setColorAt(idx++, colR);
+
+        _tlMat.compose(_tlPos.set(wx, baseY + _tlLensY[1], wz), tl.quat, _tlScale);
+        signalMesh.setMatrixAt(idx, _tlMat);
+        signalMesh.setColorAt(idx++, colY);
+
+        _tlMat.compose(_tlPos.set(wx, baseY + _tlLensY[2], wz), tl.quat, _tlScale);
+        signalMesh.setMatrixAt(idx, _tlMat);
+        signalMesh.setColorAt(idx++, colG);
       }
     }
     signalMesh.count = idx;
@@ -301,10 +318,27 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   if (scene) scene.add(group);
 
   const adj = new Map();
-  for (const e of region.roads.edges) {
-    for (const id of [e.a, e.b]) { if (!adj.has(id)) adj.set(id, []); adj.get(id).push(e); }
-  }
   const paved = (k) => k !== 'dirt';
+
+  // A40: Bucket paved road spawn candidates by 256 m chunk (cx, cz) once at map build -> O(1) refreshSpawns
+  const spawnBuckets = new Map();
+  for (let ei = 0; ei < region.roads.edges.length; ei++) {
+    const e = region.roads.edges[ei];
+    for (const id of [e.a, e.b]) { if (!adj.has(id)) adj.set(id, []); adj.get(id).push(e); }
+    if (!paved(e.kind)) continue;
+    const pts = e.pts;
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i];
+      if (region.terrain.sample(p.x, p.z) < 0.5) continue;
+      const prev = pts[i - 1];
+      const yaw = Math.atan2(prev.x - p.x, prev.z - p.z);
+      const ck = chunkKey(Math.floor(p.x / CHUNK_SIZE), Math.floor(p.z / CHUNK_SIZE));
+      let arr = spawnBuckets.get(ck);
+      if (!arr) { arr = []; spawnBuckets.set(ck, arr); }
+      arr.push({ p, yaw });
+    }
+  }
+
   const onRoad = (p, yaw) => ({ x: p.x, y: ground.sampleHeight(p.x, p.z) + 0.85, z: p.z, yaw });
 
   function respawnPoint(x, z) {
@@ -349,22 +383,31 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     return out;
   }
 
+  /** A40: O(1) chunk-indexed refreshSpawns querying only the local 5x5 chunks (< 0.1 ms). */
   function refreshSpawns(px, pz) {
-    // four road points spread around the player, 150-400 m away
     const quad = [null, null, null, null];
     const score = [Infinity, Infinity, Infinity, Infinity];
-    for (const e of region.roads.edges) {
-      if (!paved(e.kind)) continue;
-      for (let i = 1; i < e.pts.length; i++) {
-        const p = e.pts[i];
-        const d = Math.hypot(p.x - px, p.z - pz);
-        if (d < 180 || d > 380 || region.terrain.sample(p.x, p.z) < 0.5) continue;
-        const q = (p.x >= px ? 1 : 0) + (p.z >= pz ? 2 : 0);
-        const sc = Math.abs(d - 270);
-        if (sc < score[q]) { score[q] = sc; quad[q] = { p, yaw: Math.atan2(e.pts[i - 1].x - p.x, e.pts[i - 1].z - p.z) }; }
+    const pcx = Math.floor(px / CHUNK_SIZE);
+    const pcz = Math.floor(pz / CHUNK_SIZE);
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        const list = spawnBuckets.get(chunkKey(pcx + dx, pcz + dz));
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          const p = item.p;
+          const ddx = p.x - px, ddz = p.z - pz;
+          const d2 = ddx * ddx + ddz * ddz;
+          if (d2 < 180 * 180 || d2 > 380 * 380) continue;
+          const d = Math.sqrt(d2);
+          const q = (p.x >= px ? 1 : 0) + (p.z >= pz ? 2 : 0);
+          const sc = Math.abs(d - 270);
+          if (sc < score[q]) { score[q] = sc; quad[q] = item; }
+        }
       }
     }
-    const found = quad.filter(Boolean);
+    const found = [];
+    for (let q = 0; q < 4; q++) if (quad[q]) found.push(quad[q]);
     aiSpawns.length = 0;
     for (let k = 0; k < 8; k++) {
       const f = found[k % Math.max(1, found.length)];
@@ -382,19 +425,17 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       }
     }
 
-    // Build initial targetPath once; active AI cars keep their own stable paths via buildRoadPath
     if (targetPath.length === 0) {
       const built = buildRoadPath(px, pz, refreshes);
       for (let i = 0; i < built.length; i++) targetPath.push(built[i]);
     }
-    lastRefresh = { x: px, z: pz };
+    if (!lastRefresh) lastRefresh = { x: px, z: pz };
+    else { lastRefresh.x = px; lastRefresh.z = pz; }
     refreshes++;
   }
 
   const metro = region.roads.settlements.find((s) => s.kind === 'metro') || { x: 0, z: 0 };
 
-  // gadget playgrounds at the generated sites: keep sites near metro + nearest of each kind
-  // so distant sites kilometres away do not waste per-frame physics and draw calls
   const allSites = [];
   for (const k of region.lots.keys()) {
     for (const s of region.lots.get(...k.split(',').map(Number)).sites) {
@@ -477,8 +518,8 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     distantRingUniforms.uCenterXZ.value.set(player.x, player.z);
   }
 
-  function update(px, pz, yaw, dt) {
-    streamer.update(px, pz, yaw);
+  function update(px, pz, yaw, dt, frameWorkMs) {
+    streamer.update(px, pz, yaw, frameWorkMs);
     if (distantRingUniforms) {
       distantRingUniforms.uCenterXZ.value.set(px, pz);
       const effEdge = streamer.radii && typeof streamer.radii.guaranteedEdge === 'number'
@@ -494,7 +535,6 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     sea.position.x = sx;
     sea.position.z = sz;
     if (mats.water && mats.water.map) {
-      // PROP-55: Framerate-independent ocean UV scroll (dt clamped <= 0.05 s)
       const safeDt = Math.min(0.05, Math.max(0, dt > 0 ? dt : (1 / 60)));
       waterDriftX = (waterDriftX + 0.024 * safeDt) % 1;
       waterDriftY = (waterDriftY + 0.015 * safeDt) % 1;
@@ -517,6 +557,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     sampleSurface: ground.sampleSurface,
     colliders: streamer.colliders,
     collidersNear: streamer.collidersNear,
+    streamer,
+    get chunkCount() { return streamer.loadedCount(); },
+    getStreamStats: streamer.getStreamStats,
+    preloadAround: streamer.preloadAround,
     zones: region.roads.settlements.map((s) => ({ name: s.name.toUpperCase(), x: s.x, z: s.z, radius: s.radius, kind: s.kind })),
     defaultZone: 'COUNTRYSIDE',
     spawns: { player, target, targetParked: target, targetPath, aiSpawns },
@@ -542,8 +586,8 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     fogConfig,
     /** Doors of shops, homes and lobbies in the chunks around a point. */
     doorsNear(x, z) {
-      const S = streetscape(region), cx = Math.floor(x / 256), cz = Math.floor(z / 256), out = [];
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const d of S.chunk(cx + i, cz + j).doors) if (Math.abs(d.x - x) < 40 && Math.abs(d.z - z) < 40) out.push(d);
+      const S2 = streetscape(region), cx = Math.floor(x / 256), cz = Math.floor(z / 256), out = [];
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const d of S2.chunk(cx + i, cz + j).doors) if (Math.abs(d.x - x) < 40 && Math.abs(d.z - z) < 40) out.push(d);
       return out;
     },
     dispose() {

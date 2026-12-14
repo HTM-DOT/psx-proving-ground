@@ -236,6 +236,306 @@ export function getDoorScheduleInfo(door, gameMinute = 720) {
   };
 }
 
+// =========================================================================
+// A25 / A26 / A27: PlayerEconomy (6-slot inventory), NoticeBoard Micro-Contracts,
+// Jukebox tracks, Patron dialogues, and Interactive Clerk/Patron Helpers
+// =========================================================================
+
+export const SHOP_CATALOG = [
+  { id: 'coffee', name: 'DOUBLE ESPRESSO', kind: 'cafe', price: 8, effect: 'stamina', amount: 1.0 },
+  { id: 'snack', name: 'ROAD SNACK', kind: 'shop', price: 6, effect: 'heal', amount: 0.35 },
+  { id: 'energy', name: 'TURBO TONIC', kind: 'shop', price: 12, effect: 'stamina_boost', amount: 1.0 },
+  { id: 'medkit', name: 'FIRST-AID KIT', kind: 'clinic', price: 25, effect: 'heal', amount: 1.0 },
+  { id: 'repair_kit', name: 'FIELD REPAIR KIT', kind: 'garage', price: 40, effect: 'repair', amount: 1.0 },
+  { id: 'paint_can', name: 'CUSTOM SPRAY CAN', kind: 'garage', price: 35, effect: 'paint', amount: 1.0 },
+];
+
+export const JUKEBOX_TRACKS = [
+  'NEON AVENUE 97',
+  'MIDNIGHT OVERDRIVE',
+  'RAIN ON CHROME',
+  'COASTAL SYNTH',
+  'LATE SHIFT JAZZ',
+];
+
+export const PATRON_LINES = [
+  'PATRON: WATCH THE WET PAVEMENT DOWN BY THE HARBOR.',
+  'PATRON: THE VIEW FROM THE TOWER ROOFTOP IS UNREAL AT SUNSET.',
+  'PATRON: CHECK THE NOTICE BOARD IF YOU NEED QUICK CASH.',
+  'PATRON: BEST COFFEE ON THE AVENUE — KEEPS YOU GOING ALL NIGHT.',
+  'PATRON: HEARD THE MECHANIC HAS FRESH PAINT COLORS IN STOCK.',
+  'PATRON: QUIET IN HERE COMPARED TO THE RING ROAD TRAFFIC.',
+];
+
+const CONTRACT_TEMPLATES = [
+  { kind: 'delivery', title: 'EXPRESS PARCEL DROP', desc: 'Deliver a sealed parcel across the district.', reward: 45, targetDist: 320 },
+  { kind: 'photo', title: 'SKYLINE VANTAGE SHOT', desc: 'Take a photo from a tower rooftop or scenic overlook.', reward: 55, targetDist: 180 },
+  { kind: 'pickup', title: 'GARAGE PARTS RUN', desc: 'Pick up spare gaskets and bring them to the mechanic.', reward: 60, targetDist: 410 },
+  { kind: 'cruise', title: 'RING ROAD CHECKPOINT', desc: 'Complete a clean loop without wrecking your chassis.', reward: 75, targetDist: 600 },
+  { kind: 'errand', title: 'LATE SHIFT COFFEE RUN', desc: 'Grab an espresso and check in at the downtown lobby.', reward: 35, targetDist: 240 },
+];
+
+export function generateNoticeContracts(seed = 1, count = 3) {
+  const rng = makeRng(((seed | 0) * 1664525 + 1013904223) >>> 0);
+  const out = [];
+  const used = new Set();
+  const n = Math.min(count, CONTRACT_TEMPLATES.length);
+  for (let i = 0; i < n; i++) {
+    let idx = Math.floor(rng() * CONTRACT_TEMPLATES.length);
+    while (used.has(idx)) idx = (idx + 1) % CONTRACT_TEMPLATES.length;
+    used.add(idx);
+    const t = CONTRACT_TEMPLATES[idx];
+    const bonus = Math.floor(rng() * 4) * 5;
+    out.push({
+      id: `ctr_${seed}_${idx}`,
+      kind: t.kind,
+      title: t.title,
+      desc: t.desc,
+      reward: t.reward + bonus,
+      targetDist: t.targetDist,
+      status: 'available',
+    });
+  }
+  return out;
+}
+
+export class PlayerEconomy {
+  constructor(initial = {}) {
+    this.cash = typeof initial.cash === 'number' && Number.isFinite(initial.cash) ? initial.cash : 150;
+    this.maxSlots = 6;
+    this.items = Array.isArray(initial.items) ? initial.items.slice(0, this.maxSlots) : [];
+    this.contracts = Array.isArray(initial.contracts) ? initial.contracts.slice() : [];
+  }
+
+  addCash(amount) {
+    if (!Number.isFinite(amount) || amount === 0) return this.cash;
+    this.cash = Math.max(0, Math.round((this.cash + amount) * 100) / 100);
+    return this.cash;
+  }
+
+  withdrawAtm(amount = 50) {
+    const val = Math.max(10, Math.min(250, Math.floor(amount || 50)));
+    this.addCash(val);
+    return { ok: true, amount: val, cash: this.cash, message: `ATM: WITHDREW $${val} (BALANCE $${this.cash})` };
+  }
+
+  buyItem(itemOrId, customPrice) {
+    const def = typeof itemOrId === 'string'
+      ? SHOP_CATALOG.find((it) => it.id === itemOrId)
+      : itemOrId;
+    if (!def) return { ok: false, reason: 'UNKNOWN_ITEM', cash: this.cash };
+    const price = typeof customPrice === 'number' ? customPrice : (def.price || 0);
+    if (this.cash < price) {
+      return { ok: false, reason: 'INSUFFICIENT_FUNDS', cash: this.cash, needed: price };
+    }
+    const existing = this.items.find((it) => it.id === def.id);
+    if (!existing && this.items.length >= this.maxSlots) {
+      return { ok: false, reason: 'INVENTORY_FULL', cash: this.cash, maxSlots: this.maxSlots };
+    }
+    this.cash -= price;
+    if (existing) {
+      existing.qty = (existing.qty || 1) + 1;
+      return { ok: true, item: existing, slot: this.items.indexOf(existing), cash: this.cash };
+    }
+    const entry = {
+      id: def.id,
+      name: def.name || def.id.toUpperCase(),
+      kind: def.kind || 'shop',
+      price,
+      effect: def.effect || 'heal',
+      amount: typeof def.amount === 'number' ? def.amount : 1.0,
+      qty: 1,
+    };
+    this.items.push(entry);
+    return { ok: true, item: entry, slot: this.items.length - 1, cash: this.cash };
+  }
+
+  useItem(slotIndex, ctx = {}) {
+    if (slotIndex < 0 || slotIndex >= this.items.length) {
+      return { ok: false, reason: 'EMPTY_SLOT' };
+    }
+    const item = this.items[slotIndex];
+    if (!item) return { ok: false, reason: 'EMPTY_SLOT' };
+    if (item.effect === 'heal' && typeof ctx.onHeal === 'function') ctx.onHeal(item.amount);
+    else if ((item.effect === 'stamina' || item.effect === 'stamina_boost') && typeof ctx.onStamina === 'function') ctx.onStamina(item.amount);
+    else if (item.effect === 'repair' && typeof ctx.onRepair === 'function') ctx.onRepair(item.amount);
+    else if (item.effect === 'paint' && typeof ctx.onPaint === 'function') ctx.onPaint(item.amount);
+
+    item.qty = (item.qty || 1) - 1;
+    if (item.qty <= 0) this.items.splice(slotIndex, 1);
+    return { ok: true, effect: item.effect, amount: item.amount, item, message: `USED ${item.name}` };
+  }
+
+  acceptContract(contract) {
+    if (!contract || !contract.id) return { ok: false, reason: 'INVALID_CONTRACT' };
+    if (this.contracts.some((c) => c.id === contract.id && c.status === 'active')) {
+      return { ok: false, reason: 'ALREADY_ACTIVE' };
+    }
+    const activeCount = this.contracts.filter((c) => c.status === 'active').length;
+    if (activeCount >= 3) return { ok: false, reason: 'MAX_CONTRACTS' };
+    const copy = { ...contract, status: 'active' };
+    this.contracts.push(copy);
+    return { ok: true, contract: copy };
+  }
+
+  completeContract(contractId) {
+    const c = this.contracts.find((it) => it.id === contractId && it.status === 'active');
+    if (!c) return { ok: false, reason: 'NOT_FOUND' };
+    c.status = 'completed';
+    this.addCash(c.reward || 0);
+    return { ok: true, contract: c, reward: c.reward || 0, cash: this.cash };
+  }
+
+  abandonContract(contractId) {
+    const idx = this.contracts.findIndex((it) => it.id === contractId);
+    if (idx < 0) return false;
+    this.contracts.splice(idx, 1);
+    return true;
+  }
+
+  serialize() {
+    return { cash: this.cash, items: this.items.map((i) => ({ ...i })), contracts: this.contracts.map((c) => ({ ...c })) };
+  }
+}
+
+export function createPlayerEconomy(initial = {}) {
+  return new PlayerEconomy(initial);
+}
+
+function _wrapAngleDiff(a) {
+  let d = a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+/** A26: Smooth clerk head-tracking toward player within 5.5 m. */
+export function updateKeeperHeadTracking(keeper, playerPos, dt = 0.016) {
+  if (!keeper) return;
+  const baseYaw = typeof keeper.baseYaw === 'number' ? keeper.baseYaw : (keeper.yaw || 0);
+  let targetHeadYaw = 0;
+  let targetHeadPitch = 0;
+  if (playerPos) {
+    const dx = playerPos.x - keeper.x;
+    const dz = playerPos.z - keeper.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.05 && dist < 5.5) {
+      const worldAim = Math.atan2(dx, dz);
+      const rel = _wrapAngleDiff(worldAim - baseYaw);
+      targetHeadYaw = Math.max(-1.05, Math.min(1.05, rel));
+      if (typeof playerPos.y === 'number' && typeof keeper.eyeY === 'number') {
+        targetHeadPitch = Math.max(-0.35, Math.min(0.35, Math.atan2((playerPos.y + 1.55) - keeper.eyeY, dist)));
+      }
+    }
+  }
+  const alpha = Math.min(1, Math.max(0.05, dt * 6.5));
+  keeper.headYaw = (keeper.headYaw || 0) + (targetHeadYaw - (keeper.headYaw || 0)) * alpha;
+  keeper.headPitch = (keeper.headPitch || 0) + (targetHeadPitch - (keeper.headPitch || 0)) * alpha;
+}
+
+/**
+ * A26: Update interior patrons — waypoint browsing, r = 0.55 m collision separation
+ * (patron-patron, patron-keeper, patron-player), and conversational head-tracking.
+ * Returns { playerPush: { dx, dz } } so caller can gently separate player from patrons.
+ */
+export function updateInteriorPatrons(interior, dt = 0.016, playerPos = null) {
+  const push = { dx: 0, dz: 0 };
+  if (!interior || !Array.isArray(interior.patrons) || !interior.patrons.length) return { playerPush: push };
+  const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
+  const patrons = interior.patrons;
+  const R = 0.55;
+  const minPair = R * 2.0;
+
+  // 1. Waypoint movement for browsing patrons + head-tracking toward player
+  for (let i = 0; i < patrons.length; i++) {
+    const pt = patrons[i];
+    if (!pt) continue;
+    pt.radius = R;
+    if (!pt.seated && Array.isArray(pt.waypoints) && pt.waypoints.length > 1) {
+      if ((pt.pauseTimer || 0) > 0) {
+        pt.pauseTimer -= stepDt;
+      } else {
+        const wpIdx = (pt.wpIdx || 0) % pt.waypoints.length;
+        const target = pt.waypoints[wpIdx];
+        const dx = target.x - pt.x;
+        const dz = target.z - pt.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.18) {
+          pt.wpIdx = (wpIdx + 1) % pt.waypoints.length;
+          pt.pauseTimer = 2.0 + ((i * 1.37) % 2.4);
+          pt.baseYaw = typeof target.yaw === 'number' ? target.yaw : pt.yaw;
+        } else {
+          const spd = 0.85;
+          pt.x += (dx / dist) * Math.min(dist, spd * stepDt);
+          pt.z += (dz / dist) * Math.min(dist, spd * stepDt);
+          pt.yaw = Math.atan2(dx, dz);
+          pt.baseYaw = pt.yaw;
+        }
+      }
+    }
+    // Conversational head-tracking toward nearby player
+    const baseYaw = typeof pt.baseYaw === 'number' ? pt.baseYaw : (pt.yaw || 0);
+    let targetHead = 0;
+    if (playerPos) {
+      const pdx = playerPos.x - pt.x;
+      const pdz = playerPos.z - pt.z;
+      const pdist = Math.hypot(pdx, pdz);
+      if (pdist > 0.05 && pdist < 3.6) {
+        targetHead = Math.max(-1.05, Math.min(1.05, _wrapAngleDiff(Math.atan2(pdx, pdz) - baseYaw)));
+      }
+    }
+    const alpha = Math.min(1, stepDt * 6.0);
+    pt.headYaw = (pt.headYaw || 0) + (targetHead - (pt.headYaw || 0)) * alpha;
+  }
+
+  // 2. Pairwise collision separation (r = 0.55 m) between patrons
+  for (let i = 0; i < patrons.length; i++) {
+    for (let j = i + 1; j < patrons.length; j++) {
+      const a = patrons[i], b = patrons[j];
+      const dx = b.x - a.x, dz = b.z - a.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-4 && d < minPair) {
+        const overlap = (minPair - d) * 0.5;
+        const nx = dx / d, nz = dz / d;
+        if (!a.seated) { a.x -= nx * overlap; a.z -= nz * overlap; }
+        if (!b.seated) { b.x += nx * overlap; b.z += nz * overlap; }
+      }
+    }
+  }
+
+  // 3. Separation against keeper and player (r = 0.55 m)
+  const keeper = interior.keeper;
+  for (let i = 0; i < patrons.length; i++) {
+    const pt = patrons[i];
+    if (keeper && !pt.seated) {
+      const dx = pt.x - keeper.x, dz = pt.z - keeper.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 1e-4 && d < minPair) {
+        const pushOut = minPair - d;
+        pt.x += (dx / d) * pushOut;
+        pt.z += (dz / d) * pushOut;
+      }
+    }
+    if (playerPos) {
+      const dx = playerPos.x - pt.x, dz = playerPos.z - pt.z;
+      const d = Math.hypot(dx, dz);
+      const minPlayerDist = R + 0.32;
+      if (d > 1e-4 && d < minPlayerDist) {
+        const overlap = minPlayerDist - d;
+        const nx = dx / d, nz = dz / d;
+        push.dx += nx * overlap * (pt.seated ? 1.0 : 0.65);
+        push.dz += nz * overlap * (pt.seated ? 1.0 : 0.65);
+        if (!pt.seated) {
+          pt.x -= nx * overlap * 0.35;
+          pt.z -= nz * overlap * 0.35;
+        }
+      }
+    }
+  }
+
+  return { playerPush: push };
+}
+
 /**
  * PROP-085: Procedural parallax-capable street-view / panoramic-skyline window texture (256x256).
  * Uses RepeatWrapping so updateWindowParallax() can smoothly shift UVs with camera angle.
@@ -348,10 +648,15 @@ function getInteriorWindowTexture(isPanoramic = false) {
  * Spawn coordinates are strictly inset away from decorative parapet/crown geometry.
  */
 export function buildRoofAccessBox(door, mats, groundY) {
-  const b = (door && door.building) || { hx: 8, hz: 8, h: 24, x: door ? door.x : 0, z: door ? door.z : 0 };
+  const b = (door && door.building) || { hx: 8, hz: 8, h: 24, x: door ? door.x : 0, z: door ? door.z : 0, yaw: 0 };
   const roofY = groundY + (b.h || 24);
   const bx = b.x != null ? b.x : (door ? door.x : 0);
   const bz = b.z != null ? b.z : (door ? door.z : 0);
+  // A22: Align rooftop deck, penthouse, props, and all colliders with building yaw
+  const yaw = (b && typeof b.yaw === 'number') ? b.yaw : 0;
+  const cs = Math.cos(yaw), sn = Math.sin(yaw);
+  const toWorld = (lx, lz) => ({ x: bx + lx * cs + lz * sn, z: bz - lx * sn + lz * cs });
+
   // Keep roof deck well inside the building footprint & clear of outer decorative crown
   const deckHX = Math.max(3.4, (b.hx || 7) - 0.8);
   const deckHZ = Math.max(3.4, (b.hz || 7) - 0.8);
@@ -359,18 +664,38 @@ export function buildRoofAccessBox(door, mats, groundY) {
   const group = new THREE.Group();
   group.name = 'roof-access-penthouse';
   group.position.set(bx, roofY, bz);
+  group.rotation.y = yaw;
 
   const slab = new Bucket(), boxB = new Bucket(), glow = new Bucket(), doorB = new Bucket();
   const colliders = [];
+  const interactables = [];
 
   // Solid walkable roof pad (with slight raised helipad trim so it never Z-fights tower roof)
   slab.box(0, 0, -0.25, 0.04, deckHX, deckHZ, 0, [0.46, 0.48, 0.50]);
-  // Helipad circle / H-marker accent on the clear side of the roof
+
+  // Helipad circle / H-marker accent + corner perimeter beacons on the clear side of the roof
   const padX = Math.min(1.6, deckHX * 0.35);
-  slab.box(padX, 0, 0.04, 0.055, 1.35, 1.35, 0, [0.34, 0.36, 0.40]);
+  slab.box(padX, 0, 0.04, 0.055, 1.45, 1.45, 0, [0.34, 0.36, 0.40]);
   glow.face([padX - 0.55, 0.062, -0.65], [padX - 0.35, 0.062, -0.65], [padX - 0.35, 0.062, 0.65], [padX - 0.55, 0.062, 0.65], [0, 1, 0], [0.95, 0.82, 0.25]);
   glow.face([padX + 0.35, 0.062, -0.65], [padX + 0.55, 0.062, -0.65], [padX + 0.55, 0.062, 0.65], [padX + 0.35, 0.062, 0.65], [0, 1, 0], [0.95, 0.82, 0.25]);
   glow.face([padX - 0.35, 0.062, -0.10], [padX + 0.35, 0.062, -0.10], [padX + 0.35, 0.062, 0.10], [padX - 0.35, 0.062, 0.10], [0, 1, 0], [0.95, 0.82, 0.25]);
+  for (const sx of [-1.25, 1.25]) {
+    for (const sz of [-1.25, 1.25]) {
+      boxB.prism(padX + sx, sz, 0.055, 0.16, 0.07, 6, C.darkMetal);
+      glow.face(
+        [padX + sx - 0.05, 0.165, sz - 0.05], [padX + sx + 0.05, 0.165, sz - 0.05],
+        [padX + sx + 0.05, 0.165, sz + 0.05], [padX + sx - 0.05, 0.165, sz + 0.05],
+        [0, 1, 0], [1.0, 0.72, 0.18]
+      );
+    }
+  }
+  interactables.push({
+    type: 'helipad',
+    ...toWorld(padX, 0),
+    y: roofY + 0.06,
+    yaw,
+    label: 'HELIPAD LANDING ZONE',
+  });
 
   // Safety parapet rails around the deck perimeter (1.05 m high)
   const parH = 1.05, parT = 0.16;
@@ -386,6 +711,44 @@ export function buildRoofAccessBox(door, mats, groundY) {
   boxB.box(houseX, houseZ, 0.04, houseH, houseHX, houseHZ, 0, [0.74, 0.75, 0.77]);
   boxB.box(houseX, houseZ, houseH, houseH + 0.14, houseHX + 0.12, houseHZ + 0.12, 0, C.darkMetal);
 
+  // A22 Interactive Prop 1: Skyline Binoculars Vantage Point near the +X/+Z parapet corner
+  const binoX = deckHX - 0.78;
+  const binoZ = Math.min(deckHZ - 0.85, 1.55);
+  boxB.prism(binoX, binoZ, 0.04, 1.28, 0.07, 6, C.darkMetal);
+  boxB.box(binoX, binoZ, 1.28, 1.44, 0.18, 0.12, 0, C.brass);
+  glow.face(
+    [binoX + 0.19, 1.31, binoZ - 0.07], [binoX + 0.19, 1.31, binoZ + 0.07],
+    [binoX + 0.19, 1.41, binoZ + 0.07], [binoX + 0.19, 1.41, binoZ - 0.07],
+    [1, 0, 0], [0.55, 0.85, 1.0]
+  );
+  interactables.push({
+    type: 'binoculars',
+    ...toWorld(binoX, binoZ),
+    y: roofY + 1.35,
+    yaw: yaw - Math.PI * 0.35,
+    label: 'SKYLINE BINOCULARS — VANTAGE POINT',
+  });
+
+  // A22 Interactive Prop 2: Rooftop Radio Tower Mast + Aviation Beacon at (-deckHX+0.85, -deckHZ+0.85)
+  const towerX = -deckHX + 0.85;
+  const towerZ = -deckHZ + 0.85;
+  boxB.box(towerX, towerZ, 0.04, 0.45, 0.34, 0.34, 0, C.darkMetal);
+  boxB.prism(towerX, towerZ, 0.45, 4.65, 0.09, 6, C.metal);
+  boxB.box(towerX, towerZ, 2.85, 2.95, 0.65, 0.06, 0, C.metal);
+  boxB.box(towerX, towerZ, 3.85, 3.94, 0.45, 0.05, 0, C.metal);
+  glow.face(
+    [towerX - 0.09, 4.68, towerZ - 0.09], [towerX + 0.09, 4.68, towerZ - 0.09],
+    [towerX + 0.09, 4.68, towerZ + 0.09], [towerX - 0.09, 4.68, towerZ + 0.09],
+    [0, 1, 0], [1.0, 0.18, 0.14]
+  );
+  interactables.push({
+    type: 'radio_tower',
+    ...toWorld(towerX, towerZ),
+    y: roofY + 1.2,
+    yaw,
+    label: 'ROOFTOP RADIO RELAY',
+  });
+
   // Return elevator/stairwell door on the +X face of the penthouse box
   const doorFaceX = houseX + houseHX + 0.025;
   doorB.face(
@@ -400,13 +763,19 @@ export function buildRoofAccessBox(door, mats, groundY) {
     [1, 0, 0], [0.25, 0.96, 0.45]
   );
 
-  // Solid colliders: walkable roof deck + penthouse housing + perimeter guardrails
-  colliders.push({ cx: bx, cz: bz, cy: roofY - 0.105, hy: 0.145, hx: deckHX, hz: deckHZ, yaw: 0, solid: true, label: 'roof_floor' });
-  colliders.push({ cx: bx + houseX, cz: bz + houseZ, cy: roofY + houseH * 0.5, hy: houseH * 0.5, hx: houseHX, hz: houseHZ, yaw: 0, solid: true, label: 'roof_house' });
-  colliders.push({ cx: bx, cz: bz - deckHZ + parT, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: deckHX, hz: parT, yaw: 0, solid: true, label: 'roof_parapet' });
-  colliders.push({ cx: bx, cz: bz + deckHZ - parT, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: deckHX, hz: parT, yaw: 0, solid: true, label: 'roof_parapet' });
-  colliders.push({ cx: bx - deckHX + parT, cz: bz, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: parT, hz: deckHZ, yaw: 0, solid: true, label: 'roof_parapet' });
-  colliders.push({ cx: bx + deckHX - parT, cz: bz, cy: roofY + parH * 0.5, hy: parH * 0.5, hx: parT, hz: deckHZ, yaw: 0, solid: true, label: 'roof_parapet' });
+  // A22: All 6 roof colliders rotated into world space by building yaw; parapets marked noMantle: true
+  const addRoofCol = (lx, lz, cy, hy, hx, hz, label, extra = null) => {
+    const wp = toWorld(lx, lz);
+    const col = { cx: wp.x, cz: wp.z, cy, hy, hx, hz, yaw, solid: true, label };
+    if (extra) Object.assign(col, extra);
+    colliders.push(col);
+  };
+  addRoofCol(0, 0, roofY - 0.105, 0.145, deckHX, deckHZ, 'roof_floor');
+  addRoofCol(houseX, houseZ, roofY + houseH * 0.5, houseH * 0.5, houseHX, houseHZ, 'roof_house');
+  addRoofCol(0, -deckHZ + parT, roofY + parH * 0.5, parH * 0.5, deckHX, parT, 'roof_parapet', { noMantle: true });
+  addRoofCol(0, deckHZ - parT, roofY + parH * 0.5, parH * 0.5, deckHX, parT, 'roof_parapet', { noMantle: true });
+  addRoofCol(-deckHX + parT, 0, roofY + parH * 0.5, parH * 0.5, parT, deckHZ, 'roof_parapet', { noMantle: true });
+  addRoofCol(deckHX - parT, 0, roofY + parH * 0.5, parH * 0.5, parT, deckHZ, 'roof_parapet', { noMantle: true });
 
   const addMesh = (B, mat, name) => {
     if (B.empty()) return;
@@ -421,23 +790,38 @@ export function buildRoofAccessBox(door, mats, groundY) {
   addMesh(doorB, (mats && (mats.doorLobby || mats.doorShop)) || new THREE.MeshLambertMaterial({ color: 0x444850 }), 'roof-return-door');
   addMesh(glow, (mats && mats.glow) || new THREE.MeshBasicMaterial({ vertexColors: true }), 'roof-glow');
 
-  // Clear spawn point directly in front of the penthouse return door, facing the skyline (+X)
-  const spawnX = bx + houseX + houseHX + 1.05;
-  const spawnZ = bz;
+  // Clear spawn point directly in front of the penthouse return door, facing the skyline (+X local)
+  const spawnW = toWorld(houseX + houseHX + 1.05, 0);
+  const exitW = toWorld(doorFaceX + 0.35, 0);
   const exitDoor = {
-    x: bx + doorFaceX + 0.35,
+    x: exitW.x,
     y: roofY + 0.04,
-    z: bz,
+    z: exitW.z,
     label: 'ROOF ACCESS — RETURN TO TOWER',
+  };
+
+  // Compute world-space AABB enclosing rotated deck corners + expose exact OBB
+  const innerHX = Math.max(0.5, deckHX - 0.3);
+  const innerHZ = Math.max(0.5, deckHZ - 0.3);
+  const c0 = toWorld(-innerHX, -innerHZ), c1 = toWorld(innerHX, -innerHZ);
+  const c2 = toWorld(innerHX, innerHZ), c3 = toWorld(-innerHX, innerHZ);
+  const deckBounds = {
+    minX: Math.min(c0.x, c1.x, c2.x, c3.x),
+    maxX: Math.max(c0.x, c1.x, c2.x, c3.x),
+    minZ: Math.min(c0.z, c1.z, c2.z, c3.z),
+    maxZ: Math.max(c0.z, c1.z, c2.z, c3.z),
   };
 
   return {
     group,
     door,
+    yaw,
     roofY: roofY + 0.04,
-    deckBounds: { minX: bx - deckHX + 0.3, maxX: bx + deckHX - 0.3, minZ: bz - deckHZ + 0.3, maxZ: bz + deckHZ - 0.3 },
-    spawn: { x: spawnX, y: roofY + 0.06, z: spawnZ, yaw: -Math.PI / 2 },
+    deckBounds,
+    deckObb: { cx: bx, cz: bz, hx: innerHX, hz: innerHZ, yaw },
+    spawn: { x: spawnW.x, y: roofY + 0.06, z: spawnW.z, yaw: -Math.PI / 2 + yaw },
     exitDoor,
+    interactables,
     colliders,
     dispose() {
       group.traverse((o) => {
@@ -1087,6 +1471,129 @@ export function buildInterior(door, mats, groundY, opts = {}) {
     addBrowsingPatron([[1.2, 0.0, -Math.PI / 2], [0.8, -D + 1.4, 0], [W - 1.4, -0.4, Math.PI / 2]], 9);
   }
 
+  // A25 / A26: NoticeBoard micro-contracts & venue-specific interactive stations
+  const addNoticeBoard = (lx, lz, normX, normZ) => {
+    const boardW = 0.56, boardH = 0.42;
+    const bx0 = lx, bz0 = lz;
+    const isZWall = Math.abs(normZ) > 0.5;
+    stuff.box(bx0, bz0, 1.28, 1.28 + boardH * 2, isZWall ? boardW : 0.04, isZWall ? 0.04 : boardW, 0, C.darkWood);
+    const offX = normX * 0.046, offZ = normZ * 0.046;
+    if (isZWall) {
+      glow.face(
+        [bx0 - 0.44, 1.38, bz0 + offZ], [bx0 + 0.44, 1.38, bz0 + offZ],
+        [bx0 + 0.44, 1.98, bz0 + offZ], [bx0 - 0.44, 1.98, bz0 + offZ],
+        [normX, 0, normZ], [0.92, 0.84, 0.62]
+      );
+    } else {
+      glow.face(
+        [bx0 + offX, 1.38, bz0 - 0.44], [bx0 + offX, 1.38, bz0 + 0.44],
+        [bx0 + offX, 1.98, bz0 + 0.44], [bx0 + offX, 1.98, bz0 - 0.44],
+        [normX, 0, normZ], [0.92, 0.84, 0.62]
+      );
+    }
+    interactables.push({
+      type: 'notice_board',
+      ...toWorld(bx0 + normX * 0.45, bz0 + normZ * 0.45),
+      yaw: yaw + Math.atan2(normX, normZ),
+      label: 'NOTICE BOARD — MICRO-CONTRACTS',
+      contracts: generateNoticeContracts((door.id || 1) * 31 + floorIdx, 3),
+    });
+  };
+
+  if (kind === 'lobby' || kind === 'diner' || kind === 'cafe' || kind === 'station' || kind === 'grocery' || kind === 'bar' || kind === 'warehouse') {
+    addNoticeBoard(-W + 0.08, D - 1.35, 1, 0);
+  }
+
+  // Venue-specific interactive stations (Garage repair/paint, Cafe coffee/stamina, Shop consumables/ATM, Clinic heal)
+  if (kind === 'garage' || kind === 'station' || kind === 'warehouse') {
+    interactables.push({
+      type: 'garage_station',
+      ...toWorld(0, -D + 1.15),
+      yaw: yaw,
+      label: 'GARAGE BAY — REPAIR ($40) / PAINT ($35)',
+      actions: ['repair', 'paint'],
+      repairPrice: 40,
+      paintPrice: 35,
+    });
+  }
+  if (kind === 'cafe' || kind === 'diner') {
+    interactables.push({
+      type: 'coffee_station',
+      ...toWorld(kind === 'cafe' ? -W + 1.5 : 0, -D + 2.25),
+      yaw: yaw,
+      label: 'ESPRESSO BAR — COFFEE & STAMINA ($8)',
+      action: 'coffee_stamina',
+      price: 8,
+    });
+  }
+  if (kind === 'pharmacy') {
+    interactables.push({
+      type: 'clinic_station',
+      ...toWorld(0, -D + 2.1),
+      yaw: yaw,
+      label: 'CLINIC COUNTER — HEAL & FIRST-AID ($25)',
+      action: 'heal',
+      price: 25,
+    });
+  }
+  if (kind === 'grocery' || kind === 'hardware' || kind === 'books' || kind === 'video' || kind === 'station') {
+    // ATM machine near the entrance right wall
+    if (box(W - 0.36, D - 1.45, 0, 1.58, 0.28, 0.34, C.blue)) {
+      glow.face(
+        [W - 0.66, 0.96, D - 1.65], [W - 0.66, 0.96, D - 1.25],
+        [W - 0.66, 1.34, D - 1.25], [W - 0.66, 1.34, D - 1.65],
+        [-1, 0, 0], [0.32, 0.92, 0.68]
+      );
+      interactables.push({
+        type: 'atm',
+        ...toWorld(W - 0.95, D - 1.45),
+        yaw: yaw + Math.PI / 2,
+        label: 'ATM TERMINAL — WITHDRAW CASH',
+      });
+    }
+    interactables.push({
+      type: 'shop_counter',
+      ...toWorld(-W + 1.3, D - 2.1),
+      yaw: yaw,
+      label: 'SHOP COUNTER — CONSUMABLES',
+      catalog: SHOP_CATALOG.filter((it) => it.kind === 'shop' || it.kind === 'cafe'),
+    });
+  }
+
+  // Enrich jukebox interactables with tracklist & playback state
+  for (let i = 0; i < interactables.length; i++) {
+    if (interactables[i].type === 'jukebox') {
+      interactables[i].tracks = JUKEBOX_TRACKS;
+      interactables[i].trackIdx = (door.id || 0) % JUKEBOX_TRACKS.length;
+      interactables[i].playing = false;
+      interactables[i].trigger = function () {
+        this.playing = true;
+        this.trackIdx = (this.trackIdx + 1) % this.tracks.length;
+        return this.tracks[this.trackIdx];
+      };
+    }
+  }
+
+  // Enrich patrons with r = 0.55 m collision separation & conversational interaction metadata
+  for (let i = 0; i < patrons.length; i++) {
+    const pt = patrons[i];
+    pt.radius = 0.55;
+    pt.baseYaw = pt.yaw || 0;
+    pt.headYaw = 0;
+    pt.headPitch = 0;
+    pt.wpIdx = 0;
+    pt.pauseTimer = 0;
+    pt.lineIdx = (i + (door.id || 0)) % PATRON_LINES.length;
+    pt.lines = PATRON_LINES;
+    pt.interactRadius = 2.0;
+    pt.interactPrompt = pt.seated ? '[E] CHAT WITH SEATED PATRON' : '[E] CHAT WITH PATRON';
+    pt.talk = function () {
+      const line = this.lines[this.lineIdx % this.lines.length];
+      this.lineIdx = (this.lineIdx + 1) % this.lines.length;
+      return line;
+    };
+  }
+
   // Solid collider around the keeper so the player cannot walk through them (nudge if touching furniture)
   if (keeper) {
     if (!canPlace(keeper.x, keeper.z, 0.34, 0.34, 0.01)) {
@@ -1184,17 +1691,42 @@ export function buildInterior(door, mats, groundY, opts = {}) {
   group.add(accentLight);
 
   const _winDay = new THREE.Color(0xdceaf8);
+  const _winDawn = new THREE.Color(0xf6c492);
+  const _winDusk = new THREE.Color(0xf0925c);
   const _winNight = new THREE.Color(0x283854);
   const _winEmDay = new THREE.Color(0x3a526e);
+  const _winEmSunset = new THREE.Color(0x6e3a28);
   const _winEmNight = new THREE.Color(0x0c1426);
+  const _winTmp = new THREE.Color();
+  const _winEmTmp = new THREE.Color();
   const _ceilDay = new THREE.Color(isWarmIntimate ? 0xffdfb0 : 0xfff3de);
   const _ceilNight = new THREE.Color(isWarmIntimate ? 0xffcb96 : 0xffe2b4);
 
-  function setExteriorNight(night) {
+  function _applyWindowTimeTint(night, gameMinute) {
     const n = Math.max(0, Math.min(1, night || 0));
     if (windowMat) {
-      windowMat.color.copy(_winDay).lerp(_winNight, n);
-      windowMat.emissive.copy(_winEmDay).lerp(_winEmNight, n);
+      if (typeof gameMinute === 'number' && Number.isFinite(gameMinute)) {
+        const h = (((gameMinute % 1440) + 1440) % 1440) / 60;
+        if (h >= 5.0 && h < 8.5) {
+          const t = (h - 5.0) / 3.5;
+          if (t < 0.5) _winTmp.copy(_winNight).lerp(_winDawn, t * 2);
+          else _winTmp.copy(_winDawn).lerp(_winDay, (t - 0.5) * 2);
+          _winEmTmp.copy(_winEmNight).lerp(_winEmSunset, Math.sin(t * Math.PI)).lerp(_winEmDay, t * 0.6);
+        } else if (h >= 16.5 && h < 20.5) {
+          const t = (h - 16.5) / 4.0;
+          if (t < 0.5) _winTmp.copy(_winDay).lerp(_winDusk, t * 2);
+          else _winTmp.copy(_winDusk).lerp(_winNight, (t - 0.5) * 2);
+          _winEmTmp.copy(_winEmDay).lerp(_winEmSunset, Math.sin(t * Math.PI)).lerp(_winEmNight, t * 0.7);
+        } else {
+          _winTmp.copy(_winDay).lerp(_winNight, n);
+          _winEmTmp.copy(_winEmDay).lerp(_winEmNight, n);
+        }
+        windowMat.color.copy(_winTmp);
+        windowMat.emissive.copy(_winEmTmp);
+      } else {
+        windowMat.color.copy(_winDay).lerp(_winNight, n);
+        windowMat.emissive.copy(_winEmDay).lerp(_winEmNight, n);
+      }
     }
     ceilLight.color.copy(_ceilDay).lerp(_ceilNight, n);
     ceilLight.intensity = (isWarmIntimate ? 1.18 : 1.24) + n * 0.16;
@@ -1202,8 +1734,18 @@ export function buildInterior(door, mats, groundY, opts = {}) {
     accentLight.intensity = 0.45 + n * 0.18;
   }
 
-  // PROP-085: Real-time UV parallax shift on interior windows driven by camera position (zero alloc)
-  function updateWindowParallax(camPos) {
+  function setExteriorNight(night, gameMinute) {
+    _applyWindowTimeTint(night, gameMinute);
+  }
+
+  // PROP-085 / A27: Real-time UV parallax shift + optional live time-of-day tinting on interior windows (zero alloc)
+  function updateWindowParallax(camPos, gameMinute, nightFactor) {
+    if (typeof gameMinute === 'number' || typeof nightFactor === 'number') {
+      const n = typeof nightFactor === 'number'
+        ? nightFactor
+        : (typeof gameMinute === 'number' ? ((gameMinute < 360 || gameMinute > 1200) ? 1 : 0) : 0);
+      _applyWindowTimeTint(n, gameMinute);
+    }
     if (!windowTexInstance || !camPos) return;
     const dx = camPos.x - ox, dz = camPos.z - oz;
     const lx = dx * cs - dz * sn;
@@ -1218,6 +1760,10 @@ export function buildInterior(door, mats, groundY, opts = {}) {
     ? {
         ...toWorld(keeper.x, keeper.z),
         yaw: keeper.yaw + yaw,
+        baseYaw: keeper.yaw + yaw,
+        headYaw: 0,
+        headPitch: 0,
+        eyeY: floorY + 1.58,
         look: keeper.look,
         role: km.role,
         service: km.service,
@@ -1225,6 +1771,8 @@ export function buildInterior(door, mats, groundY, opts = {}) {
         lines: km.lines,
         kind,
         visitCount: 0,
+        interactRadius: 2.35,
+        interactPrompt: `[E] TALK TO ${km.role}`,
       }
     : null;
 
@@ -1234,13 +1782,27 @@ export function buildInterior(door, mats, groundY, opts = {}) {
   const exit = isPanoramic ? toWorld(1.3, -D + 0.85) : toWorld(0, D - 0.3);
   const _giIndoor = { height: floorY, normal: { x: 0, y: 1, z: 0 }, surface: fm, grip: 1, indoor: true };
 
-  return {
+  // A23: Room OBB + AABB bounds for Photo Mode camera clamping
+  const b0 = toWorld(-W + 0.25, -D + 0.25), b1 = toWorld(W - 0.25, -D + 0.25);
+  const b2 = toWorld(W - 0.25, D - 0.25), b3 = toWorld(-W + 0.25, D - 0.25);
+  const roomBounds = {
+    cx: ox, cz: oz, hx: W - 0.25, hz: D - 0.25, yaw, floorY, ceilH: H,
+    minX: Math.min(b0.x, b1.x, b2.x, b3.x), maxX: Math.max(b0.x, b1.x, b2.x, b3.x),
+    minY: floorY + 0.3, maxY: floorY + H - 0.25,
+    minZ: Math.min(b0.z, b1.z, b2.z, b3.z), maxZ: Math.max(b0.z, b1.z, b2.z, b3.z),
+  };
+
+  const interiorApi = {
     kind, floorIdx, group, colliders, placedAABBs, floorY, surface: fm, spawn, exit,
-    keeper: kw, patrons, elevators, interactables,
+    keeper: kw, patrons, elevators, interactables, roomBounds,
     label: isPanoramic ? ((door.label || 'TOWER') + ' — PANORAMIC OFFICE') : (door.label || ''),
     centre: { x: ox, z: oz }, size: { W, D, H }, yaw,
     setExteriorNight,
     updateWindowParallax,
+    updateOccupants(dt, playerPos) {
+      if (kw) updateKeeperHeadTracking(kw, playerPos, dt);
+      return updateInteriorPatrons(interiorApi, dt, playerPos);
+    },
     getGroundInfo: () => _giIndoor,
     dispose() {
       group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh && m.geometry) m.geometry.dispose(); });
@@ -1248,6 +1810,7 @@ export function buildInterior(door, mats, groundY, opts = {}) {
       if (ownsWindowTex && windowTexInstance && typeof windowTexInstance.dispose === 'function') windowTexInstance.dispose();
     },
   };
+  return interiorApi;
 }
 
 /**

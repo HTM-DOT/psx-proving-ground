@@ -1,71 +1,12 @@
 import { clamp } from '../shared/math.js';
+import { getStrings } from './i18n.js';
 
-// PROP-099 / PROP-107 / PROP-108: Procedural PSX Pixel HUD
+// PROP-099 / PROP-107 / PROP-108 / A43 / A44: Procedural PSX Pixel HUD
 // - 2-pass strokeText/fillText (zero shadowBlur, zero 9x fillText)
 // - Integer 1:1 pixel canvases with >= 9px typography floor
-// - Per-panel dirty checking & pre-allocated scratch buffers (zero per-tick allocations)
-// - Compact open-world chassis integrity micro-widget + on-foot HP/stamina strip
-// - F3 / Shift+H toggled <= 2 Hz perf telemetry overlay (hidden by default)
-
-const HUD_I18N = {
-  en: {
-    menuBtn: '[TAB] MENU',
-    hudBtn: '[`] HUD',
-    zone: 'ZONE:',
-    ai: 'AI:',
-    noAi: 'NO AI',
-    telemetry: 'TELEMETRY',
-    engine: 'ENG',
-    water: 'WTR',
-    oil: 'OIL',
-    brake: 'BRK',
-    ctrlActive: 'CTRL ACTIVE',
-    ctrlHint: 'R-STICK CAM / R3',
-    kbActive: 'WASD / MOUSE',
-    kbHint: 'Q/E/V CAM / SPACE',
-    hp: 'HP',
-    stm: 'STM',
-    car: '1-8 CAR',
-    target: 'T AI MODE',
-    xray: 'X X-RAY',
-    cam: 'C CAM',
-    slowmo: 'L SLOW-MO',
-    repair: 'R REPAIR',
-    sound: 'M SOUND',
-    sandbox: 'TAB MENU',
-  },
-  pt: {
-    menuBtn: '[TAB] MENU',
-    hudBtn: '[`] HUD',
-    zone: 'ZONA:',
-    ai: 'IA:',
-    noAi: 'SEM IA',
-    telemetry: 'TELEMETRIA',
-    engine: 'MOT',
-    water: 'AGUA',
-    oil: 'OLEO',
-    brake: 'FREIO',
-    ctrlActive: 'CONTROLE ON',
-    ctrlHint: 'R-STICK CAM / R3',
-    kbActive: 'WASD / MOUSE',
-    kbHint: 'Q/E/V CAM / ESPACO',
-    hp: 'HP',
-    stm: 'EST',
-    car: '1-8 CARRO',
-    target: 'T MODO IA',
-    xray: 'X RAIO-X',
-    cam: 'C CAM',
-    slowmo: 'L LENTO',
-    repair: 'R REPARO',
-    sound: 'M SOM',
-    sandbox: 'TAB MENU',
-  },
-};
-
-function getHudStrings() {
-  const raw = (typeof window !== 'undefined' && window.__PSX_LANG__) || 'en';
-  return String(raw).toLowerCase().startsWith('pt') ? HUD_I18N.pt : HUD_I18N.en;
-}
+// - Flat primitive dirty checking (zero per-tick string allocations)
+// - Compact chassis wireframe telemetry panel (legacy duplicate minimap removed)
+// - F3 / Shift+H toggled <= 2 Hz perf telemetry overlay driven by updateHUD (no duplicate rAF)
 
 function makePixelCanvas(w, h, cssW, cssH) {
   const c = document.createElement('canvas');
@@ -313,9 +254,9 @@ const PLAQUE_PTS = [[2, 2], [218, 2], [206, 38], [2, 38]];
 const GEAR_PTS = [[50, 42], [74, 42], [70, 64], [46, 64]];
 const RPM_PTS = [[80, 44], [162, 44], [158, 62], [77, 62]];
 const WING_PTS = [[6, 16], [132, 16], [132, 78], [6, 78], [2, 74], [2, 20]];
+// A44: Compact chassis-only wireframe shell (84x116; duplicate legacy minimap bay removed)
 const SHELL_PTS = [
-  [6, 18], [76, 18], [80, 2], [210, 2], [214, 6],
-  [214, 110], [210, 114], [6, 114], [2, 110], [2, 22]
+  [6, 2], [78, 2], [82, 6], [82, 110], [78, 114], [6, 114], [2, 110], [2, 6]
 ];
 
 function makeLampPoly(x0, y0, lw, lh) {
@@ -341,7 +282,7 @@ const LAMP_POLYS_ROW2 = [
 
 function buildPixelHUD(hudRoot, actions, track) {
   hudRoot.innerHTML = '';
-  const S = getHudStrings();
+  const S = getStrings('hud');
 
   // --- TOP-LEFT CONTAINER ---
   const topLeft = document.createElement('div');
@@ -438,62 +379,57 @@ function buildPixelHUD(hudRoot, actions, track) {
   botLeft.appendChild(warnCanvas.canvas);
   hudRoot.appendChild(botLeft);
 
-  // --- BOTTOM-RIGHT TELEMETRY (CAR WIREFRAME + PIXEL MINIMAP, 1:1 integer pixels) ---
+  // --- BOTTOM-RIGHT CHASSIS WIREFRAME TELEMETRY (A44: compact 84x116, legacy duplicate minimap removed) ---
   const botRight = document.createElement('div');
   botRight.className = 'hud-br';
-  const teleCanvas = makePixelCanvas(216, 116, 216, 116);
+  const teleCanvas = makePixelCanvas(84, 116, 84, 116);
   botRight.appendChild(teleCanvas.canvas);
   hudRoot.appendChild(botRight);
 
-  // --- PROP-108: PERF TELEMETRY PANEL (hidden by default, F3 / Shift+H, <= 2 Hz) ---
+  // --- A43: PERF TELEMETRY PANEL (hidden by default, F3 / Shift+H, <= 2 Hz driven by updateHUD — zero duplicate rAF) ---
   const perfPanel = document.createElement('div');
   perfPanel.id = 'psx-perf-panel';
   perfPanel.className = 'perf-hidden';
-  perfPanel.textContent = 'PERF [F3]\nFPS -- | -- ms\nCALLS -- | TRIS --\nGEOS -- | CHUNKS --';
+  perfPanel.textContent = S.perfTitle + '\nFPS -- | -- ms\nCALLS -- | TRIS --\nGEOS -- | CHUNKS --';
   hudRoot.appendChild(perfPanel);
 
   let perfVisible = false;
-  let perfRafId = 0;
-  let perfLastRafMs = 0;
+  let perfLastTickMs = 0;
   let perfLastPaintMs = 0;
   let perfEmaMs = 16.7;
   let perfActiveTrack = track;
-  let perfUiState = null;
 
-  function samplePerfFrame(now) {
-    if (!perfVisible) {
-      perfRafId = 0;
-      return;
-    }
-    if (perfLastRafMs > 0) {
-      const dtMs = clamp(now - perfLastRafMs, 1, 250);
-      perfEmaMs = perfEmaMs * 0.88 + dtMs * 0.12;
-    }
-    perfLastRafMs = now;
-    if (now - perfLastPaintMs >= 500) {
-      perfLastPaintMs = now;
-      const fps = Math.round(1000 / Math.max(1, perfEmaMs));
-      const msStr = perfEmaMs.toFixed(1);
-      const dbg = (typeof window !== 'undefined' && window.__PSX__) ? window.__PSX__ : null;
-      const info = (perfUiState && perfUiState.rendererInfo) ||
-        (dbg && dbg.pipe && dbg.pipe.renderer && dbg.pipe.renderer.info) || null;
-      const calls = info && info.render ? info.render.calls : '--';
-      const tris = info && info.render ? info.render.triangles : '--';
-      const geos = info && info.memory ? info.memory.geometries : '--';
-      const trk = (perfUiState && perfUiState.activeTrack) || perfActiveTrack;
-      let chunks = '--';
-      if (trk) {
-        if (typeof trk.chunkCount === 'number') chunks = trk.chunkCount;
-        else if (trk.streamer && typeof trk.streamer.chunkCount === 'number') chunks = trk.streamer.chunkCount;
-        else if (trk.chunks && typeof trk.chunks.size === 'number') chunks = trk.chunks.size;
+  function paintPerfOverlay(now, uiState) {
+    perfLastPaintMs = now;
+    const fps = Math.round(1000 / Math.max(1, perfEmaMs));
+    const msStr = perfEmaMs.toFixed(1);
+    const dbg = (typeof window !== 'undefined' && window.__PSX__) ? window.__PSX__ : null;
+    const info = (uiState && uiState.rendererInfo) ||
+      (dbg && dbg.pipe && dbg.pipe.renderer && dbg.pipe.renderer.info) || null;
+    const calls = info && info.render ? info.render.calls : '--';
+    const tris = info && info.render ? info.render.triangles : '--';
+    const geos = info && info.memory ? info.memory.geometries : '--';
+    const trk = (uiState && uiState.activeTrack) || perfActiveTrack;
+    let chunksStr = '--';
+    if (trk) {
+      const st = typeof trk.getStreamStats === 'function'
+        ? trk.getStreamStats()
+        : (trk.streamer && typeof trk.streamer.getStreamStats === 'function' ? trk.streamer.getStreamStats() : null);
+      if (st && typeof st.total === 'number') {
+        chunksStr = st.total + ' (' + st.lod0 + '/' + st.lod1 + '/' + st.lod2 + ')';
+      } else if (typeof trk.chunkCount === 'number') {
+        chunksStr = String(trk.chunkCount);
+      } else if (trk.streamer && typeof trk.streamer.chunkCount === 'number') {
+        chunksStr = String(trk.streamer.chunkCount);
+      } else if (trk.chunks && typeof trk.chunks.size === 'number') {
+        chunksStr = String(trk.chunks.size);
       }
-      perfPanel.textContent =
-        'PERF [F3]\n' +
-        'FPS ' + fps + ' | ' + msStr + ' ms\n' +
-        'CALLS ' + calls + ' | TRIS ' + tris + '\n' +
-        'GEOS ' + geos + ' | CHUNKS ' + chunks;
     }
-    perfRafId = requestAnimationFrame(samplePerfFrame);
+    perfPanel.textContent =
+      S.perfTitle + '\n' +
+      'FPS ' + fps + ' | ' + msStr + ' ms\n' +
+      'CALLS ' + calls + ' | TRIS ' + tris + '\n' +
+      'GEOS ' + geos + ' | CHUNKS ' + chunksStr;
   }
 
   function togglePerfOverlay(force) {
@@ -502,12 +438,8 @@ function buildPixelHUD(hudRoot, actions, track) {
     perfVisible = next;
     perfPanel.classList.toggle('perf-hidden', !perfVisible);
     if (perfVisible) {
-      perfLastRafMs = 0;
+      perfLastTickMs = 0;
       perfLastPaintMs = 0;
-      if (!perfRafId) perfRafId = requestAnimationFrame(samplePerfFrame);
-    } else if (perfRafId) {
-      cancelAnimationFrame(perfRafId);
-      perfRafId = 0;
     }
     return perfVisible;
   }
@@ -578,16 +510,16 @@ function buildPixelHUD(hudRoot, actions, track) {
     { lbl: S.brake, lCol: '#7caad0', val: '', vCol: '#e8dfd0' }
   ];
   const _lamps1 = [
-    { label: 'RADIATOR', active: false, bgOff: '#5c3c12', bgOn: '#d88218', borderOn: '#ffd068', textOn: '#fff8e0' },
-    { label: 'OVERHEAT', active: false, bgOff: '#1c5c28', bgOn: '#d83622', borderOn: '#ff9668', textOn: '#fff2e8' },
-    { label: 'SEIZED', active: false, bgOff: '#681c18', bgOn: '#e62418', borderOn: '#ff8a80', textOn: '#ffffff' },
-    { label: 'FADE', active: false, bgOff: '#3b4a5a', bgOn: '#d8681c', borderOn: '#ffc068', textOn: '#fff8e8' }
+    { label: S.lampRadiator, active: false, bgOff: '#5c3c12', bgOn: '#d88218', borderOn: '#ffd068', textOn: '#fff8e0' },
+    { label: S.lampOverheat, active: false, bgOff: '#1c5c28', bgOn: '#d83622', borderOn: '#ff9668', textOn: '#fff2e8' },
+    { label: S.lampSeized, active: false, bgOff: '#681c18', bgOn: '#e62418', borderOn: '#ff8a80', textOn: '#ffffff' },
+    { label: S.lampFade, active: false, bgOff: '#3b4a5a', bgOn: '#d8681c', borderOn: '#ffc068', textOn: '#fff8e8' }
   ];
   const _lamps2 = [
-    { label: 'FIRE', active: false, bgOff: '#3d1c16', bgOn: '#e84214', borderOn: '#ffd658', textOn: '#fff8d8' },
-    { label: 'TIRE/RIM', active: false, bgOff: '#2e343c', bgOn: '#d87a1c', borderOn: '#ffd068', textOn: '#fff8e0' },
-    { label: 'SHAFT', active: false, bgOff: '#2c303a', bgOn: '#d62828', borderOn: '#ff9080', textOn: '#ffffff' },
-    { label: 'STEERING', active: false, bgOff: '#2c303a', bgOn: '#d6681c', borderOn: '#ffc868', textOn: '#ffffff' }
+    { label: S.lampFire, active: false, bgOff: '#3d1c16', bgOn: '#e84214', borderOn: '#ffd658', textOn: '#fff8d8' },
+    { label: S.lampTireRim, active: false, bgOff: '#2e343c', bgOn: '#d87a1c', borderOn: '#ffd068', textOn: '#fff8e0' },
+    { label: S.lampShaft, active: false, bgOff: '#2c303a', bgOn: '#d62828', borderOn: '#ff9080', textOn: '#ffffff' },
+    { label: S.lampSteering, active: false, bgOff: '#2c303a', bgOn: '#d6681c', borderOn: '#ffc868', textOn: '#ffffff' }
   ];
 
   // 1. Render Top-Left Carbon Plaque
@@ -658,7 +590,6 @@ function buildPixelHUD(hudRoot, actions, track) {
     ctx.fillText('KM/H', 139, 26);
     ctx.restore();
 
-    // Orange-framed trapezoidal gear badge
     const gx = 46, gy = 42;
     drawBeveledPoly(ctx, GEAR_PTS, '#1b1d20', '#090b0d', '#f28b26', '#7a3c0c');
     ctx.strokeStyle = '#ffaa3c';
@@ -672,15 +603,12 @@ function buildPixelHUD(hudRoot, actions, track) {
     ctx.stroke();
     drawOutlinedText(ctx, gearStr, gx + 14, gy + 12, '#ffe0a8', 'center', 'italic bold 14px "Courier New", monospace', 1);
 
-    // Dark-steel RPM pill right of gear badge
     drawBeveledPoly(ctx, RPM_PTS, getCarbonPattern(ctx), '#090b0d', '#8c96a4', '#343b42');
     drawOutlinedText(ctx, rpmStr, 120, 53, '#f5c638', 'center', 'italic bold 10px "Courier New", monospace', 1);
 
-    // Transmission mode tag (A/M) left of gear badge
     const tMode = tel.transmissionMode === 'manual' ? 'M' : 'A';
     drawOutlinedText(ctx, tMode, 36, 53, tel.transmissionMode === 'manual' ? '#ff9e38' : '#8fd0f0', 'center', 'bold 10px "Courier New", monospace', 1);
 
-    // Compact NOS bar below with >= 9px integer label
     const nosAmt = tel.nitroAmount !== undefined ? clamp(tel.nitroAmount, 0, 1) : 1.0;
     const nx = 46, ny = 68, nw = 114, nh = 6;
     ctx.fillStyle = '#090b0d';
@@ -689,7 +617,6 @@ function buildPixelHUD(hudRoot, actions, track) {
     ctx.fillRect(nx + 1, ny + 1, Math.round((nw - 2) * nosAmt), nh - 2);
     drawOutlinedText(ctx, 'NOS', nx - 4, ny + 3, tel.nitroActive ? '#9cf8ff' : '#70b4e0', 'right', 'bold 9px "Courier New", monospace', 1);
 
-    // PROP-107: Compact open-world vehicle damage/integrity micro-widget (46x26 px)
     const hx = 170, hy = 42, hw = 70, hh = 32;
     ctx.fillStyle = '#14181e';
     ctx.fillRect(hx, hy, hw, hh);
@@ -706,7 +633,6 @@ function buildPixelHUD(hudRoot, actions, track) {
     const hpPct = Math.round(integrity * 100);
     const hpCol = damageColor(1 - integrity);
 
-    // Micro 12x20 chassis icon on left of widget
     const cx0 = hx + 5, cy0 = hy + 6;
     ctx.fillStyle = cF;
     ctx.fillRect(cx0 + 2, cy0, 8, 3);
@@ -719,7 +645,6 @@ function buildPixelHUD(hudRoot, actions, track) {
     ctx.fillStyle = cB;
     ctx.fillRect(cx0 + 2, cy0 + 17, 8, 3);
 
-    // Compact HP percentage + bar
     drawOutlinedText(ctx, S.hp + ' ' + hpPct + '%', hx + 21, hy + 11, hpCol, 'left', 'bold 9px "Courier New", monospace', 1);
     const bx = hx + 21, by = hy + 20, bw = 44, bh = 6;
     ctx.fillStyle = '#090b0d';
@@ -741,14 +666,12 @@ function buildPixelHUD(hudRoot, actions, track) {
     ctx.lineWidth = 1;
     ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
 
-    // HP row
     drawOutlinedText(ctx, S.hp, 6, 8, '#6ce87a', 'left', 'bold 9px "Courier New", monospace', 1);
     ctx.fillStyle = '#090b0d';
     ctx.fillRect(30, 5, 110, 6);
     ctx.fillStyle = damageColor(1 - hpNorm);
     ctx.fillRect(31, 6, Math.round(108 * hpNorm), 4);
 
-    // Stamina row
     drawOutlinedText(ctx, S.stm, 6, 19, '#70d4f4', 'left', 'bold 9px "Courier New", monospace', 1);
     ctx.fillStyle = '#090b0d';
     ctx.fillRect(30, 16, 110, 6);
@@ -912,9 +835,9 @@ function buildPixelHUD(hudRoot, actions, track) {
       );
     }
 
-    _lamps2[0].label = tel.exploded ? 'EXPLODED' : 'FIRE';
+    _lamps2[0].label = tel.exploded ? S.lampExploded : S.lampFire;
     _lamps2[0].active = (tel.fireIntensity || 0) > 0.05 || Boolean(tel.exploded);
-    _lamps2[1].label = anyWheelOut ? 'NO WHEEL' : 'TIRE/RIM';
+    _lamps2[1].label = anyWheelOut ? S.lampNoWheel : S.lampTireRim;
     _lamps2[1].active = anyWheelOut || anyTireBlown;
     _lamps2[2].active = Boolean(tel.driveshaftBroken);
     _lamps2[3].active = Boolean(tel.steeringBroken);
@@ -945,186 +868,76 @@ function buildPixelHUD(hudRoot, actions, track) {
     }
   }
 
-  // 5. Render Bottom-Right TELEMETRY (Car Wireframe + Live Pixel Minimap)
-  function renderBottomRight(tel, pSim, tSim, uiState) {
+  // 5. Render Bottom-Right Compact Chassis Wireframe (A44: duplicate legacy minimap removed)
+  function renderBottomRight(tel) {
     const ctx = teleCanvas.ctx;
     const w = teleCanvas.canvas.width;
     const h = teleCanvas.canvas.height;
     ctx.clearRect(0, 0, w, h);
 
     drawBeveledPoly(ctx, SHELL_PTS, getCarbonPattern(ctx), '#0a0c0e', '#9aa6b4', '#30363e');
-    drawOutlinedText(ctx, S.telemetry, 145, 11, '#f4f6f8', 'center', 'bold 9px "Courier New", monospace', 1);
+    drawOutlinedText(ctx, S.telemetry, w * 0.5, 12, '#f4f6f8', 'center', 'bold 9px "Courier New", monospace', 1);
 
-    // Left Bay: Pixel-art Top-Down Wireframe Car Silhouette (8 zones)
+    // Pixel-art Top-Down Wireframe Car Silhouette (8 zones) centered in 84x116 panel
     ctx.fillStyle = '#14181c';
-    ctx.fillRect(7, 23, 62, 86);
+    ctx.fillRect(11, 22, 62, 86);
     ctx.strokeStyle = '#3c444d';
     ctx.lineWidth = 1;
-    ctx.strokeRect(7.5, 23.5, 61, 85);
+    ctx.strokeRect(11.5, 22.5, 61, 85);
 
-    const z = tel.zones;
-    const cFL = damageColor(z.FL);
-    const cFC = damageColor(z.FC);
-    const cFR = damageColor(z.FR);
-    const cML = damageColor(z.ML);
-    const cMR = damageColor(z.MR);
-    const cRL = damageColor(z.RL);
-    const cRR = damageColor(z.RR);
-    const cRF = damageColor(z.ROOF);
+    const z = tel.zones || {};
+    const cFL = damageColor(z.FL || 0);
+    const cFC = damageColor(z.FC || 0);
+    const cFR = damageColor(z.FR || 0);
+    const cML = damageColor(z.ML || 0);
+    const cMR = damageColor(z.MR || 0);
+    const cRL = damageColor(z.RL || 0);
+    const cRR = damageColor(z.RR || 0);
+    const cRF = damageColor(z.ROOF || 0);
 
-    // Centered at x=38, y=66
+    // Centered at x=42, y=65 (offset +4 vs legacy 38)
     ctx.fillStyle = cFC;
-    ctx.fillRect(28, 28, 20, 2);
-    ctx.fillRect(26, 30, 24, 1);
-    ctx.fillRect(29, 31, 18, 1);
+    ctx.fillRect(32, 27, 20, 2);
+    ctx.fillRect(30, 29, 24, 1);
+    ctx.fillRect(33, 30, 18, 1);
     ctx.fillStyle = cFL;
-    ctx.fillRect(23, 30, 3, 20);
-    ctx.fillRect(21, 36, 2, 10);
+    ctx.fillRect(27, 29, 3, 20);
+    ctx.fillRect(25, 35, 2, 10);
     ctx.fillStyle = cFR;
-    ctx.fillRect(50, 30, 3, 20);
-    ctx.fillRect(53, 36, 2, 10);
+    ctx.fillRect(54, 29, 3, 20);
+    ctx.fillRect(57, 35, 2, 10);
     ctx.fillStyle = cML;
-    ctx.fillRect(23, 52, 2, 28);
-    ctx.fillRect(19, 52, 4, 3);
+    ctx.fillRect(27, 51, 2, 28);
+    ctx.fillRect(23, 51, 4, 3);
     ctx.fillStyle = cMR;
-    ctx.fillRect(51, 52, 2, 28);
-    ctx.fillRect(53, 52, 4, 3);
+    ctx.fillRect(55, 51, 2, 28);
+    ctx.fillRect(57, 51, 4, 3);
 
     ctx.strokeStyle = cRF;
     ctx.lineWidth = 1;
-    ctx.strokeRect(27.5, 49.5, 21, 32);
+    ctx.strokeRect(31.5, 48.5, 21, 32);
     ctx.beginPath();
-    ctx.moveTo(25, 50); ctx.lineTo(28, 53);
-    ctx.moveTo(51, 50); ctx.lineTo(48, 53);
-    ctx.moveTo(25, 81); ctx.lineTo(28, 78);
-    ctx.moveTo(51, 81); ctx.lineTo(48, 78);
+    ctx.moveTo(29, 49); ctx.lineTo(32, 52);
+    ctx.moveTo(55, 49); ctx.lineTo(52, 52);
+    ctx.moveTo(29, 80); ctx.lineTo(32, 77);
+    ctx.moveTo(55, 80); ctx.lineTo(52, 77);
     ctx.stroke();
 
     ctx.fillStyle = cRL;
-    ctx.fillRect(23, 82, 3, 20);
-    ctx.fillRect(21, 84, 2, 10);
-    ctx.fillRect(26, 101, 12, 2);
+    ctx.fillRect(27, 81, 3, 20);
+    ctx.fillRect(25, 83, 2, 10);
+    ctx.fillRect(30, 100, 12, 2);
     ctx.fillStyle = cRR;
-    ctx.fillRect(50, 82, 3, 20);
-    ctx.fillRect(53, 84, 2, 10);
-    ctx.fillRect(38, 101, 12, 2);
+    ctx.fillRect(54, 81, 3, 20);
+    ctx.fillRect(57, 83, 2, 10);
+    ctx.fillRect(42, 100, 12, 2);
 
-    drawOutlinedText(ctx, 'FRT', 38, 41, cFC, 'center', 'bold 9px "Courier New", monospace', 1);
-    drawOutlinedText(ctx, 'ROOF', 38, 66, cRF, 'center', 'bold 9px "Courier New", monospace', 1);
-    drawOutlinedText(ctx, 'REAR', 38, 92, damageColor(Math.max(z.RL, z.RR)), 'center', 'bold 9px "Courier New", monospace', 1);
-
-    // Right Bay: Live Pixelized Dynamic Multi-Map Minimap
-    const mx = 74, my = 21, mw = 134, mh = 88;
-    const activeTrack = uiState.activeTrack || track;
-    const mb = (activeTrack && activeTrack.mapBounds) || { minX: -130, maxX: 130, minZ: -130, maxZ: 130 };
-    const spanX = Math.max(40, mb.maxX - mb.minX);
-    const spanZ = Math.max(40, mb.maxZ - mb.minZ);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(mx, my, mw, mh);
-    ctx.clip();
-
-    function wxToM(wx) { return mx + ((wx - mb.minX) / spanX) * mw; }
-    function wzToM(wz) { return my + ((wz - mb.minZ) / spanZ) * mh; }
-
-    const mapId = uiState.mapId || 'proving';
-    if (mapId === 'touge') {
-      ctx.fillStyle = '#253226';
-      ctx.fillRect(mx, my, mw, mh);
-      const path = (activeTrack && activeTrack.targetPath) || (activeTrack && activeTrack.spawns && activeTrack.spawns.targetPath) || [];
-      if (path.length > 2) {
-        ctx.strokeStyle = '#5c636b';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        for (let i = 0; i < path.length; i++) {
-          const px0 = wxToM(path[i].x);
-          const pz0 = wzToM(path[i].z);
-          if (i === 0) ctx.moveTo(px0, pz0);
-          else ctx.lineTo(px0, pz0);
-        }
-        ctx.closePath();
-        ctx.stroke();
-        ctx.strokeStyle = '#d4aa3c';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-    } else if (mapId === 'derby') {
-      ctx.fillStyle = '#3a3026';
-      ctx.fillRect(mx, my, mw, mh);
-      ctx.strokeStyle = '#6c727a';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(mx + 6, my + 6, mw - 12, mh - 12);
-      ctx.strokeStyle = '#8b96a0';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(wxToM(-32), wzToM(0)); ctx.lineTo(wxToM(32), wzToM(0));
-      ctx.moveTo(wxToM(0), wzToM(-32)); ctx.lineTo(wxToM(0), wzToM(32));
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = '#33383e';
-      ctx.fillRect(mx, my, mw, mh);
-      ctx.strokeStyle = '#5a5f66';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(wxToM(-106), wzToM(-106), (212 / spanX) * mw, (212 / spanZ) * mh);
-      ctx.strokeStyle = '#806444';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(wxToM(106), wzToM(-72));
-      ctx.lineTo(wxToM(106), wzToM(106));
-      ctx.lineTo(wxToM(-58), wzToM(106));
-      ctx.stroke();
-      ctx.fillStyle = '#22262b';
-      ctx.fillRect(wxToM(-11), wzToM(-95), (22 / spanX) * mw, (190 / spanZ) * mh);
-      ctx.fillStyle = '#c8a848';
-      ctx.fillRect(Math.round(wxToM(0)), wzToM(-93), 1, (186 / spanZ) * mh);
-      ctx.fillStyle = '#9a7e48';
-      ctx.fillRect(wxToM(25), wzToM(-56), (14 / spanX) * mw, (112 / spanZ) * mh);
-      ctx.fillStyle = '#6c7c8c';
-      ctx.fillRect(wxToM(-42), wzToM(-48), (12 / spanX) * mw, (86 / spanZ) * mh);
-      ctx.fillStyle = '#e04838';
-      ctx.fillRect(wxToM(-12), wzToM(-97), (24 / spanX) * mw, 3);
-    }
-
-    const aiList = Array.isArray(tSim) ? tSim : (tSim ? [tSim] : []);
-    for (let i = 0; i < aiList.length; i++) {
-      const asim = aiList[i];
-      if (!asim) continue;
-      const tx = Math.round(wxToM(asim.pos.x));
-      const tz = Math.round(wzToM(asim.pos.z));
-      ctx.fillStyle = '#090b0d';
-      ctx.fillRect(tx - 3, tz - 3, 6, 6);
-      ctx.fillStyle = '#f2b824';
-      ctx.fillRect(tx - 2, tz - 2, 4, 4);
-    }
-
-    if (pSim) {
-      const px = Math.round(wxToM(pSim.pos.x));
-      const pz = Math.round(wzToM(pSim.pos.z));
-      const hx = Math.round(-Math.sin(pSim.yaw) * 6);
-      const hz = Math.round(-Math.cos(pSim.yaw) * 6);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(px, pz);
-      ctx.lineTo(px + hx, pz + hz);
-      ctx.stroke();
-
-      ctx.fillStyle = '#090b0d';
-      ctx.fillRect(px - 3, pz - 3, 6, 6);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(px - 2, pz - 2, 4, 4);
-    }
-
-    const zShort = ZONE_SHORT[uiState.zoneName] || String(uiState.zoneName || 'YARD').slice(0, 14);
-    drawOutlinedText(ctx, zShort, mx + mw - 4, my + 10, '#f4f6f8', 'right', 'bold 9px "Courier New", monospace', 1);
-
-    ctx.restore();
-    ctx.strokeStyle = '#0a0c0e';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(mx + 0.5, my + 0.5, mw - 1, mh - 1);
+    drawOutlinedText(ctx, S.front, 42, 40, cFC, 'center', 'bold 9px "Courier New", monospace', 1);
+    drawOutlinedText(ctx, S.roof, 42, 65, cRF, 'center', 'bold 9px "Courier New", monospace', 1);
+    drawOutlinedText(ctx, S.rear, 42, 91, damageColor(Math.max(z.RL || 0, z.RR || 0)), 'center', 'bold 9px "Courier New", monospace', 1);
   }
 
-  // Dirty-checking state per panel (PROP-099)
+  // A43: Flat primitive dirty-checking state per panel (zero per-frame string allocations)
   let lastMuted = null;
   let lastXray = null;
   let lastSlow = null;
@@ -1132,12 +945,19 @@ function buildPixelHUD(hudRoot, actions, track) {
   let lastWarnClass = null;
   let lastSandboxClass = null;
   let lastHudFullBtn = null;
-  let lastPlaqueKey = '';
-  let lastTcKey = '';
-  let lastTrKey = '';
+
+  // Plaque primitives
+  let plZone = null, plTarget = null, plAiCount = -1, plCarKey = null;
+  // Top-center primitives
+  let tcSpd = -1, tcGear = -99, tcRpm = -1, tcTrans = null, tcNos = -1, tcNosAct = -1, tcHp = -1, tcDmg = -1;
+  // Top-right primitives
+  let trEng = -1, trCool = -1, trOil = -1, trBrk = -1, trRpm = -1;
+  // Bottom-left primitive bitmask
   let lastBlKey = -1;
-  let lastBrKey = '';
-  let lastFootKey = '';
+  // Bottom-right primitive damage hash
+  let lastBrDmg = -1;
+  // On-foot primitives
+  let footHpQ = -1, footStmQ = -1;
 
   function zoneDamageHash(tel) {
     const z = tel && tel.zones;
@@ -1155,8 +975,22 @@ function buildPixelHUD(hudRoot, actions, track) {
   }
 
   function updateHUD(tel, uiState, pSim, tSim) {
-    perfUiState = uiState;
+    void pSim;
+    void tSim;
     if (uiState && uiState.activeTrack) perfActiveTrack = uiState.activeTrack;
+
+    // A43: Perf overlay driven by main update loop (no duplicate rAF), throttled to <= 2 Hz
+    if (perfVisible) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (perfLastTickMs > 0) {
+        const dtMs = clamp(now - perfLastTickMs, 1, 250);
+        perfEmaMs = perfEmaMs * 0.88 + dtMs * 0.12;
+      }
+      perfLastTickMs = now;
+      if (perfLastPaintMs === 0 || (now - perfLastPaintMs >= 500)) {
+        paintPerfOverlay(now, uiState);
+      }
+    }
 
     const anyWheelOut = Array.isArray(tel.wheelDetached) && tel.wheelDetached.some(Boolean);
     const anyTireBlown = Array.isArray(tel.tireBlown) && tel.tireBlown.some(Boolean);
@@ -1188,20 +1022,26 @@ function buildPixelHUD(hudRoot, actions, track) {
       hudMiniBtn.classList.toggle('active', wantHudFull);
     }
 
-    // Top-center speedometer + compact chassis HP (dirty-checked)
+    const dmgH = zoneDamageHash(tel);
+
+    // Top-center speedometer + compact chassis HP (flat primitive dirty-check)
     if (!uiState.onFoot) {
-      const tcSpeed = Math.min(999, Math.round(tel.speedKmh || 0));
-      const tcRpm = Math.round((tel.rpm || 0) / 25);
-      const tcNos = Math.round((tel.nitroAmount !== undefined ? tel.nitroAmount : 1) * 50);
-      const tcHp = Math.round(computeIntegrity(tel) * 100);
-      const dmgH = zoneDamageHash(tel);
-      const tcKey = tcSpeed + '|' + tel.gear + '|' + tcRpm + '|' + (tel.transmissionMode || 'a') + '|' + tcNos + '|' + (tel.nitroActive ? 1 : 0) + '|' + tcHp + '|' + dmgH;
-      if (tcKey !== lastTcKey) {
-        lastTcKey = tcKey;
+      const spd = Math.min(999, Math.round(tel.speedKmh || 0));
+      const gear = tel.gear | 0;
+      const rpmQ = Math.round((tel.rpm || 0) / 25);
+      const trans = tel.transmissionMode || 'a';
+      const nosQ = Math.round((tel.nitroAmount !== undefined ? tel.nitroAmount : 1) * 50);
+      const nosAct = tel.nitroActive ? 1 : 0;
+      const hpQ = Math.round(computeIntegrity(tel) * 100);
+      if (
+        spd !== tcSpd || gear !== tcGear || rpmQ !== tcRpm || trans !== tcTrans ||
+        nosQ !== tcNos || nosAct !== tcNosAct || hpQ !== tcHp || dmgH !== tcDmg
+      ) {
+        tcSpd = spd; tcGear = gear; tcRpm = rpmQ; tcTrans = trans;
+        tcNos = nosQ; tcNosAct = nosAct; tcHp = hpQ; tcDmg = dmgH;
         renderTopCenter(tel);
       }
     } else {
-      // On-foot compact HP / Stamina strip (dirty-checked)
       const dbg = (typeof window !== 'undefined' && window.__PSX__) ? window.__PSX__ : null;
       const footSt = (dbg && dbg.getOnFoot && dbg.getOnFoot() && dbg.getOnFoot().state) || null;
       const hpNorm = clamp(
@@ -1214,29 +1054,33 @@ function buildPixelHUD(hudRoot, actions, track) {
           (footSt && footSt.stamina !== undefined ? footSt.stamina : 1.0),
         0, 1
       );
-      const footKey = Math.round(hpNorm * 50) + '|' + Math.round(stmNorm * 50);
-      if (footKey !== lastFootKey) {
-        lastFootKey = footKey;
+      const hQ = Math.round(hpNorm * 50);
+      const sQ = Math.round(stmNorm * 50);
+      if (hQ !== footHpQ || sQ !== footStmQ) {
+        footHpQ = hQ;
+        footStmQ = sQ;
         renderOnFootBar(hpNorm, stmNorm);
       }
     }
 
-    // Full HUD panels (each independently dirty-checked)
+    // Full HUD panels (each independently dirty-checked with flat primitives)
     if (uiState.hudFull) {
-      const plKey = (uiState.zoneName || '') + '|' + (uiState.targetMode || '') + '|' + (uiState.aiCount || 0) + '|' + (uiState.carKey || '');
-      if (plKey !== lastPlaqueKey) {
-        lastPlaqueKey = plKey;
+      const zName = uiState.zoneName || '';
+      const tMode = uiState.targetMode || '';
+      const aiCnt = uiState.aiCount || 0;
+      const cKey = uiState.carKey || '';
+      if (zName !== plZone || tMode !== plTarget || aiCnt !== plAiCount || cKey !== plCarKey) {
+        plZone = zName; plTarget = tMode; plAiCount = aiCnt; plCarKey = cKey;
         renderTopLeftPlaque(uiState);
       }
 
-      const trKey =
-        Math.round(tel.engineTemp || 0) + '|' +
-        Math.round(tel.coolantTemp || 0) + '|' +
-        Math.round(tel.oilTemp || 0) + '|' +
-        Math.round(tel.brakeTemp || 0) + '|' +
-        Math.round((tel.rpm || 0) / 40);
-      if (trKey !== lastTrKey) {
-        lastTrKey = trKey;
+      const eT = Math.round(tel.engineTemp || 0);
+      const cT = Math.round(tel.coolantTemp || 0);
+      const oT = Math.round(tel.oilTemp || 0);
+      const bT = Math.round(tel.brakeTemp || 0);
+      const rQ = Math.round((tel.rpm || 0) / 40);
+      if (eT !== trEng || cT !== trCool || oT !== trOil || bT !== trBrk || rQ !== trRpm) {
+        trEng = eT; trCool = cT; trOil = oT; trBrk = bT; trRpm = rQ;
         renderTopRight(tel);
       }
 
@@ -1246,15 +1090,9 @@ function buildPixelHUD(hudRoot, actions, track) {
         renderBottomLeft(tel, uiState, anyWheelOut, anyTireBlown);
       }
 
-      if (uiState.mapId !== 'cityCross') {
-        const px = pSim && pSim.pos ? Math.round(pSim.pos.x) : 0;
-        const pz = pSim && pSim.pos ? Math.round(pSim.pos.z) : 0;
-        const py = pSim ? Math.round((pSim.yaw || 0) * 20) : 0;
-        const brKey = (uiState.mapId || '') + '|' + (uiState.zoneName || '') + '|' + px + '|' + pz + '|' + py + '|' + zoneDamageHash(tel) + '|' + (Array.isArray(tSim) ? tSim.length : 0);
-        if (brKey !== lastBrKey) {
-          lastBrKey = brKey;
-          renderBottomRight(tel, pSim, tSim, uiState);
-        }
+      if (dmgH !== lastBrDmg) {
+        lastBrDmg = dmgH;
+        renderBottomRight(tel);
       }
     } else if (wantWarn) {
       const blKey = warnMask | (uiState.gamepadConnected ? 256 : 0) | (tel.exploded ? 512 : 0) | (anyWheelOut ? 1024 : 0);
@@ -1292,7 +1130,6 @@ function buildPixelHUD(hudRoot, actions, track) {
     isPerfOverlayOpen: function () { return perfVisible; },
     dispose: function () {
       window.removeEventListener('keydown', onPerfKey);
-      if (perfRafId) { cancelAnimationFrame(perfRafId); perfRafId = 0; }
       perfPanel.remove();
     }
   };

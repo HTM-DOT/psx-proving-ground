@@ -17,7 +17,12 @@ import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
-import { buildInterior, buildRoofAccessBox, doorNear, getDoorScheduleInfo, getKeeperLine, isDoorOpen } from './world/open/interiors.js';
+import {
+  buildInterior, buildRoofAccessBox, doorNear, getDoorScheduleInfo, getKeeperLine, isDoorOpen,
+  createPlayerEconomy, SHOP_CATALOG, JUKEBOX_TRACKS, generateNoticeContracts
+} from './world/open/interiors.js';
+import { createEmergencyDirector } from './world/open/emergency.js';
+import { t } from './ui/i18n.js';
 import { streetscape } from './world/open/streetscape.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
@@ -209,19 +214,36 @@ import './game/survival_and_photomode.js';
     let outOfBoundsSec = 0;
     let traffic = null;
     let people = null; // residents out and about near the player
+    let ems = null; // A03: Emergency Services director (ambulance + paramedics)
+    const playerEconomy = createPlayerEconomy(); // A25: Cash, inventory & contracts
+    let jukeboxTrackIdx = -1;
+    let shopBuyCursor = 0;
+    let binocularsZoomed = false;
     let gameMinute = 7 * 60 + 45; // the city's clock: people follow their day by it
     const _camFwd = new THREE.Vector3();
+    const _camRightScratch = new THREE.Vector3();
+    const _frustumScratch = new THREE.Frustum();
+    const _projScreenScratch = new THREE.Matrix4();
+    const _worldEventsScratch = { horns: [], sirens: [], crashes: [], frustum: null, horn: null, siren: null, crash: null };
+    const _sirenEvtScratch = { x: 0, z: 0 };
+    const _hazardQueryScratch = { gap: Infinity, leadSpeed: 0, stopForSignal: false, signalPhase: 'green', walkerAhead: false, hazardType: 'none' };
+    const _hazardCtxScratch = { track: null, walkers: null, traffic: null, out: _hazardQueryScratch };
+    const _thermalExtrasScratch = [];
+    const _emptyArr = [];
+    const _emsMiniArr = [null];
+    let _claimedTrafficPose = null;
+    let _lastFrameWorkMs = 0;
     let minimap = null;
     let forceMapRebuild = false;
     const promoted = []; // traffic cars a crash turned into physics cars: {sim, vis, idleSec, recoverMode}
     const PROMOTED_MAX = 10;
     const _promotedSimsScratch = [];
     const _trafficOtherSimsScratch = [];
-const _aiSimsScratch = [];
-const _roadWalkersScratch = [];
+    const _aiSimsScratch = [];
+    const _roadWalkersScratch = [];
     const _promotedOthersScratch = [];
     const _promotedInputScratch = { throttle: 0, brake: 0, steer: 0, handbrake: 0, nitro: 0 };
-    const _viewDirScratch = { x: 0, z: -1 };
+    const _viewDirScratch = { x: 0, z: -1, frustum: null };
     let currentWeatherId = 'day';
     let playerSpecKey = 'sedan90';
     let xrayEnabled = false;
@@ -298,6 +320,7 @@ const _roadWalkersScratch = [];
     }
     void setWidth;
     const _interiorBgColor = new THREE.Color(0x111318);
+    const _outdoorBgColor = new THREE.Color(0x7a99b8);
     let savedOutdoorFog = null;
     let savedOutdoorBgHex = null;
     let savedOutdoorLights = null;
@@ -313,9 +336,10 @@ const _roadWalkersScratch = [];
     // inside a shop, home, station, warehouse, barn, garage or lobby: a room in a pocket under the map
     let interior = null, keeperBody = null, nearDoor = null, interiorCam = null;
     let activeRoofAccess = null;
-    let nearBench = null, nearInteriorProp = null;
+    let nearBench = null, nearInteriorProp = null, nearRoofProp = null;
     let patronBodies = [];
     let keeperHeadYaw = 0, walkerFallBlend = 0;
+    const FOOT_CAM_BLEND_DUR = 0.35;
     let footCamBlendT = 0;
     const footCamFromPos = new THREE.Vector3();
     let boardingTarget = null, boardingT = 0;
@@ -343,10 +367,18 @@ const _roadWalkersScratch = [];
       sampleHeight(x, z) {
         return this.getGroundInfo(x, z).height;
       },
-      collidersNear(x, z) {
+      collidersNear(x, z, r) {
         _roofColsScratch.length = 0;
         if (activeRoofAccess && activeRoofAccess.colliders) {
           for (let i = 0; i < activeRoofAccess.colliders.length; i++) _roofColsScratch.push(activeRoofAccess.colliders[i]);
+        }
+        // A22: Hybrid roof collider merge once player drops below deck lip
+        const deckY = activeRoofAccess ? (activeRoofAccess.deckY != null ? activeRoofAccess.deckY : activeRoofAccess.roofY) : 0;
+        if (activeRoofAccess && onFoot.state.pos.y < deckY - 1.5 && track && typeof track.collidersNear === 'function') {
+          const baseCols = track.collidersNear(x, z, r);
+          if (baseCols) {
+            for (let i = 0; i < baseCols.length; i++) _roofColsScratch.push(baseCols[i]);
+          }
         }
         return _roofColsScratch;
       },
@@ -396,13 +428,61 @@ const _roadWalkersScratch = [];
     function findNearestInteriorProp() {
       if (!interior || !interior.interactables || !interior.interactables.length || !onFoot.state.active) return null;
       const w = onFoot.state;
-      let best = null, bestD = 1.9;
+      let best = null, bestD = 2.1;
       for (let i = 0; i < interior.interactables.length; i++) {
         const it = interior.interactables[i];
         const d = Math.hypot(w.pos.x - it.x, w.pos.z - it.z);
         if (d < bestD) { bestD = d; best = it; }
       }
       return best;
+    }
+    function findNearestRoofProp() {
+      if (!activeRoofAccess || !activeRoofAccess.interactables || !activeRoofAccess.interactables.length || !onFoot.state.active || interior) return null;
+      const w = onFoot.state;
+      let best = null, bestD = 2.6;
+      for (let i = 0; i < activeRoofAccess.interactables.length; i++) {
+        const it = activeRoofAccess.interactables[i];
+        const d = Math.hypot(w.pos.x - it.x, w.pos.z - it.z);
+        if (d < bestD) { bestD = d; best = it; }
+      }
+      return best;
+    }
+    function getPhotoModeBounds() {
+      if (interior && interior.roomBounds) return interior.roomBounds;
+      if (activeRoofAccess && activeRoofAccess.deckObb) return activeRoofAccess.deckObb;
+      return null;
+    }
+    function gatherNearbyCarsForFoot(px, pz) {
+      _exitCarsScratch.length = 0;
+      if (playerSim && playerSim.pos && Math.abs(playerSim.pos.x - px) <= 14 && Math.abs(playerSim.pos.z - pz) <= 14) {
+        _exitCarsScratch.push({ x: playerSim.pos.x, z: playerSim.pos.z, yaw: playerSim.yaw, hw: (playerSim.spec && playerSim.spec.halfWidth) || 0.9, hl: (playerSim.spec && playerSim.spec.halfLength) || 2.2 });
+      }
+      const aiList = aiFleet ? aiFleet.getAISims() : [];
+      for (let i = 0; i < aiList.length; i++) {
+        const sm = aiList[i];
+        if (!sm || !sm.pos || Math.abs(sm.pos.x - px) > 14 || Math.abs(sm.pos.z - pz) > 14) continue;
+        _exitCarsScratch.push({ x: sm.pos.x, z: sm.pos.z, yaw: sm.yaw, hw: (sm.spec && sm.spec.halfWidth) || 0.9, hl: (sm.spec && sm.spec.halfLength) || 2.2 });
+      }
+      for (let i = 0; i < promoted.length; i++) {
+        const sm = promoted[i].sim;
+        if (!sm || !sm.pos || Math.abs(sm.pos.x - px) > 14 || Math.abs(sm.pos.z - pz) > 14) continue;
+        _exitCarsScratch.push({ x: sm.pos.x, z: sm.pos.z, yaw: sm.yaw, hw: (sm.spec && sm.spec.halfWidth) || 0.9, hl: (sm.spec && sm.spec.halfLength) || 2.2 });
+      }
+      if (traffic) {
+        const tcs = traffic.cars();
+        for (let i = 0; i < tcs.length; i++) {
+          const c = tcs[i];
+          if (Math.abs(c.x - px) > 14 || Math.abs(c.z - pz) > 14) continue;
+          _exitCarsScratch.push({ x: c.x, z: c.z, yaw: c.yaw, hw: c.hx, hl: c.hz });
+        }
+      }
+      return _exitCarsScratch;
+    }
+    function standUpWalker() {
+      const w = onFoot.state;
+      const activeFootTrack = interior || (activeRoofAccess ? _roofTrackWrapper : track);
+      const cars = interior ? null : gatherNearbyCarsForFoot(w.pos.x, w.pos.z);
+      onFoot.standUp(activeFootTrack, cars);
     }
     function getExteriorNightFactor() {
       const wCur = weather && weather.getCurrent ? weather.getCurrent() : null;
@@ -440,8 +520,14 @@ const _roadWalkersScratch = [];
       }
       pipe.scene.fog = savedOutdoorFog;
       if (savedOutdoorBgHex !== null) {
-        pipe.scene.background = new THREE.Color(savedOutdoorBgHex);
+        _outdoorBgColor.setHex(savedOutdoorBgHex);
+        pipe.scene.background = _outdoorBgColor;
       }
+      if (audio && audio.playJukeboxTrack && jukeboxTrackIdx >= 0) {
+        audio.playJukeboxTrack(0, false);
+        jukeboxTrackIdx = -1;
+      }
+      if (audio && audio.setIndoor) audio.setIndoor(false);
       if (atmosphereMgr && atmosphereMgr.setIndoorMode) atmosphereMgr.setIndoorMode(false);
       if (weather && weather.setIndoorMode) weather.setIndoorMode(false);
     }
@@ -466,7 +552,8 @@ const _roadWalkersScratch = [];
       const gy = track.getGroundInfo(d.x, d.z).height;
       interior = buildInterior(d, track.mats, gy, opts);
       interior.door = d;
-      if (interior.setExteriorNight) interior.setExteriorNight(getExteriorNightFactor());
+      if (interior.setExteriorNight) interior.setExteriorNight(getExteriorNightFactor(), gameMinute);
+      if (audio && audio.setIndoor) audio.setIndoor(true);
       keeperHeadYaw = 0;
       walkerFallBlend = 0;
       pipe.scene.add(interior.group);
@@ -701,10 +788,10 @@ const _roadWalkersScratch = [];
     const _hornPos = { x: 0, z: 0 };
     const _crashPos = { x: 0, z: 0 };
     const _pedEnv = { rain: false, horn: null, crash: null };
-    const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, sit: 0 };
-    const _walkerRagdollMod = { ragdoll: 0, ragdollTime: 0, airborne: false, idleTime: 0 };
+    const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0 };
+    const _walkerRagdollMod = { ragdoll: 0, ragdollTime: 0, airborne: false, idleTime: 0, faceExpr: 2 };
     const _patronPoseMod = { counterIdle: true, sit: 0, idleTime: 0, headYaw: 0 };
-    const _minimapExtra = { onFoot: false, hasCar: false, carX: 0, carZ: 0, doors: null };
+    const _minimapExtra = { onFoot: false, hasCar: false, carX: 0, carZ: 0, doors: null, interior: null, traffic: null, police: null, ems: _emptyArr };
     let hornTimer = 0;
     let crashTimer = 0;
 
@@ -712,7 +799,7 @@ const _roadWalkersScratch = [];
       document.body.classList.toggle('psx-open-world', mapId === 'cityCross');
       horizon.setMap(mapId);
       if (root.PSXMapsRegistry && root.PSXMapsRegistry.buildMap) {
-        return root.PSXMapsRegistry.buildMap(mapId, pipe.scene, texFactory, { seed: worldSeed, detail: worldDetail, region: worldRegion });
+        return root.PSXMapsRegistry.buildMap(mapId, pipe.scene, texFactory, { seed: worldSeed, detail: worldDetail, region: worldRegion, renderer: pipe.renderer });
       }
       return root.ProvingGround.buildTrack(pipe.scene, texFactory);
     }
@@ -750,6 +837,7 @@ const _roadWalkersScratch = [];
     const winchMgr = (root.PSXWinchTether && root.PSXWinchTether.createWinchManager)
       ? root.PSXWinchTether.createWinchManager(pipe.scene)
       : null;
+    if (winchMgr && typeof winchMgr.setTrack === 'function') winchMgr.setTrack(track);
     let worldExtrasMgr = (root.PSXWorldExtras && root.PSXWorldExtras.createWorldExtrasManager)
       ? root.PSXWorldExtras.createWorldExtrasManager(pipe.scene, track, currentMapId)
       : null;
@@ -814,12 +902,17 @@ const _roadWalkersScratch = [];
       }, 500);
     }
 
-    // PROP-092: Compact PSX-styled diegetic world-space interaction prompt (no blur/glassmorphism)
+    // PROP-092 / A24: Compact PSX-styled diegetic world-space prompt (dirty-checked translate3d, zero per-frame layout reads)
     const diegeticPromptEl = document.createElement('div');
     diegeticPromptEl.id = 'psx-diegetic-prompt';
-    diegeticPromptEl.style.cssText = 'position:absolute;left:0;top:0;transform:translate(-50%,-100%);padding:3px 7px;background:#12161c;border:2px solid #d9a02b;color:#f0ead6;font:bold 11px monospace;letter-spacing:0.8px;white-space:nowrap;pointer-events:none;display:none;z-index:21;box-shadow:2px 2px 0 #080a0d;';
+    diegeticPromptEl.style.cssText = 'position:absolute;left:0;top:0;transform:translate3d(0,0,0) translate(-50%,-100%);will-change:transform;padding:3px 7px;background:#12161c;border:2px solid #d9a02b;color:#f0ead6;font:bold 11px monospace;letter-spacing:0.8px;white-space:nowrap;pointer-events:none;display:none;z-index:21;box-shadow:2px 2px 0 #080a0d;';
     hudRoot.appendChild(diegeticPromptEl);
+    let _cachedVw = window.innerWidth || 1280;
+    let _cachedVh = window.innerHeight || 720;
     let _diegeticLastText = '';
+    let _diegeticLastX = -99999;
+    let _diegeticLastY = -99999;
+    let _diegeticLastClosed = null;
     function setDiegeticPrompt(worldX, worldY, worldZ, text, isClosed) {
       if (!text || !pipe || !pipe.camera) {
         setDisplay(diegeticPromptEl, 'none');
@@ -830,13 +923,20 @@ const _roadWalkersScratch = [];
         setDisplay(diegeticPromptEl, 'none');
         return;
       }
-      const vw = window.innerWidth || 1280;
-      const vh = window.innerHeight || 720;
-      const sx = clamp((_projScratch.x * 0.5 + 0.5) * vw, 90, vw - 90);
-      const sy = clamp((-_projScratch.y * 0.5 + 0.5) * vh, 64, vh - 54);
-      diegeticPromptEl.style.left = Math.round(sx) + 'px';
-      diegeticPromptEl.style.top = Math.round(sy) + 'px';
-      diegeticPromptEl.style.borderColor = isClosed ? '#b83a30' : '#d9a02b';
+      const sx = clamp((_projScratch.x * 0.5 + 0.5) * _cachedVw, 90, _cachedVw - 90);
+      const sy = clamp((-_projScratch.y * 0.5 + 0.5) * _cachedVh, 64, _cachedVh - 54);
+      const rx = Math.round(sx);
+      const ry = Math.round(sy);
+      if (rx !== _diegeticLastX || ry !== _diegeticLastY) {
+        _diegeticLastX = rx;
+        _diegeticLastY = ry;
+        diegeticPromptEl.style.transform = 'translate3d(' + rx + 'px,' + ry + 'px,0) translate(-50%,-100%)';
+      }
+      const closedFlag = !!isClosed;
+      if (closedFlag !== _diegeticLastClosed) {
+        _diegeticLastClosed = closedFlag;
+        diegeticPromptEl.style.borderColor = closedFlag ? '#b83a30' : '#d9a02b';
+      }
       if (text !== _diegeticLastText) {
         diegeticPromptEl.textContent = text;
         _diegeticLastText = text;
@@ -857,10 +957,6 @@ const _roadWalkersScratch = [];
       setDisplay(subtitleEl, 'block');
       subtitleTimer = Math.max(subtitleTimer, durSec || 2.8);
     }
-    window.addEventListener('pedestrian:emergency_call', function (e) {
-      const det = e && e.detail;
-      if (det) showSubtitle('WITNESS CALLED 911 — EMERGENCY SERVICES DISPATCHED', 3.4, true);
-    });
 
     const statusBanner = document.createElement('div');
     statusBanner.id = 'psx-live-banner';
@@ -890,7 +986,7 @@ const _roadWalkersScratch = [];
       ? root.PSXCockpitView.createCockpitOverlay(hudRoot)
       : null;
     if (cockpit && typeof cockpit.setRenderContext === 'function') {
-      cockpit.setRenderContext(pipe.renderer, pipe.scene, pipe.camera);
+      cockpit.setRenderContext({ renderer: pipe.renderer, scene: pipe.scene, camera: pipe.camera });
     }
 
     const weather = (root.PSXSandboxWeather && root.PSXSandboxWeather.createWeatherSystem)
@@ -900,6 +996,8 @@ const _roadWalkersScratch = [];
     function syncViewportSize() {
       const vw = window.innerWidth || 640;
       const vh = window.innerHeight || 360;
+      _cachedVw = vw;
+      _cachedVh = vh;
       if (pipe && typeof pipe.syncViewportAspect === 'function') {
         pipe.syncViewportAspect(vw, vh, 360);
       }
@@ -1041,6 +1139,19 @@ const _roadWalkersScratch = [];
     }
 
     function promoteTraffic(car) {
+      // A21: If player just possessed this ambient traffic car, consume it cleanly without spawning a duplicate
+      if (_claimedTrafficPose && simClockSec < _claimedTrafficPose.expires) {
+        if (Math.hypot(car.x - _claimedTrafficPose.x, car.z - _claimedTrafficPose.z) < 4.5) {
+          _claimedTrafficPose = null;
+          return true;
+        }
+      }
+      // A13: Reject glancing low-speed distant impacts so STOPPED_HAZARD/FLEE_PANIC/REJOIN_TRAFFIC stay reachable
+      const focusX = playerSim && playerSim.pos ? playerSim.pos.x : car.x;
+      const focusZ = playerSim && playerSim.pos ? playerSim.pos.z : car.z;
+      const dist = Math.hypot(car.x - focusX, car.z - focusZ);
+      const impactSpeed = typeof car.impactSeverity === 'number' ? car.impactSeverity * 18.0 : (car.speed || 0);
+      if (impactSpeed < 6.5 && dist > 45) return false;
       const VM = root.VehicleModels, VP = root.VehiclePhysics;
       const specKey = VM.VEHICLE_SPECS[car.specKey] ? car.specKey : 'sedan90';
       if (promoted.length >= PROMOTED_MAX) {
@@ -1068,7 +1179,7 @@ const _roadWalkersScratch = [];
       sim.vel.z = -Math.cos(car.yaw) * car.speed;
       vis.root.position.set(sim.pos.x, sim.pos.y, sim.pos.z);
       vis.root.rotation.set(sim.pitch, sim.yaw, sim.roll, 'YXZ');
-      promoted.push({ sim: sim, vis: vis, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0 });
+      promoted.push({ sim: sim, vis: vis, color: car.color, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0 });
       return true;
     }
 
@@ -1086,16 +1197,18 @@ const _roadWalkersScratch = [];
 
     function rebuildTraffic() {
       rebuildMinimap();
+      if (ems) { ems.dispose(); ems = null; }
       if (traffic) { traffic.dispose(); traffic = null; }
       if (people) { people.dispose(); people = null; }
       while (promoted.length) releasePromoted(promoted.pop());
       if (track && track.update && track.region) {
-        people = createPedestrians(track.region, pipe.scene, { ground: track });
+        people = createPedestrians(track.region, pipe.scene, { ground: track, track });
         traffic = createTraffic(track.region, pipe.scene, {
           count: worldDetail === 'low' ? 20 : 56, onPromote: promoteTraffic,
           near: { count: worldDetail === 'low' ? 6 : 14, radius: 150, build: buildTrafficModel },
         });
         if (traffic && traffic.setHeadlights) traffic.setHeadlights(headlightsOn);
+        ems = createEmergencyDirector({ scene: pipe.scene, track, traffic, people, audio });
       }
     }
 
@@ -1150,7 +1263,10 @@ const _roadWalkersScratch = [];
       worldExtrasMgr = (root.PSXWorldExtras && root.PSXWorldExtras.createWorldExtrasManager)
         ? root.PSXWorldExtras.createWorldExtrasManager(pipe.scene, track, currentMapId)
         : null;
-      if (winchMgr) winchMgr.reset();
+      if (winchMgr) {
+        winchMgr.reset();
+        if (typeof winchMgr.setTrack === 'function') winchMgr.setTrack(track);
+      }
       if (atmosphereMgr) atmosphereMgr.clearDecals();
       if (survivalPhotoMgr) survivalPhotoMgr.resetJump();
       attachTrackHazardSampler();
@@ -1182,6 +1298,16 @@ const _roadWalkersScratch = [];
       }
     }
 
+    function getThermalExtraTargets() {
+      _thermalExtrasScratch.length = 0;
+      if (traffic) _thermalExtrasScratch.push(traffic);
+      if (people) _thermalExtrasScratch.push(people);
+      for (let i = 0; i < promoted.length; i++) {
+        if (promoted[i] && promoted[i].sim) _thermalExtrasScratch.push(promoted[i].sim);
+      }
+      return _thermalExtrasScratch;
+    }
+
     const weatherCtrl = createWeatherController({
       weather: weather,
       atmosphereMgr: atmosphereMgr,
@@ -1191,7 +1317,7 @@ const _roadWalkersScratch = [];
         currentWeatherId = timeId;
         if (crashCamThermal && crashCamThermal.isThermalActive()) {
           const allS = aiFleet ? aiFleet.getAllSims(playerSim) : (playerSim ? [playerSim] : []);
-          crashCamThermal.refreshThermalAfterWeather(allS);
+          crashCamThermal.refreshThermalAfterWeather(allS, getThermalExtraTargets());
         }
         applyAllTuning();
         syncDrawer();
@@ -1286,11 +1412,89 @@ const _roadWalkersScratch = [];
           }
           const iProp = findNearestInteriorProp();
           if (!isNearKeeper()) {
-            if (w.seated) { onFoot.standUp(); return true; }
+            if (w.seated) { standUpWalker(); return true; }
             if (iProp) {
               if (iProp.type === 'jukebox') {
+                const tracks = JUKEBOX_TRACKS && JUKEBOX_TRACKS.length ? JUKEBOX_TRACKS : [{ title: 'CLASSIC 90S GROOVE' }];
+                jukeboxTrackIdx = (jukeboxTrackIdx + 1) % tracks.length;
+                if (audio && typeof audio.playJukeboxTrack === 'function') {
+                  audio.playJukeboxTrack(jukeboxTrackIdx, true);
+                } else if (audio && audio.playDoorFoley) {
+                  audio.playDoorFoley('shop_door');
+                }
+                const tr = tracks[jukeboxTrackIdx];
+                footNoticeText = (iProp.label || 'JUKEBOX') + ' — PLAYING: ' + (tr && tr.title ? tr.title : 'TRACK ' + (jukeboxTrackIdx + 1));
+                footNoticeTimer = 3.2;
+                return true;
+              }
+              if (iProp.type === 'atm') {
+                const res = playerEconomy.withdrawAtm(50);
                 if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
-                footNoticeText = iProp.label + ' — PLAYING CLASSIC 90S GROOVE';
+                footNoticeText = res.message || ('ATM: +$50 (BALANCE $' + playerEconomy.cash + ')');
+                footNoticeTimer = 3.0;
+                return true;
+              }
+              if (iProp.type === 'shop_counter') {
+                const cat = SHOP_CATALOG && SHOP_CATALOG.length ? SHOP_CATALOG : [];
+                const itemDef = cat.length ? cat[shopBuyCursor++ % cat.length] : null;
+                const res = itemDef ? playerEconomy.buyItem(itemDef.id) : { ok: false, reason: 'EMPTY' };
+                if (res.ok) {
+                  if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
+                  footNoticeText = 'BOUGHT ' + res.item.name + ' ($' + res.item.price + ') — CASH $' + res.cash;
+                } else if (res.reason === 'INSUFFICIENT_FUNDS') {
+                  footNoticeText = 'NEED $' + res.needed + ' (CASH $' + res.cash + ')';
+                } else {
+                  footNoticeText = 'INVENTORY FULL (' + playerEconomy.items.length + '/' + playerEconomy.maxSlots + ')';
+                }
+                footNoticeTimer = 3.0;
+                return true;
+              }
+              if (iProp.type === 'notice_board') {
+                const boardSeed = (worldSeed || 1) + Math.floor(gameMinute / 60);
+                const contracts = generateNoticeContracts(boardSeed, 3);
+                let accepted = null;
+                for (let ci = 0; ci < contracts.length; ci++) {
+                  const res = playerEconomy.acceptContract(contracts[ci]);
+                  if (res.ok) { accepted = res.contract; break; }
+                }
+                if (accepted) {
+                  footNoticeText = 'CONTRACT ACCEPTED: ' + accepted.title + ' (+$' + accepted.reward + ')';
+                } else {
+                  const act = playerEconomy.contracts.filter(function (c) { return c.status === 'active'; });
+                  footNoticeText = 'NOTICE BOARD: ' + act.length + ' ACTIVE CONTRACT' + (act.length === 1 ? '' : 'S');
+                }
+                footNoticeTimer = 3.4;
+                return true;
+              }
+              if (iProp.type === 'garage_station') {
+                if (playerSim) {
+                  playerSim.radiatorHealth = 1.0;
+                  playerSim.coolantTemp = 82;
+                  playerSim.engineTemp = 82;
+                  playerSim.brakeTemp = 40;
+                  playerSim.engineSeized = false;
+                  playerSim.fireIntensity = 0;
+                  playerSim.exploded = false;
+                  playerSim.steeringBroken = false;
+                  playerSim.driveshaftBroken = false;
+                  if (Array.isArray(playerSim.tireBlown)) playerSim.tireBlown.fill(false);
+                }
+                if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
+                footNoticeText = (iProp.label || 'GARAGE') + ' — VEHICLE SERVICED & REPAIRED';
+                footNoticeTimer = 3.0;
+                return true;
+              }
+              if (iProp.type === 'coffee_station') {
+                if (typeof onFoot.heal === 'function') onFoot.heal(35);
+                if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
+                footNoticeText = (iProp.label || 'COFFEE BAR') + ' — FRESH BREW (+35 HP & STAMINA)';
+                footNoticeTimer = 2.8;
+                return true;
+              }
+              if (iProp.type === 'clinic_station') {
+                if (typeof onFoot.heal === 'function') onFoot.heal(100);
+                if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
+                footNoticeText = (iProp.label || 'CLINIC') + ' — FULL TREATMENT (+100 HP & STAMINA)';
                 footNoticeTimer = 3.0;
                 return true;
               }
@@ -1349,18 +1553,44 @@ const _roadWalkersScratch = [];
           footNoticeTimer = 3.6;
           return true;
         }
-        // 2. Outside on foot: stand up from bench, roof return door, building door, bench sit, or talk to nearby ped
+        // 2. Outside on foot: stand up from bench, roof return/props, building door, bench sit, or talk to nearby ped
         if (w.seated) {
-          onFoot.standUp();
+          standUpWalker();
           return true;
         }
         if (isNearRoofReturn()) {
           const returnDoor = activeRoofAccess.door;
+          binocularsZoomed = false;
           clearRoofAccess();
           enterDoor(returnDoor, { floorIdx: 1, bypassSchedule: true });
           footNoticeText = 'RETURNED TO PANORAMIC OFFICE';
           footNoticeTimer = 2.2;
           return true;
+        }
+        const rProp = nearRoofProp || findNearestRoofProp();
+        if (rProp) {
+          if (rProp.type === 'binoculars') {
+            binocularsZoomed = !binocularsZoomed;
+            if (pipe && pipe.camera && pipe.camera.fov !== undefined) {
+              pipe.camera.fov = binocularsZoomed ? 28 : 60;
+              pipe.camera.updateProjectionMatrix();
+            }
+            footNoticeText = binocularsZoomed ? 'BINOCULARS — ZOOMED IN (PRESS [E] TO EXIT)' : 'BINOCULARS — NORMAL VIEW';
+            footNoticeTimer = 2.8;
+            return true;
+          }
+          if (rProp.type === 'radio_tower') {
+            if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
+            footNoticeText = 'RADIO TOWER — SIGNAL BOOSTED ACROSS SECTOR';
+            footNoticeTimer = 3.0;
+            return true;
+          }
+          if (rProp.type === 'helipad') {
+            if (audio && audio.playDoorFoley) audio.playDoorFoley('shop_door');
+            footNoticeText = 'HELIPAD — CLEAR FOR LANDING | SECTOR READY';
+            footNoticeTimer = 3.0;
+            return true;
+          }
         }
         if (!nearDoor && track && track.doorsNear) {
           const cols = typeof track.collidersNear === 'function' ? track.collidersNear(w.pos.x, w.pos.z) : track.colliders;
@@ -1400,6 +1630,7 @@ const _roadWalkersScratch = [];
         unlockAudio();
         leaveOnFoot();
         if (winchMgr) winchMgr.reset();
+        if (ems && typeof ems.reset === 'function') ems.reset();
         if (worldExtrasMgr) worldExtrasMgr.reset();
         if (atmosphereMgr) atmosphereMgr.clearDecals();
         if (survivalPhotoMgr) survivalPhotoMgr.resetJump();
@@ -1458,7 +1689,7 @@ const _roadWalkersScratch = [];
         thermalVisionEnabled = !thermalVisionEnabled;
         if (crashCamThermal) {
           const allS = aiFleet ? aiFleet.getAllSims(playerSim) : (playerSim ? [playerSim] : []);
-          crashCamThermal.setThermalVision(thermalVisionEnabled, allS);
+          crashCamThermal.setThermalVision(thermalVisionEnabled, allS, getThermalExtraTargets());
         }
         syncDrawer();
       },
@@ -1477,13 +1708,36 @@ const _roadWalkersScratch = [];
             return;
           }
           if (isNearRoofReturn()) { actions.interact(); return; }
-          if (w.seated) { onFoot.standUp(); return; }
+          if (w.seated) { standUpWalker(); return; }
           const carD = Math.hypot(playerSim.pos.x - w.pos.x, playerSim.pos.z - w.pos.z);
           const doorD = nearDoor ? Math.hypot(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
-          const canEnterPlayer = onFoot.canEnter(playerSim, track);
-          if (nearDoor && (doorD < carD - 1.5 || !canEnterPlayer)) { enterDoor(nearDoor); return; }
-          if (canEnterPlayer) {
-            // PROP-091: Smooth 0.35 s door-open boarding transition into vehicle
+          // A21: Unified search across playerSim, promoted, aiFleet, and ambient traffic.cars()
+          _enterCarsScratch.length = 0;
+          const aiE = aiFleet ? aiFleet.getAISims() : [];
+          for (let i = 0; i < aiE.length; i++) if (aiE[i]) _enterCarsScratch.push(aiE[i]);
+          for (let i = 0; i < promoted.length; i++) if (promoted[i] && promoted[i].sim) _enterCarsScratch.push(promoted[i].sim);
+          if (traffic && typeof traffic.cars === 'function') {
+            const tCars = traffic.cars();
+            for (let i = 0; i < tCars.length; i++) {
+              const tc = tCars[i];
+              if (!tc || Math.abs(tc.x - w.pos.x) > 10 || Math.abs(tc.z - w.pos.z) > 10) continue;
+              const ty = track.sampleHeight ? track.sampleHeight(tc.x, tc.z) + 0.65 : w.pos.y;
+              _enterCarsScratch.push({
+                x: tc.x, y: ty, z: tc.z, yaw: tc.yaw || 0,
+                hw: tc.hx || 0.9, hl: tc.hz || 2.2,
+                vx: -Math.sin(tc.yaw || 0) * (tc.speed || 0),
+                vz: -Math.cos(tc.yaw || 0) * (tc.speed || 0),
+                _src: 'traffic', _trafficCar: tc
+              });
+            }
+          }
+          const bestRes = typeof onFoot.findEnterableCar === 'function'
+            ? onFoot.findEnterableCar(playerSim, _enterCarsScratch, track)
+            : (onFoot.canEnter(playerSim, track) ? { car: playerSim, isPlayerCar: true, dist: carD } : null);
+          const bestDist = bestRes && bestRes.car ? bestRes.dist : Infinity;
+          if (nearDoor && (doorD < bestDist - 1.5 || !bestRes || !bestRes.car)) { enterDoor(nearDoor); return; }
+          if (bestRes && bestRes.car && bestRes.isPlayerCar) {
+            // PROP-091: Smooth 0.35 s door-open boarding transition into player vehicle
             const co = Math.cos(playerSim.yaw || 0), sn = Math.sin(playerSim.yaw || 0);
             const hw = ((playerSim.spec && playerSim.spec.halfWidth) || 0.9) + 0.5;
             const lx = playerSim.pos.x - co * hw, lz = playerSim.pos.z + sn * hw;
@@ -1491,26 +1745,64 @@ const _roadWalkersScratch = [];
             const useL = Math.hypot(w.pos.x - lx, w.pos.z - lz) <= Math.hypot(w.pos.x - rx, w.pos.z - rz);
             boardingTarget = { x: useL ? lx : rx, z: useL ? lz : rz, yaw: playerSim.yaw || 0, side: useL ? -1 : 1 };
             boardingStart.x = w.pos.x; boardingStart.z = w.pos.z;
-            boardingT = 0.35;
+            boardingT = FOOT_CAM_BLEND_DUR;
             _doorAnimSide = useL ? -1 : 1;
             _doorAnimTimer = 0.42;
             if (audio && audio.playDoorFoley) audio.playDoorFoley('car_open');
             return;
           }
-          // PROP-64: Check any nearby stopped AI/promoted vehicle as well
-          _enterCarsScratch.length = 0;
-          const aiE = aiFleet ? aiFleet.getAISims() : [];
-          for (let i = 0; i < aiE.length; i++) if (aiE[i]) _enterCarsScratch.push(aiE[i]);
-          for (let i = 0; i < promoted.length; i++) if (promoted[i] && promoted[i].sim) _enterCarsScratch.push(promoted[i].sim);
-          const altRes = typeof onFoot.findEnterableCar === 'function' ? onFoot.findEnterableCar(null, _enterCarsScratch, track) : null;
-          if (altRes && altRes.car) {
-            const ac = altRes.car;
+          if (bestRes && bestRes.car) {
+            // A21: Cleanly detach/relocate target AI, promoted, or traffic vehicle before transferring pose/chassis/color
+            const ac = bestRes.car;
             const acx = ac.pos ? ac.pos.x : ac.x;
             const acy = ac.pos ? ac.pos.y : (ac.y || 0);
             const acz = ac.pos ? ac.pos.z : ac.z;
-            playerSim.reset({ x: acx, y: acy, z: acz, yaw: ac.yaw || 0 });
+            const acYaw = ac.yaw || 0;
+            let nextSpecKey = (ac.spec && ac.spec.key) || ac.specKey || null;
+            let nextColor = null;
+            let srcLabel = 'VEHICLE';
+            let handled = false;
+            for (let i = 0; i < promoted.length; i++) {
+              if (promoted[i] && promoted[i].sim === ac) {
+                nextColor = promoted[i].color != null ? promoted[i].color : null;
+                releasePromoted(promoted.splice(i, 1)[0]);
+                srcLabel = 'TRAFFIC VEHICLE';
+                handled = true;
+                break;
+              }
+            }
+            if (!handled && ac._src === 'traffic') {
+              _claimedTrafficPose = { x: acx, z: acz, expires: simClockSec + 0.6 };
+              srcLabel = 'TRAFFIC VEHICLE';
+              handled = true;
+            }
+            if (!handled && aiFleet && typeof aiFleet.getVehicles === 'function') {
+              const fleetList = aiFleet.getVehicles();
+              for (let i = 0; i < fleetList.length; i++) {
+                if (fleetList[i] && fleetList[i].sim === ac) {
+                  const away = (track && track.respawnPoint)
+                    ? track.respawnPoint(acx + 120, acz + 120)
+                    : { x: acx + 90, y: acy + 0.5, z: acz + 90, yaw: acYaw };
+                  ac.reset({ x: away.x, y: away.y || (acy + 0.5), z: away.z, yaw: away.yaw || 0 });
+                  srcLabel = 'AI VEHICLE';
+                  handled = true;
+                  break;
+                }
+              }
+            }
+            if (nextSpecKey && nextSpecKey !== playerSpecKey && root.VehicleModels && root.VehicleModels.VEHICLE_SPECS[nextSpecKey]) {
+              spawnPlayer(nextSpecKey, true);
+            }
+            if (nextColor != null && playerVis && playerVis.setPaintColor) {
+              playerVis.setPaintColor(nextColor);
+            }
+            playerSim.reset({ x: acx, y: acy, z: acz, yaw: acYaw });
+            if (audio && audio.playDoorFoley) audio.playDoorFoley('car_close');
             leaveOnFoot();
             flashFade();
+            footNoticeText = 'ENTERED ' + srcLabel;
+            footNoticeTimer = 2.2;
+            showSubtitle('ENTERED ' + srcLabel, 2.2, false);
             return;
           }
           const reach = ((playerSim.spec && playerSim.spec.halfLength) || 2.2) + 1.6;
@@ -1557,7 +1849,7 @@ const _roadWalkersScratch = [];
           footCamYaw = playerSim.yaw;
           footCamPitch = 0.2;
           footCamFromPos.copy(pipe.camera.position);
-          footCamBlendT = 0.35;
+          footCamBlendT = FOOT_CAM_BLEND_DUR;
           _doorAnimSide = onFoot.state.exitSide || -1;
           _doorAnimTimer = 0.48;
           if (audio && audio.playDoorFoley) audio.playDoorFoley('car_open');
@@ -1778,7 +2070,7 @@ const _roadWalkersScratch = [];
         },
         onTogglePhoto: function () {
           unlockAudio();
-          if (survivalPhotoMgr) survivalPhotoMgr.togglePhotoMode(pipe.camera, canvas);
+          if (survivalPhotoMgr) survivalPhotoMgr.togglePhotoMode(pipe.camera, canvas, getPhotoModeBounds());
         }
       });
       syncDrawer();
@@ -2354,7 +2646,8 @@ const _roadWalkersScratch = [];
 
     function updateInteriorCamera(dt) {
       const w = onFoot.state;
-      const yawRate = ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 1.9 - gpInput.camX * 2.4;
+      // A23: Decouple KeyE from camera yaw so [E] interact never jerks camera right
+      const yawRate = (keys.KeyQ ? 1 : 0) * 1.9 - gpInput.camX * 2.4;
       const pitchRate = gpInput.camY * 1.5;
       if (Math.abs(yawRate) > 0.001 || Math.abs(pitchRate) > 0.001) {
         lastCamInputSec = simClockSec;
@@ -2418,7 +2711,8 @@ const _roadWalkersScratch = [];
     function updateFootCamera(dt) {
       const w = onFoot.state;
       if (interior) { updateInteriorCamera(dt); return; }
-      const yawRate = ((keys.KeyQ ? 1 : 0) - (keys.KeyE ? 1 : 0)) * 1.9 - gpInput.camX * 2.4;
+      // A23: Decouple KeyE from camera yaw so [E] interact never jerks camera right
+      const yawRate = (keys.KeyQ ? 1 : 0) * 1.9 - gpInput.camX * 2.4;
       const pitchRate = gpInput.camY * 1.5;
       if (Math.abs(yawRate) > 0.001 || Math.abs(pitchRate) > 0.001) {
         lastCamInputSec = simClockSec;
@@ -2466,9 +2760,9 @@ const _roadWalkersScratch = [];
       }
       if (footCamBlendT > 0) {
         footCamBlendT = Math.max(0, footCamBlendT - dt);
-        const u = 1 - footCamBlendT / 0.28;
-        const s = u * u * (3 - 2 * u);
-        _camCurrent.lerpVectors(footCamFromPos, _camCurrent, s);
+        const raw = clamp(1 - footCamBlendT / FOOT_CAM_BLEND_DUR, 0, 1);
+        const u = raw * raw * (3 - 2 * raw);
+        _camCurrent.lerpVectors(footCamFromPos, _camCurrent, u);
       }
       pipe.camera.position.copy(_camCurrent);
       if (pipe.camera.up && pipe.camera.up.set) pipe.camera.up.set(0, 1, 0);
@@ -2647,6 +2941,7 @@ const _roadWalkersScratch = [];
     const _freeCamFwd = new THREE.Vector3();
     function frame(now) {
       requestAnimationFrame(frame);
+      const frameStartMs = performance.now();
       const rawDt = (now - lastTs) * 0.001;
       lastTs = now;
       const clampedDt = Math.min(Math.max(rawDt, 0), 0.05);
@@ -2659,7 +2954,7 @@ const _roadWalkersScratch = [];
       pollGamepad(clampedDt);
 
       if (survivalPhotoMgr && survivalPhotoMgr.photo.active) {
-        survivalPhotoMgr.updatePhotoCamera(clampedDt, keys, pipe.camera, canvas);
+        survivalPhotoMgr.updatePhotoCamera(clampedDt, keys, pipe.camera, canvas, getPhotoModeBounds());
         // PROP-29: Camera-guided shadow focus & chunk streamer in Photo Mode
         pipe.camera.getWorldDirection(_freeCamFwd);
         const pFx = pipe.camera.position.x + _freeCamFwd.x * 25;
@@ -2736,7 +3031,13 @@ const _roadWalkersScratch = [];
 
       const focus = proofShotActive ? pipe.camera.position : (interior ? interior.door : onFoot.state.active ? onFoot.state.pos : playerSim.pos);
       const focusYaw = onFoot.state.active ? onFoot.state.yaw : playerSim.yaw;
-      if (track.update) track.update(focus.x, focus.z, focusYaw, clampedDt);
+      const frameWorkMs = Math.max(performance.now() - frameStartMs, _lastFrameWorkMs);
+      if (track.update) track.update(focus.x, focus.z, focusYaw, simDt, frameWorkMs);
+      const curNightFactor = getExteriorNightFactor();
+      if (!interior && track && track.mats) {
+        if (typeof track.mats.updateWater === 'function') track.mats.updateWater(simDt, true);
+        if (typeof track.mats.setNightFactor === 'function') track.mats.setNightFactor(curNightFactor);
+      }
       if (track.isOutOfBounds && !interior) {
         // in the sea or past the ridge for a second: back onto the nearest road (driving or on foot)
         const oobPos = onFoot.state.active ? onFoot.state.pos : playerSim.pos;
@@ -2778,11 +3079,16 @@ const _roadWalkersScratch = [];
         _aiSimsScratch.push(promoted[i].sim);
       }
       const aiSims = _aiSimsScratch;
-      playerSim.step(simDt, controls, track, aiSims);
+      // A16: Step player without duplicate pair collision pass; resolveVehiclePairs runs once symmetrically below
+      playerSim.step(simDt, controls, track, null);
       if (aiFleet && !interior) aiFleet.stepAll(simDt, playerSim, track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null);
       pipe.camera.getWorldDirection(_camFwd);
+      pipe.camera.updateMatrixWorld();
+      _projScreenScratch.multiplyMatrices(pipe.camera.projectionMatrix, pipe.camera.matrixWorldInverse);
+      _frustumScratch.setFromProjectionMatrix(_projScreenScratch);
       _viewDirScratch.x = _camFwd.x;
       _viewDirScratch.z = _camFwd.z;
+      _viewDirScratch.frustum = _frustumScratch;
       if (promoted.length && !interior) {
         // Crashed traffic coasts initially; if still drivable after 3.5 s stopped/slow, resumes AI road driving (TRF-01)
         const groundApi = track && track.region && track.region.ground;
@@ -2830,7 +3136,7 @@ const _roadWalkersScratch = [];
                 steer = clamp(-err * 1.4, -1, 1);
               }
             }
-            // Brake if player or another vehicle is directly ahead
+            // Brake if player or another vehicle is directly ahead, plus A14 traffic.queryForwardHazards
             let blockedAhead = false;
             for (let j = -1; j < aiSims.length; j++) {
               const other = j < 0 ? playerSim : aiSims[j];
@@ -2840,6 +3146,15 @@ const _roadWalkersScratch = [];
               const along = dx * fx + dz * fz;
               const lat = Math.abs(dx * fz - dz * fx);
               if (along > 0 && along < 12 && lat < 2.5) { blockedAhead = true; break; }
+            }
+            if (!blockedAhead && traffic && typeof traffic.queryForwardHazards === 'function') {
+              _hazardCtxScratch.track = track;
+              _hazardCtxScratch.walkers = roadWalkers;
+              _hazardCtxScratch.traffic = traffic;
+              const haz = traffic.queryForwardHazards(ps.pos.x, ps.pos.z, ps.yaw || 0, spd, _hazardCtxScratch);
+              if (haz && (haz.stopForSignal || haz.walkerAhead || haz.gap < 10.5)) {
+                blockedAhead = true;
+              }
             }
             if (entry.reverseSec > 0) {
               entry.reverseSec = Math.max(0, entry.reverseSec - simDt);
@@ -2877,13 +3192,16 @@ const _roadWalkersScratch = [];
             inp.handbrake = moving ? 0 : 1;
           }
 
-          _promotedOthersScratch.length = 0;
-          _promotedOthersScratch.push(playerSim);
-          for (let j = 0; j < aiSims.length; j++) {
-            if (aiSims[j] !== ps) _promotedOthersScratch.push(aiSims[j]);
-          }
-          ps.step(simDt, inp, track, _promotedOthersScratch);
+          // A16: Step promoted sim without duplicate pair collision pass; resolveVehiclePairs runs once below
+          ps.step(simDt, inp, track, null);
           const distToFocus = Math.hypot(ps.pos.x - focus.x, ps.pos.z - focus.z);
+          // A14: Reabsorb recovered promoted car back into ambient kinematic traffic once > 35 m away
+          if (entry.recoverMode && !isDisabled && distToFocus > 35 && traffic && typeof traffic.reabsorbPromotedCar === 'function') {
+            if (traffic.reabsorbPromotedCar(ps, entry.color)) {
+              releasePromoted(promoted.splice(i, 1)[0]);
+              continue;
+            }
+          }
           const toCamX = ps.pos.x - pipe.camera.position.x;
           const toCamZ = ps.pos.z - pipe.camera.position.z;
           const behindCam = (toCamX * _camFwd.x + toCamZ * _camFwd.z) < -0.2 * distToFocus;
@@ -2896,15 +3214,66 @@ const _roadWalkersScratch = [];
           }
         }
       }
+      // A16: Symmetric single-phase pairwise vehicle collision resolution
+      _allSimsScratch.length = 0;
+      if (playerSim) _allSimsScratch.push(playerSim);
+      for (let i = 0; i < aiFleetSims.length; i++) _allSimsScratch.push(aiFleetSims[i]);
+      for (let i = 0; i < promoted.length; i++) _allSimsScratch.push(promoted[i].sim);
+      if (root.VehiclePhysics && root.VehiclePhysics.VehicleSim && typeof root.VehiclePhysics.VehicleSim.resolveVehiclePairs === 'function') {
+        root.VehiclePhysics.VehicleSim.resolveVehiclePairs(_allSimsScratch);
+      }
+
       _trafficOtherSimsScratch.length = 0;
       for (let i = 0; i < aiFleetSims.length; i++) _trafficOtherSimsScratch.push(aiFleetSims[i]);
       for (let i = 0; i < promoted.length; i++) _trafficOtherSimsScratch.push(promoted[i].sim);
+
+      // A13: Populate preallocated _worldEventsScratch and pass as 8th arg to traffic.update
+      _worldEventsScratch.horns.length = 0;
+      _worldEventsScratch.sirens.length = 0;
+      _worldEventsScratch.crashes.length = 0;
+      _worldEventsScratch.frustum = _frustumScratch;
+      _worldEventsScratch.horn = hornTimer > 0 ? _hornPos : null;
+      _worldEventsScratch.crash = crashTimer > 0 ? _crashPos : null;
+      _worldEventsScratch.siren = null;
+      if (hornTimer > 0) _worldEventsScratch.horns.push(_hornPos);
+      if (crashTimer > 0) _worldEventsScratch.crashes.push(_crashPos);
+      if (!interior && aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleetSims.length > 0) {
+        let bestPol = null, bestPolD = 140;
+        for (let i = 0; i < aiFleetSims.length; i++) {
+          const ps = aiFleetSims[i];
+          if (!ps || ps.engineSeized || !ps.pos) continue;
+          const d = Math.hypot(ps.pos.x - focus.x, ps.pos.z - focus.z);
+          if (d < bestPolD) { bestPolD = d; bestPol = ps; }
+        }
+        if (bestPol) {
+          _sirenEvtScratch.x = bestPol.pos.x;
+          _sirenEvtScratch.z = bestPol.pos.z;
+          _worldEventsScratch.siren = _sirenEvtScratch;
+          _worldEventsScratch.sirens.push(_sirenEvtScratch);
+          if (traffic && typeof traffic.notifySiren === 'function') {
+            traffic.notifySiren(bestPol.pos.x, bestPol.pos.z, bestPol.yaw || 0, Math.hypot((bestPol.vel && bestPol.vel.x) || 0, (bestPol.vel && bestPol.vel.z) || 0), true);
+          }
+        }
+      }
+
       let sharedSigTime = null;
       let trafficHorn = null;
       if (traffic) {
-        traffic.update(focus.x, focus.z, simDt, playerSim, _trafficOtherSimsScratch, roadWalkers, _viewDirScratch);
+        traffic.update(focus.x, focus.z, simDt, playerSim, _trafficOtherSimsScratch, roadWalkers, _viewDirScratch, _worldEventsScratch);
         if (traffic.getSimTime) sharedSigTime = traffic.getSimTime();
-        if (traffic.consumeHorn) trafficHorn = traffic.consumeHorn();
+        if (traffic.consumeHorn) {
+          trafficHorn = traffic.consumeHorn();
+          if (trafficHorn && !interior && audio && typeof audio.playTrafficHorn === 'function') {
+            const hdx = trafficHorn.x - focus.x, hdz = trafficHorn.z - focus.z;
+            const hDist = Math.hypot(hdx, hdz);
+            if (hDist < 85) {
+              _camRightScratch.set(1, 0, 0).applyQuaternion(pipe.camera.quaternion);
+              const hPan = clamp((hdx * _camRightScratch.x + hdz * _camRightScratch.z) / Math.max(1, hDist), -1, 1);
+              const hPitch = 0.88 + ((Math.abs(Math.floor(trafficHorn.x * 7 + trafficHorn.z * 13)) % 7) * 0.04);
+              audio.playTrafficHorn(hDist, hPan, hPitch);
+            }
+          }
+        }
       }
       if (sharedSigTime != null) {
         if (track.setSignalTime) track.setSignalTime(sharedSigTime);
@@ -2931,6 +3300,10 @@ const _roadWalkersScratch = [];
             pushWheel(c.x, c.z, c.yaw, c.hx, c.hz, -Math.sin(c.yaw) * c.speed, -Math.cos(c.yaw) * c.speed, false);
           }
         }
+        const emsPedCol = (ems && typeof ems.getVehicleCollider === 'function') ? ems.getVehicleCollider() : null;
+        if (emsPedCol) {
+          pushWheel(emsPedCol.x, emsPedCol.z, emsPedCol.yaw, emsPedCol.hw, emsPedCol.hl, emsPedCol.vx, emsPedCol.vz, false);
+        }
         hornTimer = Math.max(0, hornTimer - simDt);
         crashTimer = Math.max(0, crashTimer - simDt);
         if (keys.KeyY && !onFoot.state.active && playerSim && hornTimer <= 0.18) actions.honk();
@@ -2949,7 +3322,12 @@ const _roadWalkersScratch = [];
             continue;
           }
           if (ev.type === 'emergency_call') {
+            if (ems && typeof ems.dispatch === 'function') ems.dispatch(ev.x, ev.z, ev.victimId);
             showSubtitle('WITNESS CALLED 911 — EMERGENCY SERVICES DISPATCHED', 3.4, true);
+            continue;
+          }
+          if (ev.type === 'wanted_alert') {
+            showSubtitle('WITNESS ALERTED POLICE — HEAT LEVEL RISING', 3.4, true);
             continue;
           }
           if (ev.type === 'splash') {
@@ -2974,12 +3352,25 @@ const _roadWalkersScratch = [];
           }
         }
       }
+      if (ems && !interior && typeof ems.update === 'function') {
+        ems.update(simDt, focus.x, focus.z, _pedEnv);
+      }
+      const emsCol = (ems && typeof ems.getVehicleCollider === 'function') ? ems.getVehicleCollider() : null;
+      // A24: Query track.doorsNear ONCE per frame and reuse for minimap + door interaction
+      const frameDoorsNear = (onFoot.state.active && !interior && !activeRoofAccess && track && track.doorsNear)
+        ? track.doorsNear(focus.x, focus.z)
+        : null;
       showClock();
       if (minimap) {
         _minimapExtra.onFoot = !!onFoot.state.active;
         _minimapExtra.hasCar = !!(playerSim && playerSim.pos);
         if (_minimapExtra.hasCar) { _minimapExtra.carX = playerSim.pos.x; _minimapExtra.carZ = playerSim.pos.z; }
-        _minimapExtra.doors = (onFoot.state.active && !interior && track && track.doorsNear) ? track.doorsNear(focus.x, focus.z) : null;
+        _minimapExtra.doors = frameDoorsNear;
+        _minimapExtra.interior = interior || null;
+        _minimapExtra.traffic = (traffic && typeof traffic.cars === 'function') ? traffic.cars() : null;
+        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleet.getAISims) ? aiFleet.getAISims() : null;
+        if (emsCol) { _emsMiniArr[0] = emsCol; _minimapExtra.ems = _emsMiniArr; }
+        else { _minimapExtra.ems = _emptyArr; }
         minimap.update(focus.x, focus.z, focusYaw, _minimapExtra);
       }
       if (onFoot.state.active && footMove) {
@@ -3004,6 +3395,9 @@ const _roadWalkersScratch = [];
               const ty = (typeof c.y === 'number') ? c.y : (track && track.getGroundInfo ? track.getGroundInfo(c.x, c.z).height : focus.y);
               pushBump(c.x, ty, c.z, c.yaw, c.hx, c.hz, c.h || 1.45, -Math.sin(c.yaw) * c.speed, -Math.cos(c.yaw) * c.speed);
             }
+          }
+          if (emsCol && Math.abs(emsCol.x - focus.x) <= 12 && Math.abs(emsCol.z - focus.z) <= 12) {
+            pushBump(emsCol.x, emsCol.y, emsCol.z, emsCol.yaw, emsCol.hw, emsCol.hl, 2.25, emsCol.vx, emsCol.vz);
           }
         }
         // PROP-091: Smooth 0.35 s door-open boarding animation into vehicle
@@ -3044,14 +3438,30 @@ const _roadWalkersScratch = [];
             audio.playFootstep(footSurf, onFoot.state.speed > 3.2);
           }
         }
+        // A22: Auto-exit roof access if player falls > 4.0 m below the roof deck
+        if (activeRoofAccess && !interior) {
+          const deckY = activeRoofAccess.deckY != null ? activeRoofAccess.deckY : activeRoofAccess.roofY;
+          if (onFoot.state.pos.y < deckY - 4.0) {
+            binocularsZoomed = false;
+            clearRoofAccess();
+          }
+        }
         const lookYaw = footFirstPerson ? footCamYaw : onFoot.state.yaw;
         const doorCols = (!interior && !activeRoofAccess && track) ? (typeof track.collidersNear === 'function' ? track.collidersNear(focus.x, focus.z) : track.colliders) : null;
-        nearDoor = (!interior && !activeRoofAccess && track.doorsNear) ? doorNear(track.doorsNear(focus.x, focus.z), focus.x, focus.z, lookYaw, 1.85, doorCols, onFoot.state.pos.y) : null;
+        nearDoor = frameDoorsNear ? doorNear(frameDoorsNear, focus.x, focus.z, lookYaw, 1.85, doorCols, onFoot.state.pos.y) : null;
         nearBench = (!interior && !activeRoofAccess && !onFoot.state.seated) ? findNearestBench(focus.x, focus.z) : null;
         nearInteriorProp = interior ? findNearestInteriorProp() : null;
+        nearRoofProp = (activeRoofAccess && !interior) ? findNearestRoofProp() : null;
         if (interior) {
-          if (interior.setExteriorNight) interior.setExteriorNight(getExteriorNightFactor());
-          if (interior.updateWindowParallax) interior.updateWindowParallax(pipe.camera.position);
+          if (interior.setExteriorNight) interior.setExteriorNight(curNightFactor, gameMinute);
+          if (interior.updateWindowParallax) interior.updateWindowParallax(pipe.camera.position, gameMinute, curNightFactor);
+          if (typeof interior.updateOccupants === 'function') {
+            const occRes = interior.updateOccupants(simDt, onFoot.state.pos);
+            if (occRes && occRes.playerPush) {
+              onFoot.state.pos.x += occRes.playerPush.x || 0;
+              onFoot.state.pos.z += occRes.playerPush.z || 0;
+            }
+          }
         }
         if (keeperBody && interior && interior.keeper) {
           const wPos = onFoot.state.pos;
@@ -3147,6 +3557,7 @@ const _roadWalkersScratch = [];
             _walkerRagdollMod.ragdollTime = Math.max(0, 2.2 - w.down);
             _walkerRagdollMod.airborne = false;
             _walkerRagdollMod.idleTime = simClockSec;
+            _walkerRagdollMod.faceExpr = (w && typeof w.faceExpr === 'number') ? w.faceExpr : 2;
             walkerBody.pose(0, 0, _walkerRagdollMod);
           } else if (walkerFallBlend > 0.001) {
             walkerFallBlend = Math.max(0, walkerFallBlend - simDt * 3.2);
@@ -3157,18 +3568,23 @@ const _roadWalkersScratch = [];
             _walkerRagdollMod.ragdollTime = 0;
             _walkerRagdollMod.airborne = false;
             _walkerRagdollMod.idleTime = simClockSec;
+            _walkerRagdollMod.faceExpr = (w && typeof w.faceExpr === 'number') ? w.faceExpr : 2;
             walkerBody.pose(w.phase, onFoot.gait() * (1 - walkerFallBlend), _walkerRagdollMod);
           } else {
             walkerBody.root.rotation.set(0, w.yaw, 0);
             if (walkerBody.setFallPitch) walkerBody.setFallPitch(0, 0);
-            // PROP-20 / PROP-090: Forward rainPose, stagger, tired, umbrella, sit, and lookYaw
+            // PROP-20 / PROP-090 / A07: Forward rainPose, umbrella, flashlight, faceExpr, stagger, tired, sit, lookYaw
+            const isRainingNow = !!(_pedEnv.rain || currentWeatherId === 'rain');
+            const isNightNow = curNightFactor > 0.55;
             _walkerPoseMod.airborne = !!(w && w.airborne);
             _walkerPoseMod.idleTime = simClockSec;
-            _walkerPoseMod.rainPose = (!interior && _pedEnv.rain) ? 1 : 0;
+            _walkerPoseMod.rainPose = (!interior && isRainingNow) ? 1 : 0;
             _walkerPoseMod.stagger = (w && w.staggerT > 0) ? Math.min(1, w.staggerT * 1.5) : 0;
             _walkerPoseMod.tired = (w && typeof w.stamina === 'number' && w.stamina < 0.25) ? (1 - w.stamina / 0.25) : 0;
             _walkerPoseMod.lookYaw = (w && typeof w.lookYaw === 'number') ? w.lookYaw : 0;
-            _walkerPoseMod.umbrella = (w && w.umbrella) ? 1 : 0;
+            _walkerPoseMod.umbrella = (!interior && (isRainingNow || (w && w.umbrella))) ? 1 : 0;
+            _walkerPoseMod.flashlight = (!interior && isNightNow) ? 1 : 0;
+            _walkerPoseMod.faceExpr = (w && typeof w.faceExpr === 'number') ? w.faceExpr : 0;
             _walkerPoseMod.sit = (w && w.seated) ? 1 : 0;
             walkerBody.pose(w.phase, onFoot.gait(), _walkerPoseMod);
           }
@@ -3340,17 +3756,35 @@ const _roadWalkersScratch = [];
           _audioRealismScratch.nitroActive = !!pTel.nitroActive;
           audio.updateRealismLoops(_audioRealismScratch);
         }
+        if (audio.setIndoor) {
+          audio.setIndoor(Boolean(interior));
+        }
         if (audio.setPoliceSiren) {
           const isPolice = !interior && !!(aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiSims.length > 0);
           let minPolDist = 999;
+          let nearestPol = null;
           if (isPolice) {
             for (let i = 0; i < aiSims.length; i++) {
               if (aiSims[i].engineSeized) continue;
-              const d = Math.hypot(aiSims[i].pos.x - playerSim.pos.x, aiSims[i].pos.z - playerSim.pos.z);
-              if (d < minPolDist) minPolDist = d;
+              const d = Math.hypot(aiSims[i].pos.x - focus.x, aiSims[i].pos.z - focus.z);
+              if (d < minPolDist) { minPolDist = d; nearestPol = aiSims[i]; }
             }
           }
-          audio.setPoliceSiren(isPolice && minPolDist < 140, minPolDist);
+          if (isPolice && nearestPol && minPolDist < 140) {
+            const pdx = nearestPol.pos.x - focus.x;
+            const pdz = nearestPol.pos.z - focus.z;
+            const invD = 1 / Math.max(1, minPolDist);
+            _camRightScratch.set(1, 0, 0).applyQuaternion(pipe.camera.quaternion);
+            const pan = clamp((pdx * _camRightScratch.x + pdz * _camRightScratch.z) * invD, -1, 1);
+            const lvx = onFoot.state.active ? (onFoot.state.vel.x || 0) : ((playerSim && playerSim.vel && playerSim.vel.x) || 0);
+            const lvz = onFoot.state.active ? (onFoot.state.vel.z || 0) : ((playerSim && playerSim.vel && playerSim.vel.z) || 0);
+            const pvx = (nearestPol.vel && nearestPol.vel.x) || 0;
+            const pvz = (nearestPol.vel && nearestPol.vel.z) || 0;
+            const relSpeed = ((lvx - pvx) * pdx + (lvz - pvz) * pdz) * invD;
+            audio.setPoliceSiren(true, minPolDist, pan, relSpeed);
+          } else {
+            audio.setPoliceSiren(false, 999, 0, 0);
+          }
         }
       }
       if (weather) weather.update(clampedDt, pTel.speedKmh);
@@ -3388,8 +3822,11 @@ const _roadWalkersScratch = [];
             + (atExit ? ' | [E] LEAVE' : ''));
         } else if (isNearRoofReturn()) {
           setText(statusBanner, '[E] ROOF ACCESS — RETURN TO TOWER');
+        } else if (nearRoofProp) {
+          setText(statusBanner, '[E] ' + (nearRoofProp.label || nearRoofProp.type.toUpperCase()));
         } else if (nearDoor) {
           const sched = getDoorScheduleInfo(nearDoor, typeof gameMinute === 'number' ? gameMinute : 720);
+          nearDoor._cachedSched = sched;
           setText(statusBanner, sched.open ? ('[E] ENTER — ' + (nearDoor.label || 'BUILDING') + ' (OPEN)') : sched.closedPrompt);
         } else if (nearBench) {
           setText(statusBanner, '[E] SIT ON BENCH (+30 MIN & REST)');
@@ -3400,14 +3837,16 @@ const _roadWalkersScratch = [];
           setText(statusBanner, 'ON FOOT' + hpTag + ' | WASD WALK | [SPACE] JUMP/MANTLE | [E] INTERACT | [C] CAM');
         }
       }
-      // PROP-092: Project compact world-space diegetic prompt over nearest interactable
+      // PROP-092 / A24: Project compact world-space diegetic prompt over nearest interactable (reuse cached schedule)
+      const nearDoorSched = nearDoor ? (nearDoor._cachedSched || getDoorScheduleInfo(nearDoor, typeof gameMinute === 'number' ? gameMinute : 720)) : null;
+      if (nearDoor) nearDoor._cachedSched = null;
       if (onFoot.state.active && !proofShotActive && onFoot.state.down <= 0 && !onFoot.state.seated) {
         const w = onFoot.state;
         if (interior) {
           const atExit = interior.kind !== 'panoramic_office' && Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.85;
           const atElev = nearElevator();
           const atKeeper = isNearKeeper();
-          if (atExit) setDiegeticPrompt(interior.exit.x, interior.floorY + 1.55, interior.exit.z, '[E] EXIT TO STREET', false);
+          if (atExit) setDiegeticPrompt(interior.exit.x, interior.floorY + 1.55, interior.exit.z, '[E] ' + t('minimap', 'exitTag', 'EXIT') + ' TO STREET', false);
           else if (atElev) setDiegeticPrompt(atElev.x, interior.floorY + 1.65, atElev.z, '[E] ' + (atElev.label || 'ELEVATOR'), false);
           else if (atKeeper && interior.keeper) setDiegeticPrompt(interior.keeper.x, interior.floorY + 1.95, interior.keeper.z, '[E] ' + interior.keeper.role + (interior.keeper.service === 'heal' ? ' — HEAL' : interior.keeper.service === 'repair' ? ' — REPAIR' : ' — TALK'), false);
           else if (nearInteriorProp) setDiegeticPrompt(nearInteriorProp.x, interior.floorY + 1.35, nearInteriorProp.z, '[E] ' + nearInteriorProp.label, false);
@@ -3415,9 +3854,10 @@ const _roadWalkersScratch = [];
         } else if (isNearRoofReturn()) {
           const ed = activeRoofAccess.exitDoor;
           setDiegeticPrompt(ed.x, ed.y + 1.7, ed.z, '[E] ROOF ACCESS — RETURN', false);
-        } else if (nearDoor) {
-          const sched = getDoorScheduleInfo(nearDoor, typeof gameMinute === 'number' ? gameMinute : 720);
-          setDiegeticPrompt(nearDoor.x, w.pos.y + 1.85, nearDoor.z, sched.open ? ('[E] ENTER — ' + (nearDoor.label || 'DOOR') + ' (OPEN)') : sched.closedPrompt, !sched.open);
+        } else if (nearRoofProp) {
+          setDiegeticPrompt(nearRoofProp.x, (activeRoofAccess ? activeRoofAccess.roofY : w.pos.y) + 1.45, nearRoofProp.z, '[E] ' + (nearRoofProp.label || nearRoofProp.type.toUpperCase()), false);
+        } else if (nearDoor && nearDoorSched) {
+          setDiegeticPrompt(nearDoor.x, w.pos.y + 1.85, nearDoor.z, nearDoorSched.open ? ('[E] ENTER — ' + (nearDoor.label || 'DOOR') + ' (OPEN)') : nearDoorSched.closedPrompt, !nearDoorSched.open);
         } else if (onFoot.canEnter(playerSim, track)) {
           setDiegeticPrompt(playerSim.pos.x, playerSim.pos.y + 1.65, playerSim.pos.z, '[F] DRIVE', false);
         } else if (nearBench) {
@@ -3454,6 +3894,9 @@ const _roadWalkersScratch = [];
         );
         const ckThermal = Boolean(crashCamThermal && crashCamThermal.isThermalActive());
         _cockpitDataScratch.thermalActive = ckThermal;
+        if (typeof cockpit.setCameraOffsets === 'function') {
+          cockpit.setCameraOffsets({ hoodYawOffset, hoodPitchOffset, camShake });
+        }
         cockpit.update(
           clampedDt,
           playerSpecKey,
@@ -3494,6 +3937,7 @@ const _roadWalkersScratch = [];
         pipe.updateSunShadow(fx, fy, fz);
       }
       pipe.renderer.render(pipe.scene, pipe.camera);
+      _lastFrameWorkMs = performance.now() - frameStartMs;
     }
     if (import.meta.env.DEV) window.__FORGE_PROOF__ = {
       getShots: function () {
@@ -3587,6 +4031,8 @@ const _roadWalkersScratch = [];
       getInterior: function () { return interior; },
       getNearDoor: function () { return nearDoor; },
       getPeople: function () { return people; },
+      getEms: function () { return ems; },
+      getEconomy: function () { return playerEconomy; },
       get interior() { return interior; },
       get onFoot() { return onFoot; },
       get traffic() { return traffic; },

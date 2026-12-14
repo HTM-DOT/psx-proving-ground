@@ -174,6 +174,7 @@ import { clamp } from '../shared/math.js';
         '  vAlpha = aAlpha;',
         '  vec4 mvPosition = modelViewMatrix * instanceMatrix * vec4(position, 1.0);',
         '  gl_Position = projectionMatrix * mvPosition;',
+        '  gl_Position.z -= 0.00035 * gl_Position.w;',
         '  #include <fog_vertex>',
         '}'
       ].join('\n'),
@@ -199,8 +200,8 @@ import { clamp } from '../shared/math.js';
       transparent: true,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -4
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -6
     });
 
     const decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_DECALS);
