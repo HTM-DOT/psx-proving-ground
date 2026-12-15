@@ -84,7 +84,12 @@ const BARKS = {
   cops: ['Police? Some lunatic attacked me!', 'Yes, officer, he is still here!', 'I need the police, now!'],
   driver_angry: ['Are you blind?! Look at my car!', 'Get out here, you maniac!', 'You are paying for that!', 'Learn to drive!'],
   driver_scared: ['Somebody help!', 'He hit me on purpose!', 'I am calling the cops!'],
+  officer: ['Police! Stop right there!', 'Freeze!', 'On the ground, now!', 'Hands where I can see them!'],
 };
+
+// Officers who get out of a cruiser to chase a suspect on foot
+const OFFICER_RUN = 4.9; // a touch slower than the player's sprint, faster than walking
+const OFFICER_LOOK = { shirt: 0x1f2d4d, pants: 0x161b26 };
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qSlope = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color(), _up = new THREE.Vector3(0, 1, 0), _sn = new THREE.Vector3();
@@ -589,6 +594,7 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'cops') { pool = BARKS.cops; bubbleCat = 'call'; bubbleMood = 'call'; }
     else if (kind === 'driver_angry') { pool = BARKS.driver_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'driver_scared') { pool = BARKS.driver_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
+    else if (kind === 'officer') { pool = BARKS.officer; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'call') { pool = BARKS.witness; bubbleCat = 'call'; bubbleMood = 'call'; }
@@ -798,7 +804,7 @@ export function createPedestrians(region, scene, opts = {}) {
       alertness: 0,
       _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, urgent: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
       startleT: 0, evadeT: 0, evadeVx: 0, evadeVz: 0,
-      shoveCount: 0, shoveDecay: 0, shoveX: 0, shoveZ: 0, confrontT: 0, shoveBackCd: 0, copCallT: 0,
+      shoveCount: 0, shoveDecay: 0, shoveX: 0, shoveZ: 0, confrontT: 0, shoveBackCd: 0, copCallT: 0, officer: false, officerT: 0, officerLostT: 0, grabCd: 0,
       panic: 0, dodge: 0, wait: 0, rainPose: 0, umbrellaBlend: 0,
       witnessState: '', witnessTarget: null, witnessT: 0, witnessCooldown: 0,
       witnessCallElapsed: 0, witnessCallSent: false,
@@ -1979,6 +1985,51 @@ export function createPedestrians(region, scene, opts = {}) {
       a.persistentPair = false;
     }
     if (a.standBlend > 0) a.standBlend = Math.max(0, a.standBlend - dt / 0.45);
+
+    // A police officer out of a cruiser runs the player down and makes the arrest; nothing else
+    // (gunfire, a shove, a crowd panicking) makes them run away.
+    if (a.officer && a.down <= 0 && !isProneImmobile(a.state) && a.fadeDir >= 0 && a.hp > 0) {
+      if (a.fadeDir > 0) { a.fade = Math.min(1, a.fade + dt / (a.fadeDur || DOOR_FADE_SEC)); if (a.fade >= 1) a.fadeDir = 0; }
+      a.panic = 0; a.fleeT = 0; a.confrontT = 0; a._threat.active = false; a.evadeT = 0;
+      a.officerT -= dt;
+      a.officerLostT = walker ? 0 : a.officerLostT + dt;
+      const odx = walker ? walker.x - a.x : 0, odz = walker ? walker.z - a.z : 0, od = hypot2(odx, odz);
+      if (a.officerT <= 0 || a.officerLostT > 3 || (walker && od > 70)) {
+        // gives up and goes back to the car
+        a.officer = false; a.fadeDir = -1; a.fadeDur = 0.6;
+        return;
+      }
+      a.grabCd = Math.max(0, a.grabCd - dt);
+      if (walker && od > 1e-3) {
+        let dy = Math.atan2(-odx, -odz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        a.yaw += dy * Math.min(1, dt * 10);
+        a.headTargetYaw = 0; a.headHoldT = 0.3;
+        if (od > 0.95) {
+          const step = Math.min(od - 0.85, OFFICER_RUN * dt);
+          const ux = odx / od, uz = odz / od;
+          const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
+          a.x = cRes.x; a.z = cRes.z;
+          a.speed = OFFICER_RUN;
+          a.phase += dt * 9;
+          if (a.grabCd <= 0 && od < 12) { a.grabCd = 3.5; emitBark(a, 'officer', true); }
+        }
+        if (od <= 1.3) {
+          if (od <= 0.95) a.speed = 0;
+          if (a.grabCd <= 0 || a.grabCd > 0.5) {
+            a.grabCd = 0.5;
+            events.push({ type: 'officer_grab', x: a.x, z: a.z, attackerId: a.res.id });
+          }
+        }
+      } else {
+        a.speed = Math.max(0, a.speed - dt * 6);
+      }
+      settle(a);
+      const oGi = ground.getGroundInfo(a.x, a.z);
+      a.gy = Math.max(WATER_DRY_FLOOR, oGi.height);
+      a.y = a.gy;
+      a.onRoad = oGi.surface === 'asphalt';
+      return;
+    }
 
     if (a._threat.active) {
       a.reactDelay -= dt;
@@ -4059,7 +4110,45 @@ export function createPedestrians(region, scene, opts = {}) {
     return null;
   }
 
+  /**
+   * An officer gets out of a stopped cruiser at (x, z) to chase the player on foot. Borrows a
+   * resident who is out of view (as spawnDriver does) and puts them in uniform.
+   */
+  function spawnOfficer(x, z, yaw, side) {
+    if (live.size >= MAX_LIVE + 6) return null;
+    let pool = candidates;
+    if (!pool || pool.length === 0) pool = residentsNear(region, x, z, HOME_RADIUS, homes);
+    const m = lastGameMinute;
+    const sd = side < 0 ? -1 : 1;
+    for (const res of pool) {
+      if (live.has(res.id)) continue;
+      const rec = residentHealth.get(res.id);
+      if (rec && (rec.permanentDead || isProneImmobile(rec.state))) continue;
+      const sch = schedule(res, lastEvalDay);
+      const st = stateAt(sch.acts, m);
+      if (st.k === 0 || st.walked === Infinity) continue;
+      const a = spawn(res, sch, st.k, st.walked, null);
+      if (!a) continue;
+      if (a.mode !== 'walk') { releaseSeat(a); continue; }
+      const sx = -Math.cos(yaw) * sd, sz = Math.sin(yaw) * sd; // the side the officer gets out on
+      a.x = x + sx * 1.4; a.z = z + sz * 1.4;
+      const gi = ground.getGroundInfo(a.x, a.z);
+      if (isWater(gi)) continue;
+      a.gy = gi.height; a.y = a.gy;
+      a.yaw = Math.atan2(-sx, -sz);
+      a.isDriver = true;
+      a.officer = true;
+      a.officerT = 40; a.officerLostT = 0; a.grabCd = 0;
+      a.look = Object.assign({}, a.look, OFFICER_LOOK);
+      a.fade = 0.25; a.fadeDir = 1; a.fadeDur = 0.35;
+      live.set(res.id, a);
+      return a;
+    }
+    return null;
+  }
+
   return {
+    spawnOfficer,
     spawnDriver,
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
@@ -4266,7 +4355,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const out = [];
       for (const a of live.values()) {
         if (a.gone) continue;
-        out.push({ id: a.res && a.res.id, x: a.x, z: a.z, isDriver: !!a.isDriver, waiting: (a.wait || 0) > 0.1, fleeing: (a.fleeT || 0) > 0, confront: (a.confrontT || 0) > 0 });
+        out.push({ id: a.res && a.res.id, x: a.x, z: a.z, isDriver: !!a.isDriver, waiting: (a.wait || 0) > 0.1, fleeing: (a.fleeT || 0) > 0, confront: (a.confrontT || 0) > 0, officer: !!a.officer });
       }
       return out;
     },

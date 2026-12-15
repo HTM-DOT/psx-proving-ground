@@ -867,9 +867,54 @@ import './game/survival_and_photomode.js';
     let _bustedReleaseTimer = 0;
     let _nearGarageBayPrompt = false;
 
+    // Who the police are after: the player's car, or the player themself once they are on foot
+    // (the empty car stays where it is; the units come for the person, not the parked car).
+    const _footHeatTarget = { pos: null, vel: null, yaw: 0, spec: { halfWidth: 0.35, halfLength: 0.35 }, onFoot: true, car: null };
+    function heatTarget() {
+      if (onFoot && onFoot.state && onFoot.state.active && onFoot.state.pos && onFoot.state.vel) {
+        _footHeatTarget.pos = onFoot.state.pos;
+        _footHeatTarget.vel = onFoot.state.vel;
+        _footHeatTarget.yaw = onFoot.state.yaw || 0;
+        _footHeatTarget.car = playerSim;
+        return _footHeatTarget;
+      }
+      return playerSim;
+    }
+
+    // Officers on foot: when the player is out of the car and a cruiser has stopped near them, the
+    // officers get out and run after them (two at three stars or more).
+    let _officerDeployed = new WeakSet();
+    const _officers = [];
+    function deployOfficers() {
+      if (!aiFleet || !people || typeof people.spawnOfficer !== 'function') return;
+      const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
+      const wanted = !!(hs && hs.heatLevel > 0);
+      for (let i = _officers.length - 1; i >= 0; i--) {
+        const o = _officers[i];
+        if (!o || o.gone || !o.officer) { _officers.splice(i, 1); continue; }
+        if (!wanted) o.officerT = 0; // the chase is over: they head back
+      }
+      if (!wanted) { _officerDeployed = new WeakSet(); return; }
+      if (!onFoot.state.active || interior || _officers.length >= 4) return;
+      const w = onFoot.state.pos;
+      const sims = aiFleet.getAISims();
+      for (let i = 0; i < sims.length; i++) {
+        const s = sims[i];
+        if (!s || !s.pos || _officerDeployed.has(s) || s.engineSeized) continue;
+        if (hypot2(s.vel.x, s.vel.z) > 2.0 || hypot2(s.pos.x - w.x, s.pos.z - w.z) > 35) continue;
+        _officerDeployed.add(s);
+        const n = hs.heatLevel >= 3 ? 2 : 1;
+        for (let k = 0; k < n && _officers.length < 4; k++) {
+          const o = people.spawnOfficer(s.pos.x, s.pos.z, s.yaw || 0, k === 0 ? 1 : -1);
+          if (o) _officers.push(o);
+        }
+        return; // one cruiser per frame
+      }
+    }
+
     function escalateHeat(points, reason, where) {
       if (aiFleet && typeof aiFleet.addHeat === 'function' && playerSim) {
-        aiFleet.addHeat(points, reason, playerSim, where);
+        aiFleet.addHeat(points, reason, heatTarget(), where);
       }
     }
 
@@ -897,7 +942,7 @@ import './game/survival_and_photomode.js';
       const list = traffic.cars();
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
-        if (c.police && aiFleet.patrolCanSee(c.x, c.z, c.yaw, playerSim, track)) return c;
+        if (c.police && aiFleet.patrolCanSee(c.x, c.z, c.yaw, heatTarget(), track)) return c;
       }
       return null;
     }
@@ -917,7 +962,7 @@ import './game/survival_and_photomode.js';
       // a crash only counts when a cruiser saw it (or has you in sight right now); smashing into
       // things while hiding no longer resets the escape timer or adds stars out of nowhere
       const inSightNow = hs && hs.heatLevel > 0 && hs.seen;
-      const seen = inSightNow || (typeof aiFleet.policeCanSee === 'function' && aiFleet.policeCanSee(playerSim, track));
+      const seen = inSightNow || (typeof aiFleet.policeCanSee === 'function' && aiFleet.policeCanSee(heatTarget(), track));
       if (seen) { escalateHeat(points, reason); return; }
       // GTA-style: a patrol car driving by saw it. Its officers call it in and come after you.
       const witness = trafficPatrolWitness();
@@ -940,9 +985,10 @@ import './game/survival_and_photomode.js';
       const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
       if (!hs || hs.heatLevel <= 0 || aiFleet.getCount() >= hs.heatLevel + 2) return;
       const list = traffic.cars();
+      const tp = heatTarget().pos;
       for (let i = 0; i < list.length; i++) {
         const c = list[i];
-        if (!c.police || hypot2(c.x - playerSim.pos.x, c.z - playerSim.pos.z) > 140) continue;
+        if (!c.police || hypot2(c.x - tp.x, c.z - tp.z) > 140) continue;
         trafficPatrolJoinsChase(c.id);
         return;
       }
@@ -966,7 +1012,9 @@ import './game/survival_and_photomode.js';
       else if (baseEv === 'heat_cooled') msg = t('police.evadingSub') || 'OUT OF SIGHT — STAY LOW TO ESCAPE';
       else if (baseEv === 'spotted') msg = t('police.spotted') || 'DISPATCH: SUSPECT SPOTTED — ALL UNITS CLOSE IN';
       else if (baseEv === 'busted') {
-        msg = t('police.bustedSub') || 'BUSTED — VEHICLE IMPOUNDED';
+        msg = onFoot.state.active
+          ? (t('police.bustedFootSub') || 'BUSTED — YOU WERE ARRESTED')
+          : (t('police.bustedSub') || 'BUSTED — VEHICLE IMPOUNDED');
         if (aiFleet && typeof aiFleet.clearHeat === 'function') aiFleet.clearHeat();
         _bustedReleaseTimer = 1.4;
       }
@@ -3633,7 +3681,10 @@ import './game/survival_and_photomode.js';
       if (aiFleet && typeof aiFleet.setRetireHandoff === 'function') {
         aiFleet.setRetireHandoff(traffic && typeof traffic.reabsorbPromotedCar === 'function' ? _retireToTraffic : null);
       }
-      if (aiFleet && !interior) aiFleet.stepAll(simDt, playerSim, track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
+      // on foot, the parked car is just another car the units steer around
+      if (onFoot.state.active && playerSim) _promotedSimsScratch.push(playerSim);
+      if (aiFleet && !interior) aiFleet.stepAll(simDt, heatTarget(), track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
+      if (aiFleet && !interior) deployOfficers();
       if (aiFleet && typeof aiFleet.consumeDispatchEvent === 'function') {
         const dispatchEv = aiFleet.consumeDispatchEvent();
         if (dispatchEv) handlePoliceDispatchEvent(dispatchEv);
@@ -3977,6 +4028,11 @@ import './game/survival_and_photomode.js';
             continue;
           }
           // shoved twice, a scared passer-by calls the police on the player (one star, search starts there)
+          // an officer on foot caught up with the player: arrested
+          if (ev.type === 'officer_grab') {
+            if (onFoot.state.active && aiFleet && typeof aiFleet.arrest === 'function' && aiFleet.arrest()) handlePoliceDispatchEvent('busted');
+            continue;
+          }
           if (ev.type === 'driver_bang') {
             if (!onFoot.state.active && playerSim) { camShake = Math.max(camShake, 0.08); if (audio && audio.playBodyImpact) audio.playBodyImpact(0.18); }
             continue;

@@ -2146,8 +2146,9 @@ import { getLaneOffset } from '../world/open/roads.js';
 
         // The player has stopped (or is crawling): pull up beside them and hold, which is what lets
         // an arrest happen, instead of ramming a parked car at full throttle.
+        // A player on foot is never rammed: the units pull up next to them the same way.
         const pSpdNow = playerSim.vel ? hypot2(playerSim.vel.x, playerSim.vel.z) : 0;
-        if (pSpdNow < 3.5 && distP < 45) {
+        if ((pSpdNow < 3.5 && distP < 45) || (playerSim.onFoot && distP < 90)) {
           // the closest unit pulls up right beside the player; the others park behind it
           const rank = uIdx === heat._nearestIdx ? 0 : 1 + (uIdx % 3);
           const back = 1.0 + rank * 5.0;
@@ -2158,12 +2159,25 @@ import { getLaneOffset } from '../world/open/roads.js';
           if (distP < BUSTED_PROX_DIST - 1.0 || dStop < 2.5) {
             return setInput(0, 1, navA.steer, spd < 1 ? 1 : 0);
           }
-          const wantSpd = clamp(dStop * 0.55, 2.5, 13);
+          let wantSpd = playerSim.onFoot ? clamp(dStop * 0.4, 2.5, 13) : clamp(dStop * 0.55, 2.5, 13);
           const avoidA = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
+          // the suspect's empty car is in the way: slow down and go round it instead of shoving it
+          let carSteer = 0;
+          const pc = playerSim.onFoot ? playerSim.car : null;
+          if (pc && pc.pos) {
+            const ufx = -Math.sin(sim.yaw || 0), ufz = -Math.cos(sim.yaw || 0);
+            const cdx = pc.pos.x - sim.pos.x, cdz = pc.pos.z - sim.pos.z;
+            const along = cdx * ufx + cdz * ufz;
+            const lat = cdx * -ufz + cdz * ufx; // >0 on the right
+            if (along > 0 && along < 8 + spd * 1.6 && Math.abs(lat) < 3.4) {
+              carSteer = (lat >= 0 ? -1 : 1) * clamp(1.15 - Math.abs(lat) / 3.4, 0.35, 1);
+              wantSpd = Math.min(wantSpd, clamp(along * 0.5, 2.5, 7));
+            }
+          }
           return setInput(
             spd < wantSpd ? clamp((wantSpd - spd) * 0.15 + 0.2, 0.2, 0.75) : 0,
             Math.max(avoidA.brakeFactor, spd > wantSpd + 1 ? clamp((spd - wantSpd) * 0.12, 0.2, 1) : 0),
-            clamp(navA.steer + avoidA.steerDelta * 0.6, -1, 1),
+            clamp(navA.steer + avoidA.steerDelta * 0.6 + carSteer, -1, 1),
             0
           );
         }
@@ -2419,6 +2433,14 @@ import { getLaneOffset } from '../world/open/roads.js';
       getAllSims: getAllSims,
       getHeatState: getHeatState,
       addHeat: addHeat,
+      /** An officer on foot caught the player: the same outcome as being boxed in by cruisers. */
+      arrest: function () {
+        if (heat.heatLevel <= 0 || heat.busted) return false;
+        heat.bustedProgress = 1;
+        heat.busted = true;
+        heat._bustedNotified = true; // the caller shows the arrest itself
+        return true;
+      },
       /** Lets the open world take a unit back into ordinary traffic when a chase ends. */
       setRetireHandoff: function (fn) { retireHandoff = typeof fn === 'function' ? fn : null; },
       /** Can an officer in a car at (x, z) facing yaw see the player? View cone plus walls in between. */

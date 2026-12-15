@@ -283,6 +283,7 @@ export const I18N = {
       spotted: 'DISPATCH: SUSPECT SPOTTED — ALL UNITS CLOSE IN',
       escaped: 'PURSUIT EVADED — HEAT CLEARED',
       bustedSub: 'BUSTED — VEHICLE IMPOUNDED',
+      bustedFootSub: 'BUSTED — YOU WERE ARRESTED',
     },
     mechanical: {
       flatTire: 'FLAT TIRE',
@@ -622,6 +623,7 @@ export const I18N = {
       spotted: 'CENTRAL: SUSPEITO AVISTADO — TODAS AS VIATURAS, CERQUEM',
       escaped: 'PERSEGUICAO DESPISTADA — PROCURA ZERADA',
       bustedSub: 'PRESO — VEICULO APREENDIDO',
+      bustedFootSub: 'PRESO — VOCE FOI DETIDO',
     },
     mechanical: {
       flatTire: 'PNEU FURADO',
