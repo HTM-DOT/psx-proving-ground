@@ -598,7 +598,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     distantRingUniforms.uCenterXZ.value.set(player.x, player.z);
   }
 
-  function update(px, pz, yaw, dt, frameWorkMs) {
+  function update(px, pz, yaw, dt, frameWorkMs, opts) {
     const safeDt = Math.min(0.05, Math.max(0, dt > 0 ? dt : (1 / 60)));
     streamer.update(px, pz, yaw, frameWorkMs);
     syncDistantChunkMask();
@@ -644,7 +644,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
         }
       }
       _siPlayerPos.set(px, ground.groundAt(px, pz), pz);
-      seamlessInteriors.update(safeDt, _siPlayerPos, yaw || 0, null, _nearbyDoorsBuf);
+      seamlessInteriors.update(safeDt, _siPlayerPos, yaw || 0, null, _nearbyDoorsBuf, opts || null);
     }
 
     syncAtmosphere(null);

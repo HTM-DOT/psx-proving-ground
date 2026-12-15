@@ -2944,6 +2944,38 @@ import { clamp, lerp } from '../shared/math.js';
     let customTrimColor = trimColor;
     let customFinish = 'gloss';
     let chassisBendVisual = 0;
+    const tuningVisualState = {
+      engineStage: 0,
+      gripStage: 0,
+      armorStage: 0,
+      suspensionStage: 0
+    };
+    let tuningStanceY = 0;
+
+    // Single reused engine-bay fire glow PointLight (zero per-frame allocation)
+    const fireGlowLight = typeof THREE.PointLight === 'function'
+      ? new THREE.PointLight(0xff6b1a, 0, 12)
+      : null;
+    if (fireGlowLight) {
+      fireGlowLight.name = 'engine_fire_glow_light';
+      fireGlowLight.position.set(0, yBelt + 0.18, -hl * 0.55);
+      fireGlowLight.visible = false;
+      chassisGroup.add(fireGlowLight);
+    }
+
+    function setFireGlow(intensity, timeSec) {
+      if (!fireGlowLight) return;
+      const fi = clamp(intensity || 0, 0, 1);
+      if (fi <= 0.01) {
+        fireGlowLight.intensity = 0;
+        fireGlowLight.visible = false;
+        return;
+      }
+      const t = timeSec || 0;
+      const flicker = 0.78 + Math.sin(t * 27.0) * 0.15 + Math.cos(t * 43.0) * 0.07;
+      fireGlowLight.visible = true;
+      fireGlowLight.intensity = fi * 4.2 * flicker;
+    }
     let isSplitHalf = false;
     let splitRearDebris = null;
 
@@ -3001,9 +3033,18 @@ import { clamp, lerp } from '../shared/math.js';
     function setPaintColor(hex, finish) {
       if (typeof hex === 'number' && Number.isFinite(hex)) {
         customBodyColor = hex;
+      } else if (typeof hex === 'string') {
+        const parsed = parseInt(hex.replace(/^#|^0x/i, ''), 16);
+        if (Number.isFinite(parsed)) customBodyColor = parsed >>> 0;
       }
       if (finish) customFinish = finish;
       applyCurrentPaint();
+    }
+
+    function setBodyColor(hex) {
+      if (hex === null || hex === undefined) return customBodyColor;
+      setPaintColor(hex);
+      return customBodyColor;
     }
 
     function setPoliceMode(enabled) {
@@ -3593,8 +3634,11 @@ import { clamp, lerp } from '../shared/math.js';
       const exHeat = thermalVision
         ? clamp((engineTemp - 40) / 62, 0.28, 1.0)
         : clamp((engineTemp - 92) / 45, 0, 1) * 0.75;
+      const tunedExFloor = (!thermalVision && tuningVisualState.engineStage > 0)
+        ? (0.12 + tuningVisualState.engineStage * 0.14)
+        : 0;
       applyHeatRGB(exhaustMat, exHeat, boost);
-      applyHeatRGB(exhaustTipMat, thermalVision ? clamp(exHeat * 1.08, 0.32, 1.0) : (exHeat * 0.65), boost * 1.15);
+      applyHeatRGB(exhaustTipMat, thermalVision ? clamp(exHeat * 1.08, 0.32, 1.0) : Math.max(exHeat * 0.65, tunedExFloor), boost * 1.15);
 
       // 4 Brake discs & calipers
       let maxBrakeHeat = 0;
@@ -3641,6 +3685,9 @@ import { clamp, lerp } from '../shared/math.js';
       const steerAngle = s.steerAngle !== undefined ? s.steerAngle : 0;
       const coolantTemp = s.coolantTemp !== undefined ? s.coolantTemp : 82;
       const wheelStates = s.wheelStates || null;
+      if (s.fireIntensity !== undefined) {
+        setFireGlow(s.fireIntensity, s.simTime);
+      }
 
       // Spin crankshaft pulley with engine RPM
       if (pulleyGroup) {
@@ -3966,11 +4013,12 @@ import { clamp, lerp } from '../shared/math.js';
     }
     chassisGroup.add(rollcageGroup);
 
+    const spoilerWingMat = trimMat && typeof trimMat.clone === 'function' ? trimMat.clone() : trimMat;
     const spoilerGroup = new THREE.Group();
     spoilerGroup.name = 'garage_spoiler';
     spoilerGroup.visible = false;
     {
-      const wing = new THREE.Mesh(cachedGeo('gar_wing', function () { return new THREE.BoxGeometry(hw * 1.88, 0.07, 0.32); }), trimMat);
+      const wing = new THREE.Mesh(cachedGeo('gar_wing', function () { return new THREE.BoxGeometry(hw * 1.88, 0.07, 0.32); }), spoilerWingMat);
       wing.position.set(0, hh * 0.48, hl - 0.14);
       wing.rotation.x = 0.14;
       spoilerGroup.add(wing);
@@ -3992,6 +4040,38 @@ import { clamp, lerp } from '../shared/math.js';
       if (o.bullbar !== undefined) bullbarGroup.visible = Boolean(o.bullbar);
       if (o.rollcage !== undefined) rollcageGroup.visible = Boolean(o.rollcage);
       if (o.spoiler !== undefined) spoilerGroup.visible = Boolean(o.spoiler);
+    }
+
+    function setTuningVisuals(tuning) {
+      const t = tuning || {};
+      tuningVisualState.engineStage = Number.isFinite(t.engineStage) ? clamp(Math.round(t.engineStage), 0, 3) : 0;
+      tuningVisualState.gripStage = Number.isFinite(t.gripStage) ? clamp(Math.round(t.gripStage), 0, 3) : 0;
+      tuningVisualState.armorStage = Number.isFinite(t.armorStage) ? clamp(Math.round(t.armorStage), 0, 3) : 0;
+      tuningVisualState.suspensionStage = Number.isFinite(t.suspensionStage) ? clamp(Math.round(t.suspensionStage), 0, 2) : 0;
+
+      // Subtle lowered sport stance for upgraded suspension
+      tuningStanceY = -tuningVisualState.suspensionStage * 0.032;
+      chassisGroup.position.y = tuningStanceY;
+
+      // Subtle PSX sport spoiler tint (carbon -> gunmetal -> crimson-trimmed sport wing)
+      if (spoilerWingMat && spoilerWingMat !== trimMat && spoilerWingMat.color && spoilerWingMat.color.setHex) {
+        if (tuningVisualState.gripStage >= 3 || tuningVisualState.engineStage >= 3) {
+          spoilerWingMat.color.setHex(0x3a1818);
+          if (spoilerWingMat.emissive && spoilerWingMat.emissive.setHex) spoilerWingMat.emissive.setHex(0x160505);
+        } else if (tuningVisualState.gripStage >= 1 || tuningVisualState.engineStage >= 2) {
+          spoilerWingMat.color.setHex(0x1e2630);
+          if (spoilerWingMat.emissive && spoilerWingMat.emissive.setHex) spoilerWingMat.emissive.setHex(0x050a12);
+        } else {
+          spoilerWingMat.color.setHex(customTrimColor);
+          if (spoilerWingMat.emissive && spoilerWingMat.emissive.setHex) spoilerWingMat.emissive.setHex(0x000000);
+        }
+      }
+
+      // Subtle PSX warm exhaust tip inner glow for tuned engine stages
+      if (exhaustTipMat && !thermalVision) {
+        const exFloor = tuningVisualState.engineStage > 0 ? (0.12 + tuningVisualState.engineStage * 0.14) : 0;
+        applyHeatRGB(exhaustTipMat, exFloor, 0.85);
+      }
     }
 
     // --- Item 1, 2, 3 Visual Helpers: detachRearAxle, setGlassStage, ejectEngine ---
@@ -4106,7 +4186,8 @@ import { clamp, lerp } from '../shared/math.js';
         radiatorGroup.rotation.set(0, 0, 0);
       }
 
-      // Clear thermal glow
+      // Clear thermal glow & engine fire light
+      setFireGlow(0, 0);
       updateThermalTint({ engineTemp: 75, coolantTemp: 75, oilTemp: 75, brakeTemp: 30 });
 
       // Restore independent glass window panes (D07: preserve cockpit opacity via glassExtRec.origOpacity)
@@ -4147,6 +4228,7 @@ import { clamp, lerp } from '../shared/math.js';
       // Restore chassis bend & split-in-half state
       chassisBendVisual = 0;
       chassisGroup.rotation.set(0, 0, 0);
+      chassisGroup.position.y = tuningStanceY;
       isSplitHalf = false;
       clearSplitRearDebris();
       applyCurrentPaint();
@@ -4247,6 +4329,10 @@ import { clamp, lerp } from '../shared/math.js';
       setXRay: setXRay,
       updateThermalTint: updateThermalTint,
       setPaintColor: setPaintColor,
+      setBodyColor: setBodyColor,
+      setTuningVisuals: setTuningVisuals,
+      setFireGlow: setFireGlow,
+      fireGlowLight: fireGlowLight,
       setPoliceMode: setPoliceMode,
       setThermalVision: setThermalVision,
       setChassisBend: setChassisBend,
@@ -4292,6 +4378,7 @@ import { clamp, lerp } from '../shared/math.js';
       },
       updateDynamicParts: updateDynamicParts,
       resetVisuals: resetVisuals,
+      resetDeformation: resetVisuals,
       dispose: function dispose() {
         clearSplitRearDebris();
         const disposedGeos = new Set();

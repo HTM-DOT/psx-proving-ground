@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import { createCharacterMesh, lookFor } from '../../game/character.js';
+import { getLang } from '../../ui/i18n.js';
 import { createRouter } from './route.js';
 
 // A01 / A02 (P15 / P16): Road-Graph EMS Dispatch Director — procedural PSX ambulance
@@ -48,6 +49,15 @@ function isAsphaltAt(track, x, z) {
   if (!track || typeof track.getGroundInfo !== 'function') return true;
   const gi = track.getGroundInfo(x, z);
   return !!gi && gi.surface === 'asphalt';
+}
+
+function isPortugueseLang() {
+  try {
+    const l = typeof getLang === 'function' ? getLang() : 'en';
+    return typeof l === 'string' && l.toLowerCase().startsWith('pt');
+  } catch (_) {
+    return false;
+  }
 }
 
 function makeMat(opts) {
@@ -225,6 +235,20 @@ export function createEmergencyDirector(opts = {}) {
   let subPhaseTimer = 0;
   let victimLoaded = false;
   let bothDownTimer = 0;
+  let audioSirenOn = false;
+  let policeSirenPriority = false;
+  let policeCautionActive = false;
+  let policeBubbleCooldown = 0;
+  let policeBubbleToggle = 0;
+
+  function syncAudioSiren(wantActive) {
+    const shouldPlay = Boolean(wantActive && !policeSirenPriority);
+    if (shouldPlay === audioSirenOn) return;
+    audioSirenOn = shouldPlay;
+    if (audio && typeof audio.setSiren === 'function') {
+      audio.setSiren(shouldPlay);
+    }
+  }
 
   // Road-graph router (lazily built from track.region.roads if available)
   const roads = track && track.region && track.region.roads ? track.region.roads : null;
@@ -291,9 +315,20 @@ export function createEmergencyDirector(opts = {}) {
   const _colliderOut = {
     x: 0, z: 0, y: 0, yaw: 0, hw: amb.hw, hl: amb.hl, vx: 0, vz: 0, emergency: true,
   };
-  const _sirenSource = { active: false, x: 0, y: 0, z: 0, vx: 0, vz: 0 };
+  const _sirenSource = { active: false, suppressedByPolice: false, priority: 1, x: 0, y: 0, z: 0, vx: 0, vz: 0 };
   const _steerOut = { x: 0, z: 0 };
   const _paramedicColliders = [];
+  const _emsBubbleOpts = {
+    ownerId: 9000,
+    text: '',
+    category: 'panic',
+    mood: 'panic',
+    x: 0,
+    y: 0,
+    z: 0,
+    duration: 2.8,
+    priority: 4,
+  };
 
   function resetParamedics() {
     for (let i = 0; i < medState.length; i++) {
@@ -525,7 +560,7 @@ export function createEmergencyDirector(opts = {}) {
       routeIdx = 0;
       if (ambulanceVis) ambulanceVis.root.visible = false;
       resetParamedics();
-      if (audio && typeof audio.setSiren === 'function') audio.setSiren(false);
+      syncAudioSiren(false);
       return;
     }
 
@@ -573,13 +608,15 @@ export function createEmergencyDirector(opts = {}) {
     subPhaseTimer = 0;
     victimLoaded = false;
     bothDownTimer = 0;
+    policeCautionActive = false;
+    policeBubbleCooldown = 0;
 
     if (ambulanceVis) ambulanceVis.root.visible = true;
     resetParamedics();
     if (people && typeof people.markEmsDispatched === 'function' && currentCall.victimId != null) {
       people.markEmsDispatched(currentCall.victimId);
     }
-    if (audio && typeof audio.setSiren === 'function') audio.setSiren(true);
+    syncAudioSiren(true);
   }
 
   /** Queue or immediately dispatch an ambulance to (x, z) for victimId. */
@@ -840,7 +877,14 @@ export function createEmergencyDirector(opts = {}) {
 
   function update(dt, focusX = 0, focusZ = 0, env = null) {
     events.length = 0;
-    if (state === EMS_STATES.IDLE) return events;
+    const heatLevel = (env && Number.isFinite(env.heatLevel)) ? env.heatLevel : 0;
+    policeSirenPriority = Boolean((env && env.policeSirenActive) || heatLevel >= 1);
+    if (state === EMS_STATES.IDLE) {
+      policeCautionActive = false;
+      syncAudioSiren(false);
+      return events;
+    }
+    syncAudioSiren(sirenActive);
     const stepDt = Math.min(0.1, Math.max(0.001, dt || 0.016));
     stateTimer += stepDt;
 
@@ -854,7 +898,7 @@ export function createEmergencyDirector(opts = {}) {
           stateTimer = 0;
           sirenActive = false;
           planDepartureRoute();
-          if (audio && typeof audio.setSiren === 'function') audio.setSiren(false);
+          syncAudioSiren(false);
           syncVisuals(stepDt, env);
           return events;
         }
@@ -943,6 +987,51 @@ export function createEmergencyDirector(opts = {}) {
     } else if (state === EMS_STATES.TREATING) {
       checkParamedicVehicleHits(stepDt, env);
 
+      // F06: React with cautious/urgent bubbles when treating near a Heat >= 2 police chase
+      const chaseX = (env && Number.isFinite(env.chaseX)) ? env.chaseX : focusX;
+      const chaseZ = (env && Number.isFinite(env.chaseZ)) ? env.chaseZ : focusZ;
+      const cdx = amb.x - chaseX;
+      const cdz = amb.z - chaseZ;
+      policeCautionActive = heatLevel >= 2 && (cdx * cdx + cdz * cdz <= 65 * 65);
+      if (policeCautionActive) {
+        if (policeBubbleCooldown > 0) {
+          policeBubbleCooldown = Math.max(0, policeBubbleCooldown - stepDt);
+        }
+        if (policeBubbleCooldown <= 0) {
+          let chosenIdx = -1;
+          for (let k = 0; k < medState.length; k++) {
+            const idx = (policeBubbleToggle + k) % medState.length;
+            const cand = medState[idx];
+            if (cand.visible && (cand.status === 'active' || cand.status === 'injured')) {
+              chosenIdx = idx;
+              break;
+            }
+          }
+          if (chosenIdx >= 0) {
+            const ms = medState[chosenIdx];
+            const text = isPortugueseLang() ? 'POLÍCIA NA ÁREA!' : 'COPS INCOMING!';
+            const bubbles = (env && env.npcBubbles) || (people && people.bubbles) || null;
+            if (bubbles && typeof bubbles.spawn === 'function') {
+              _emsBubbleOpts.ownerId = 9000 + chosenIdx;
+              _emsBubbleOpts.text = text;
+              _emsBubbleOpts.x = ms.x;
+              _emsBubbleOpts.y = ms.y;
+              _emsBubbleOpts.z = ms.z;
+              bubbles.spawn(_emsBubbleOpts);
+            }
+            events.push({
+              type: 'ems_police_caution',
+              text,
+              heatLevel,
+              x: ms.x,
+              z: ms.z,
+            });
+            policeBubbleToggle ^= 1;
+            policeBubbleCooldown = 6.0;
+          }
+        }
+      }
+
       // Step any downed/dead paramedics physically
       let activeCount = 0;
       for (let i = 0; i < medState.length; i++) {
@@ -964,7 +1053,15 @@ export function createEmergencyDirector(opts = {}) {
         if (bothDownTimer > 7.5 || stateTimer > MAX_TREAT_DURATION) {
           // Abort rescue if both paramedics are incapacitated
           sirenActive = false;
-          if (audio && typeof audio.setSiren === 'function') audio.setSiren(false);
+          syncAudioSiren(false);
+          // C08: Cleanly hide/reset stretcher so it never strands on the road
+          stretcherState.visible = false;
+          stretcherState.hasPatient = false;
+          stretcherState.legsDown = false;
+          if (stretcherVis) {
+            stretcherVis.root.visible = false;
+            stretcherVis.patientGroup.visible = false;
+          }
           state = EMS_STATES.DEPARTING;
           stateTimer = 0;
           planDepartureRoute();
@@ -996,12 +1093,13 @@ export function createEmergencyDirector(opts = {}) {
 
         if (treatSubPhase === 'carry_out') {
           let arrived = true;
+          const carrySpd = policeCautionActive ? 3.0 : 2.55;
           if (m0Active) {
-            const d0 = walkParamedicToward(m0, vicX + cfx * 1.02, vicZ + cfz * 1.02, stepDt, 2.55);
+            const d0 = walkParamedicToward(m0, vicX + cfx * 1.02, vicZ + cfz * 1.02, stepDt, carrySpd);
             if (d0 > 0.32) arrived = false;
           }
           if (m1Active) {
-            const d1 = walkParamedicToward(m1, vicX - cfx * 1.02, vicZ - cfz * 1.02, stepDt, 2.55);
+            const d1 = walkParamedicToward(m1, vicX - cfx * 1.02, vicZ - cfz * 1.02, stepDt, carrySpd);
             if (d1 > 0.32) arrived = false;
           }
           // Position stretcher between active carriers (or carried by solo survivor)
@@ -1070,12 +1168,13 @@ export function createEmergencyDirector(opts = {}) {
         } else if (treatSubPhase === 'carry_back') {
           subPhaseTimer += stepDt;
           let arrived = true;
+          const backSpd = policeCautionActive ? 2.55 : 2.15;
           if (m0Active) {
-            const d0 = walkParamedicToward(m0, rearX - cfx * 1.02, rearZ - cfz * 1.02, stepDt, 2.15);
+            const d0 = walkParamedicToward(m0, rearX - cfx * 1.02, rearZ - cfz * 1.02, stepDt, backSpd);
             if (d0 > 0.35) arrived = false;
           }
           if (m1Active) {
-            const d1 = walkParamedicToward(m1, rearX + cfx * 1.02, rearZ + cfz * 1.02, stepDt, 2.15);
+            const d1 = walkParamedicToward(m1, rearX + cfx * 1.02, rearZ + cfz * 1.02, stepDt, backSpd);
             if (d1 > 0.35) arrived = false;
           }
           const cx = (m0Active && m1Active) ? (m0.x + m1.x) * 0.5 : (m0Active ? m0.x + cfx * 0.9 : m1.x - cfx * 0.9);
@@ -1125,11 +1224,19 @@ export function createEmergencyDirector(opts = {}) {
             stateTimer = 0;
             sirenActive = false;
             planDepartureRoute();
-            if (audio && typeof audio.setSiren === 'function') audio.setSiren(false);
+            syncAudioSiren(false);
           }
         }
       }
     } else if (state === EMS_STATES.DEPARTING) {
+      policeCautionActive = false;
+      // C08: Keep stepping any still-visible downed/dead paramedics so they never freeze mid-air
+      for (let i = 0; i < medState.length; i++) {
+        const ms = medState[i];
+        if (ms.visible && (ms.status === 'downed' || ms.status === 'dead')) {
+          stepDownedParamedic(ms, stepDt);
+        }
+      }
       driveAlongWaypoints(stepDt, MAX_SPEED * 0.9, amb.yaw, false);
 
       const dFocus = Math.hypot(amb.x - focusX, amb.z - focusZ);
@@ -1180,7 +1287,9 @@ export function createEmergencyDirector(opts = {}) {
   }
 
   function getActiveSirenSource() {
-    _sirenSource.active = Boolean(amb.active && sirenActive);
+    _sirenSource.active = Boolean(amb.active && sirenActive && !policeSirenPriority);
+    _sirenSource.suppressedByPolice = Boolean(amb.active && sirenActive && policeSirenPriority);
+    _sirenSource.priority = 1;
     _sirenSource.x = amb.x;
     _sirenSource.y = amb.y + 2.34;
     _sirenSource.z = amb.z;
@@ -1193,6 +1302,8 @@ export function createEmergencyDirector(opts = {}) {
     return {
       state,
       sirenActive,
+      sirenSuppressedByPolice: Boolean(sirenActive && policeSirenPriority),
+      policeCautionActive,
       treatProgress,
       treatSubPhase,
       activeCalls: (currentCall ? 1 : 0) + callQueue.length,
@@ -1226,6 +1337,8 @@ export function createEmergencyDirector(opts = {}) {
     subPhaseTimer = 0;
     victimLoaded = false;
     bothDownTimer = 0;
+    policeCautionActive = false;
+    policeBubbleCooldown = 0;
     currentCall = null;
     callQueue.length = 0;
     routePts = [];
@@ -1236,7 +1349,7 @@ export function createEmergencyDirector(opts = {}) {
     amb.vz = 0;
     if (ambulanceVis) ambulanceVis.root.visible = false;
     resetParamedics();
-    if (audio && typeof audio.setSiren === 'function') audio.setSiren(false);
+    syncAudioSiren(false);
   }
 
   function dispose() {

@@ -242,18 +242,21 @@ export function createStreamer(region, parent, mats, opts = {}) {
         let doorsByBldg = null;
         if (hasStreetscape) {
           if (!streetscapeCache) streetscapeCache = streetscape(region);
-          const sc = streetscapeCache.chunk(cx, cz);
-          if (sc && sc.doors && sc.doors.length) {
-            doorsByBldg = new Map();
-            for (let di = 0; di < sc.doors.length; di++) {
-              const d = sc.doors[di];
-              if (d.building) doorsByBldg.set(d.building, d.u || 0);
+          if (!streetscapeCache?.doorByBuilding) {
+            const sc = streetscapeCache && streetscapeCache.chunk(cx, cz);
+            if (sc && sc.doors && sc.doors.length) {
+              doorsByBldg = new Map();
+              for (let di = 0; di < sc.doors.length; di++) {
+                const d = sc.doors[di];
+                if (d.building) doorsByBldg.set(d.building, d);
+              }
             }
           }
         }
         for (let i = 0; i < c.buildings.length; i++) {
           const b = c.buildings[i];
-          const doorU = doorsByBldg && doorsByBldg.has(b) ? doorsByBldg.get(b) : 0;
+          const doorRec = streetscapeCache?.doorByBuilding?.get(b) ?? (doorsByBldg ? doorsByBldg.get(b) : null);
+          const doorU = doorRec ? (doorRec.u || 0) : 0;
           appendBuildingColliders(b, H(b.x, b.z), macro, doorU);
         }
         for (let i = 0; i < c.props.length; i++) {

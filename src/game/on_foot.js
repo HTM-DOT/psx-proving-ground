@@ -198,7 +198,7 @@ export function createOnFoot() {
     [0, 0], [0, 0], [0, 0], [0, 0], [0, 0],
   ];
   const _doorAnchorScratch = { x: 0, z: 0, dist: 0, side: -1 };
-  let _roofCarRef = null;
+  let _roofCarId = null;
   let _roofPrevVx = 0;
   let _roofPrevVz = 0;
   let _lastTrack = null;
@@ -898,14 +898,18 @@ export function createOnFoot() {
             objSupportY = surfTop;
             st.onVehicleRoof = true;
           }
-          // A43/P81: Inherit 1.0 of car horizontal velocity with progressive slip proportional to lateral/braking acceleration
+          // A43/P81 + C07: Inherit 1.0 of car horizontal velocity keyed on stable car.id + car.yawRate
           roofCar = car;
           const cvx = car.vx || 0, cvz = car.vz || 0;
           const carSpd = Math.hypot(cvx, cvz);
-          const ax = (car === _roofCarRef) ? (cvx - _roofPrevVx) / safeDt : 0;
-          const az = (car === _roofCarRef) ? (cvz - _roofPrevVz) / safeDt : 0;
+          const carKey = car.id != null ? car.id : car;
+          const sameRoofCar = (_roofCarId !== null && carKey === _roofCarId);
+          const ax = sameRoofCar ? (cvx - _roofPrevVx) / safeDt : 0;
+          const az = sameRoofCar ? (cvz - _roofPrevVz) / safeDt : 0;
           const accelMag = Math.hypot(ax, az);
-          const yawRate = (car.angVel && Number.isFinite(car.angVel.y)) ? car.angVel.y : 0;
+          const yawRate = Number.isFinite(car.yawRate)
+            ? car.yawRate
+            : ((car.angVel && Number.isFinite(car.angVel.y)) ? car.angVel.y : 0);
           const latAccel = Math.max(accelMag, Math.abs(yawRate) * carSpd);
           const excessAccel = Math.max(0, latAccel - 4.5);
           const inherit = Math.max(0.15, 1.0 - excessAccel * 0.065);
@@ -916,7 +920,7 @@ export function createOnFoot() {
             p.x -= (ax / accelMag) * slide;
             p.z -= (az / accelMag) * slide;
           }
-          _roofCarRef = car;
+          _roofCarId = carKey;
           _roofPrevVx = cvx;
           _roofPrevVz = cvz;
           continue;
@@ -973,7 +977,7 @@ export function createOnFoot() {
       }
     }
     if (!roofCar) {
-      _roofCarRef = null;
+      _roofCarId = null;
       _roofPrevVx = 0;
       _roofPrevVz = 0;
     }
@@ -1072,7 +1076,7 @@ export function createOnFoot() {
     st.lastHitCooldown = 0;
     st.staggerT = 0;
     st.exitRoll = false;
-    _roofCarRef = null;
+    _roofCarId = null;
     _roofPrevVx = 0;
     _roofPrevVz = 0;
     st.vel.x = 0;
@@ -1113,7 +1117,7 @@ export function createOnFoot() {
       st.grounded = true;
       st.airborne = false;
       st.onVehicleRoof = false;
-      _roofCarRef = null;
+      _roofCarId = null;
       _roofPrevVx = 0;
       _roofPrevVz = 0;
       _lastTrack = null;

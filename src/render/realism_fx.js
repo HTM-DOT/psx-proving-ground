@@ -203,7 +203,7 @@ import { clamp } from '../shared/math.js';
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -4,
-      polygonOffsetUnits: -6
+      polygonOffsetUnits: -4
     });
 
     const decalMesh = new THREE.InstancedMesh(decalGeo, decalMat, MAX_DECALS);
@@ -338,6 +338,18 @@ import { clamp } from '../shared/math.js';
       );
     }
 
+    let lastTrack = null;
+
+    function spawnScorchDecal(wx, wy, wz, normal) {
+      const slot = decalCursor;
+      decalCursor = (decalCursor + 1) % MAX_DECALS;
+      writeDecalInstance(
+        slot, wx, wy, wz, Math.random() * Math.PI * 2, 0.028, normal, 3.8, 3.5,
+        0.032, 0.028, 0.026,
+        0.92, 0.5
+      );
+    }
+
     // =========================================================================
     // 3. INSTANCED ENGINE/FUEL FIRE FLAMES POOL (64 -> 1 InstancedMesh)
     // =========================================================================
@@ -384,7 +396,7 @@ import { clamp } from '../shared/math.js';
       f.color = hot ? _flameHot : (Math.random() > 0.35 ? _flameOrange : _flameRed);
     }
 
-    function emitExplosionFireball(wx, wy, wz, particlePool) {
+    function emitExplosionFireball(wx, wy, wz, particlePool, trackOpt) {
       if (particlePool && typeof particlePool.emitExplosionVolumetric === 'function') {
         particlePool.emitExplosionVolumetric(wx, wy, wz);
       } else {
@@ -397,6 +409,11 @@ import { clamp } from '../shared/math.js';
       if (particlePool && particlePool.emitSparkBurst) {
         particlePool.emitSparkBurst(wx, wy + 0.5, wz, 28, 1.0);
       }
+      const trk = trackOpt || lastTrack;
+      const gi = (trk && typeof trk.getGroundInfo === 'function') ? trk.getGroundInfo(wx, wz) : null;
+      const gY = (gi && Number.isFinite(gi.height)) ? gi.height : Math.max(0, wy - 0.5);
+      const lift = (gi && Number.isFinite(gi.roadDecalLift)) ? gi.roadDecalLift : ((trk && Number.isFinite(trk.roadDecalLift)) ? trk.roadDecalLift : 0);
+      spawnScorchDecal(wx, gY + lift, wz, gi ? gi.normal : null);
     }
 
     // =========================================================================
@@ -469,6 +486,7 @@ import { clamp } from '../shared/math.js';
     let scrapeAccum = 0;
 
     function updateVehiclesFX(dt, sims, track, particlePool) {
+      if (track) lastTrack = track;
       skidAccum += dt;
       puddleAccum += dt;
       flameAccum += dt;
@@ -488,19 +506,24 @@ import { clamp } from '../shared/math.js';
         if (!sim || !sim.getTelemetry) continue;
         const tel = sim.getTelemetry();
 
+        const trackDecalLift = (track && Number.isFinite(track.roadDecalLift)) ? track.roadDecalLift : 0;
+
         if (doSkid && tel.wheelSkid && tel.wheelWorldPos && tel.speedKmh > 6) {
           for (let w = 0; w < 4; w++) {
             if (tel.wheelSkid[w] > 0.25 && !(tel.wheelDetached && tel.wheelDetached[w])) {
               const wp = tel.wheelWorldPos[w];
               if (wp && Number.isFinite(wp.x)) {
                 const gi = track && track.getGroundInfo ? track.getGroundInfo(wp.x, wp.z) : null;
-                spawnSkidmark(wp.x, wp.y, wp.z, sim.yaw || 0, tel.surface, tel.tireBlown && tel.tireBlown[w] ? 0.55 : 1.0, gi ? gi.normal : null);
+                const lift = (gi && Number.isFinite(gi.roadDecalLift)) ? gi.roadDecalLift : trackDecalLift;
+                const baseY = (gi && Number.isFinite(gi.height)) ? gi.height : wp.y;
+                spawnSkidmark(wp.x, baseY + lift, wp.z, sim.yaw || 0, tel.surface, tel.tireBlown && tel.tireBlown[w] ? 0.55 : 1.0, gi ? gi.normal : null);
               }
             }
           }
         }
 
-        if (doPuddle && (tel.oilLeak > 0.25 || tel.fuelLeak > 0.25)) {
+        const fuelLeakVal = tel.fuelLeakRate !== undefined ? tel.fuelLeakRate : (tel.fuelLeak || 0);
+        if (doPuddle && (tel.oilLeak > 0.25 || fuelLeakVal > 0.25)) {
           const cy = Math.cos(sim.yaw || 0);
           const sy = Math.sin(sim.yaw || 0);
           const fwdX = -sy, fwdZ = -cy;
@@ -509,17 +532,19 @@ import { clamp } from '../shared/math.js';
             const oz = sim.pos.z + fwdZ * 1.1;
             const ogi = track && track.getGroundInfo ? track.getGroundInfo(ox, oz) : null;
             const oGroundH = ogi ? (ogi.height || 0) : 0;
+            const oLift = (ogi && Number.isFinite(ogi.roadDecalLift)) ? ogi.roadDecalLift : trackDecalLift;
             if (Math.abs(sim.pos.y - oGroundH) < 1.6) {
-              spawnFluidPuddle(ox, oGroundH, oz, 'oil', ogi ? ogi.normal : null);
+              spawnFluidPuddle(ox, oGroundH + oLift, oz, 'oil', ogi ? ogi.normal : null);
             }
           }
-          if (tel.fuelLeak > 0.25) {
+          if (fuelLeakVal > 0.25) {
             const fx = sim.pos.x - fwdX * 1.3;
             const fz = sim.pos.z - fwdZ * 1.3;
             const fgi = track && track.getGroundInfo ? track.getGroundInfo(fx, fz) : null;
             const fGroundH = fgi ? (fgi.height || 0) : 0;
+            const fLift = (fgi && Number.isFinite(fgi.roadDecalLift)) ? fgi.roadDecalLift : trackDecalLift;
             if (Math.abs(sim.pos.y - fGroundH) < 1.6) {
-              spawnFluidPuddle(fx, fGroundH, fz, 'fuel', fgi ? fgi.normal : null);
+              spawnFluidPuddle(fx, fGroundH + fLift, fz, 'fuel', fgi ? fgi.normal : null);
             }
           }
         }
@@ -540,33 +565,74 @@ import { clamp } from '../shared/math.js';
             }
           }
           if (particlePool && particlePool.emit) {
-            particlePool.emit(
-              'darkSmoke',
-              sim.pos.x + fwdX * 1.0 + (Math.random() - 0.5) * 0.6,
-              sim.pos.y + 0.85,
-              sim.pos.z + fwdZ * 1.0 + (Math.random() - 0.5) * 0.6,
-              sim.vel.x * 0.2, 2.1 + tel.fireIntensity * 1.5, sim.vel.z * 0.2,
-              0.55 + tel.fireIntensity * 0.5, 0.95
-            );
+            const smokeCnt = tel.fireIntensity > 0.45 ? 2 : 1;
+            for (let sk = 0; sk < smokeCnt; sk++) {
+              particlePool.emit(
+                'darkSmoke',
+                sim.pos.x + fwdX * (sk === 0 ? 1.05 : -0.6) + (Math.random() - 0.5) * 0.6,
+                sim.pos.y + 0.85,
+                sim.pos.z + fwdZ * (sk === 0 ? 1.05 : -0.6) + (Math.random() - 0.5) * 0.6,
+                sim.vel.x * 0.2, 2.1 + tel.fireIntensity * 1.8, sim.vel.z * 0.2,
+                0.60 + tel.fireIntensity * 0.65, 1.05 + tel.fireIntensity * 0.35
+              );
+            }
           }
         }
 
-        if (doScrape && particlePool && particlePool.emitSparkBurst) {
-          const scrape = Math.max(tel.scrapeIntensity || 0, tel.rimGrindIntensity || 0);
-          if (scrape > 0.12 && tel.scrapePoint) {
-            particlePool.emitSparkBurst(
-              tel.scrapePoint.x,
-              tel.scrapePoint.y + 0.08,
-              tel.scrapePoint.z,
-              Math.round(2 + scrape * 5),
-              clamp(scrape * 0.75, 0.2, 0.85)
-            );
+        if (doScrape && particlePool) {
+          if (particlePool.emitSparkBurst) {
+            const scrape = Math.max(tel.scrapeIntensity || 0, tel.rimGrindIntensity || 0);
+            if (scrape > 0.12 && tel.scrapePoint) {
+              particlePool.emitSparkBurst(
+                tel.scrapePoint.x,
+                tel.scrapePoint.y + 0.08,
+                tel.scrapePoint.z,
+                Math.round(2 + scrape * 5),
+                clamp(scrape * 0.75, 0.2, 0.85)
+              );
+            }
+          }
+          // Continuous bright orange rim-scrape sparks for punctured wheels rolling > 4.5 m/s on asphalt/concrete
+          if (tel.wheelWorldPos && (tel.rimSpark || tel.wheels)) {
+            const svx = sim.vel ? (sim.vel.x || 0) : 0;
+            const svz = sim.vel ? (sim.vel.z || 0) : 0;
+            const spdMs = tel.speedMs || Math.hypot(svx, svz);
+            const invSpd = spdMs > 0.1 ? (1.0 / spdMs) : 0;
+            const backX = -svx * invSpd;
+            const backZ = -svz * invSpd;
+            for (let w = 0; w < 4; w++) {
+              const isRimSparking = (tel.wheels && tel.wheels[w] && tel.wheels[w].rimSpark) || (tel.rimSpark && tel.rimSpark[w]);
+              if (!isRimSparking) continue;
+              const wp = tel.wheelWorldPos[w];
+              if (!wp || !Number.isFinite(wp.x)) continue;
+              const nSparks = spdMs > 14 ? 4 : 3;
+              if (particlePool.emit) {
+                for (let k = 0; k < nSparks; k++) {
+                  const spray = 3.2 + Math.random() * clamp(spdMs * 0.45, 2.5, 8.5);
+                  const sideJitter = (Math.random() - 0.5) * 2.6;
+                  particlePool.emit(
+                    'spark',
+                    wp.x + (Math.random() - 0.5) * 0.14,
+                    wp.y + 0.06,
+                    wp.z + (Math.random() - 0.5) * 0.14,
+                    svx * 0.25 + backX * spray - backZ * sideJitter,
+                    1.2 + Math.random() * 2.8,
+                    svz * 0.25 + backZ * spray + backX * sideJitter,
+                    0.12,
+                    0.22 + Math.random() * 0.22
+                  );
+                }
+              } else if (particlePool.emitSparkBurst) {
+                particlePool.emitSparkBurst(wp.x, wp.y + 0.06, wp.z, nSparks, clamp(spdMs / 22, 0.45, 0.95));
+              }
+            }
           }
         }
       }
     }
 
     function step(dt, track, camera, lightScale) {
+      if (track) lastTrack = track;
       if (lightScale !== undefined) setLightScale(lightScale);
       flushDecalDirtyRanges();
       const g = 14.5;
@@ -693,6 +759,7 @@ import { clamp } from '../shared/math.js';
       spawnGlassShatter: spawnGlassShatter,
       spawnSkidmark: spawnSkidmark,
       spawnFluidPuddle: spawnFluidPuddle,
+      spawnScorchDecal: spawnScorchDecal,
       emitExplosionFireball: emitExplosionFireball,
       spawnWaterSplash: spawnWaterSplash,
       updateVehiclesFX: updateVehiclesFX,

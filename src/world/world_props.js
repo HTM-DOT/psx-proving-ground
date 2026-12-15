@@ -588,6 +588,7 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
         initYaw: yaw,
         active: true,
         broken: false,
+        awake: false,
         mesh: mesh,
         pos: { x: gx, y: gy, z: gz },
         vel: { x: 0, y: 0, z: 0 },
@@ -631,6 +632,9 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
 
     function emitExplosionParticles(x, y, z, particlePool) {
       if (!particlePool) return;
+      if (typeof particlePool.emitExplosionVolumetric === 'function') {
+        particlePool.emitExplosionVolumetric(x, y + 0.5, z, 1.0);
+      }
       if (typeof particlePool.emitSparkBurst === 'function') {
         particlePool.emitSparkBurst(x, y + 0.4, z, 22, 1.0);
       }
@@ -1046,6 +1050,7 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
         } else {
           p.active = true;
           p.broken = false;
+          p.awake = false;
           p.cooldown = 0;
           p.fuseTimer = 0;
           p.pos.x = p.initX;

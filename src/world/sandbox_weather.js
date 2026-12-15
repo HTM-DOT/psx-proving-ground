@@ -166,6 +166,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         lights.hemi.color.setHex(p.hemiSky);
         lights.hemi.groundColor.setHex(p.hemiGround);
         lights.hemi.intensity = p.hemiIntensity;
+        if (scene && scene.userData) scene.userData.baseHemiIntensity = lights.hemi.intensity;
       }
       if (lights && lights.rim) {
         if (p.nightMode) {
@@ -175,6 +176,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
           lights.rim.intensity = 0.20;
           lights.rim.color.setHex(0x7c97b5);
         }
+        if (scene && scene.userData) scene.userData.baseRimIntensity = lights.rim.intensity;
       }
       return effective;
     }
@@ -183,7 +185,11 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     function setIndoorMode(on) {
       const wasIndoor = indoorMode;
       indoorMode = !!on;
-      if (wasIndoor && !indoorMode && current) apply(current.id);
+      if (wasIndoor && !indoorMode && current) {
+        const prevRain = rainActive;
+        apply(current.id);
+        if (prevRain) setRainActive(true);
+      }
     }
 
     function update(_dt, _speedKmh) {
@@ -214,8 +220,8 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     header.className = 'sb-header';
     const title = document.createElement('span');
     title.className = 'sb-title';
-    title.textContent = SB.title || 'SANDBOX MENU [G]';
-    langUpdaters.push(function () { title.textContent = SB.title || 'SANDBOX MENU [G]'; });
+    title.textContent = SB.title || 'SANDBOX MENU [TAB]';
+    langUpdaters.push(function () { title.textContent = SB.title || 'SANDBOX MENU [TAB]'; });
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'sb-close';
@@ -426,7 +432,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     addSection('world', { key: 'secAbs', fallback: 'ABS BRAKES / FLIP' }, 'absEnabled', [
       { key: 'absOn', label: 'ABS ON', value: true },
       { key: 'absOff', label: 'ABS OFF', value: false },
-      { key: 'flipNow', label: 'FLIP [F]', value: 'flip_now' }
+      { key: 'flipNow', label: 'FLIP UPRIGHT', value: 'flip_now' }
     ], function (v) {
       if (v === 'flip_now') {
         if (callbacks.onFlipUpright) callbacks.onFlipUpright();

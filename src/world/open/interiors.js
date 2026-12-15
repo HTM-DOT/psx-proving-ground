@@ -921,7 +921,7 @@ export function buildRoofAccessBox(door, mats, groundY) {
     yaw,
     roofY: roofY + 0.04,
     deckBounds,
-    deckObb: { cx: bx, cz: bz, hx: innerHX, hz: innerHZ, yaw },
+    deckObb: { cx: bx, cz: bz, hx: innerHX, hz: innerHZ, yaw, floorY: roofY + 0.04, minY: roofY + 0.35 },
     spawn: { x: spawnW.x, y: roofY + 0.06, z: spawnW.z, yaw: -Math.PI / 2 + yaw },
     exitDoor,
     interactables,

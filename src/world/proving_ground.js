@@ -163,8 +163,19 @@ import { clamp, smoothstep } from '../shared/math.js';
   }
 
   /**
+   * Visual road/ribbon elevation above analytical sampleHeight(x, z) so decals
+   * (skidmarks, oil/fuel puddles) render cleanly above asphalt/dirt ribbons.
+   */
+  function sampleRoadDecalLift(x, z) {
+    if (distToOuterLoop(x, z) <= LOOP_HALF_WIDTH + 0.5) return 0.075;
+    if (x >= SUSP_X_MIN && x <= SUSP_X_MAX && z >= -58.0 && z <= 58.0) return 0.065;
+    if (Math.abs(x) <= 11.0 && z >= -95.0 && z <= 95.0) return 0.06;
+    return 0.0;
+  }
+
+  /**
    * Pure deterministic ground query (works in pure Node without Three.js).
-   * Returns { height, normal: { x, y, z }, surface, grip, roughness }.
+   * Returns { height, roadDecalLift, normal: { x, y, z }, surface, grip, roughness }.
    */
   function getGroundInfo(x, z) {
     const px = Number.isFinite(x) ? x : 0.0;
@@ -185,6 +196,7 @@ import { clamp, smoothstep } from '../shared/math.js';
     const surf = sampleSurface(px, pz);
     return {
       height: height,
+      roadDecalLift: sampleRoadDecalLift(px, pz),
       normal: {
         x: nx * invLen,
         y: ny * invLen,

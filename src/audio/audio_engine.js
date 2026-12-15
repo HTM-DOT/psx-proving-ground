@@ -138,6 +138,7 @@ import { clamp } from '../shared/math.js';
       this._irLarge = null;
       this.indoorBlend = 0;
       this.indoorRoomType = 'small';
+      this._blendManaged = false;
 
       // A45 / P88: Circular pool of 16 reusable StereoPannerNode + GainNode pairs & listener pose
       this._spatialPool = [];
@@ -437,7 +438,8 @@ import { clamp } from '../shared/math.js';
      * @param {number} blend 0 = outdoors, 1 = indoors
      * @param {'small'|'large'|string} [roomType='small'] 'small' (0.45s diner/shop/house) or 'large' (1.1s warehouse/garage)
      */
-    setIndoorBlend(blend, roomType = 'small') {
+    setIndoorBlend(blend, roomType = 'small', _fromBinary = false) {
+      if (!_fromBinary) this._blendManaged = true;
       const b = clamp(Number.isFinite(blend) ? blend : 0, 0, 1);
       const rtRaw = String(roomType || 'small').toLowerCase();
       const resolvedType = (rtRaw === 'large' || rtRaw === 'warehouse' || rtRaw === 'garage' || rtRaw === 'hall') ? 'large' : 'small';
@@ -474,7 +476,7 @@ import { clamp } from '../shared/math.js';
     }
 
     setIndoor(indoor, roomType) {
-      this.setIndoorBlend(indoor ? 1.0 : 0.0, roomType || this.indoorRoomType || 'small');
+      this.setIndoorBlend(indoor ? 1.0 : 0.0, roomType || this.indoorRoomType || 'small', true);
     }
 
     _createNoiseBuffer() {
@@ -729,7 +731,7 @@ import { clamp } from '../shared/math.js';
       this.spatialAtten = spatialAtten;
       if (typeof telemetry.indoorBlend === 'number') {
         this.setIndoorBlend(telemetry.indoorBlend, telemetry.roomType || this.indoorRoomType);
-      } else if (isIndoor !== this.indoorState) {
+      } else if (!this._blendManaged && isIndoor !== this.indoorState) {
         this.setIndoor(isIndoor, telemetry.roomType);
       }
 
@@ -2039,7 +2041,9 @@ import { clamp } from '../shared/math.js';
         return;
       }
 
-      if (indoor !== this.indoorState) {
+      if (typeof opts.indoorBlend === 'number') {
+        this.setIndoorBlend(opts.indoorBlend, opts.roomType || this.indoorRoomType);
+      } else if (opts.indoorBlend === undefined && !this._blendManaged && indoor !== this.indoorState) {
         this.setIndoor(indoor);
       }
 

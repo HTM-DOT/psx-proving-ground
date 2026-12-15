@@ -117,8 +117,10 @@ import { clamp } from '../shared/math.js';
     };
 
     function saveBest() {
-      if (survival.wave > survival.bestWave) survival.bestWave = survival.wave;
-      if (survival.kills > survival.bestKills) survival.bestKills = survival.kills;
+      let improved = false;
+      if (survival.wave > survival.bestWave) { survival.bestWave = survival.wave; improved = true; }
+      if (survival.kills > survival.bestKills) { survival.bestKills = survival.kills; improved = true; }
+      if (!improved) return;
       try {
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem('psx_pg_survival_best', JSON.stringify({
@@ -150,8 +152,10 @@ import { clamp } from '../shared/math.js';
       if (!survival.active) return survival;
       const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
       if (playerSim && (playerSim.engineSeized || playerSim.exploded)) {
-        survival.gameOver = true;
-        saveBest();
+        if (!survival.gameOver) {
+          survival.gameOver = true;
+          saveBest();
+        }
         return survival;
       }
       survival.timeAlive += stepDt;

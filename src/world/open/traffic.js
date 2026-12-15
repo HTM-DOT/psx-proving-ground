@@ -823,7 +823,11 @@ let _driverGeos = null;
 function getDriverMaterials() {
   if (_driverMats) return _driverMats;
   const p = registry.PSXPipeline;
-  const mk = (hex) => (p && p.makePSXMaterial ? p.makePSXMaterial({ color: hex }) : new THREE.MeshLambertMaterial({ color: hex }));
+  const mk = (hex) => {
+    const m = (p && p.makePSXMaterial ? p.makePSXMaterial({ color: hex }) : new THREE.MeshLambertMaterial({ color: hex }));
+    m.userData = Object.assign(m.userData || {}, { shared: true });
+    return m;
+  };
   _driverMats = {
     jacket: mk(0x232730),
     skin: mk(0xc49474),
@@ -835,13 +839,14 @@ function getDriverMaterials() {
 
 function getDriverGeometries() {
   if (_driverGeos) return _driverGeos;
+  const tag = (g) => { g.userData = Object.assign(g.userData || {}, { shared: true }); return g; };
   _driverGeos = {
-    torso: new THREE.BoxGeometry(0.36, 0.42, 0.22),
-    head: new THREE.BoxGeometry(0.18, 0.21, 0.20),
-    hair: new THREE.BoxGeometry(0.19, 0.07, 0.21),
-    arm: new THREE.BoxGeometry(0.08, 0.08, 0.30),
-    seatBack: new THREE.BoxGeometry(1.18, 0.46, 0.16),
-    dash: new THREE.BoxGeometry(1.26, 0.26, 0.30),
+    torso: tag(new THREE.BoxGeometry(0.36, 0.42, 0.22)),
+    head: tag(new THREE.BoxGeometry(0.18, 0.21, 0.20)),
+    hair: tag(new THREE.BoxGeometry(0.19, 0.07, 0.21)),
+    arm: tag(new THREE.BoxGeometry(0.08, 0.08, 0.30)),
+    seatBack: tag(new THREE.BoxGeometry(1.18, 0.46, 0.16)),
+    dash: tag(new THREE.BoxGeometry(1.26, 0.26, 0.30)),
   };
   return _driverGeos;
 }
@@ -1481,7 +1486,7 @@ export function createTraffic(region, scene, opts) {
         reservedNode: -1, reservedMask: 0,
         x: sx, z: sz, gy: 0, yaw: syaw, prevYaw: syaw, pitch: 0, roll: 0,
         suspPitch: 0, suspRoll: 0,
-        steerAngle: 0, wheelSpin: 0, braking: false, hazardOn: false, hornCooldown: 0,
+        steerAngle: 0, wheelSpin: 0, braking: false, hardBraking: false, hazardOn: false, hornCooldown: 0, playerBlockedTimer: 0, driverBubbleCooldown: 0,
         shape: r < 0.42 ? 0 : r < 0.68 ? 1 : r < 0.84 ? 2 : 3,
         color: COLORS[Math.floor(rng() * COLORS.length)],
         turning: false, turnT: 0, turnLen: 1, turnNode: -1, turnIsStraight: false,
@@ -1506,18 +1511,36 @@ export function createTraffic(region, scene, opts) {
   const obstaclePool = [];
   const _hornScratch = { x: 0, z: 0 };
   let _hornPending = false;
-  function pushObstacle(x, z, r, lat, vx, vz, isWalker = false, isProne = false) {
+  let _activeNpcBubbles = null;
+  let _lastFocusX = 0, _lastFocusZ = 0;
+  function emitDriverBubble(c, category, duration = 2.6) {
+    if (!_activeNpcBubbles || typeof _activeNpcBubbles.spawn !== 'function') return;
+    const dx = c.x - _lastFocusX, dz = c.z - _lastFocusZ;
+    if (dx * dx + dz * dz > 26 * 26) return;
+    _activeNpcBubbles.spawn({
+      ownerId: 900000 + c.id,
+      category,
+      mood: 'panic',
+      x: c.x,
+      y: (c.gy || 0) + 1.15,
+      z: c.z,
+      duration,
+      seed: c.id + Math.floor(simTime),
+    });
+  }
+
+  function pushObstacle(x, z, r, lat, vx, vz, isWalker = false, isProne = false, isPlayer = false) {
     const idx = obstacles.length;
     let o = obstaclePool[idx];
-    if (!o) { o = { x: 0, z: 0, r: 2.3, lat: 2.4, vx: 0, vz: 0, isWalker: false, isProne: false }; obstaclePool[idx] = o; }
-    o.x = x; o.z = z; o.r = r; o.lat = lat; o.vx = vx; o.vz = vz; o.isWalker = isWalker; o.isProne = isProne;
+    if (!o) { o = { x: 0, z: 0, r: 2.3, lat: 2.4, vx: 0, vz: 0, isWalker: false, isProne: false, isPlayer: false }; obstaclePool[idx] = o; }
+    o.x = x; o.z = z; o.r = r; o.lat = lat; o.vx = vx; o.vz = vz; o.isWalker = isWalker; o.isProne = isProne; o.isPlayer = isPlayer;
     obstacles.push(o);
   }
 
-  const _ogRes = { gap: Infinity, speed: 0, r: 2.3, latDelta: 0, obsHalfW: 0.95, isWalker: false, isProne: false };
+  const _ogRes = { gap: Infinity, speed: 0, r: 2.3, latDelta: 0, obsHalfW: 0.95, isWalker: false, isProne: false, isPlayer: false };
   function obstacleGap(c) {
     const fx = -Math.sin(c.yaw), fz = -Math.cos(c.yaw), hz = SHAPES[c.shape].hz;
-    let gap = Infinity, leadSpd = 0, obsR = 2.3, latDelta = 0, obsHalfW = 0.95, isWalker = false, isProne = false;
+    let gap = Infinity, leadSpd = 0, obsR = 2.3, latDelta = 0, obsHalfW = 0.95, isWalker = false, isProne = false, isPlayer = false;
     for (let i = 0; i < obstacles.length; i++) {
       const o = obstacles[i];
       const dx = o.x - c.x, dz = o.z - c.z;
@@ -1533,6 +1556,7 @@ export function createTraffic(region, scene, opts) {
           obsHalfW = o.isWalker ? 0.45 : Math.min(1.15, o.lat * 0.5);
           isWalker = o.isWalker;
           isProne = o.isProne;
+          isPlayer = o.isPlayer;
         }
       }
     }
@@ -1543,6 +1567,7 @@ export function createTraffic(region, scene, opts) {
     _ogRes.obsHalfW = obsHalfW;
     _ogRes.isWalker = isWalker;
     _ogRes.isProne = isProne;
+    _ogRes.isPlayer = isPlayer;
     return _ogRes;
   }
 
@@ -1939,6 +1964,7 @@ export function createTraffic(region, scene, opts) {
     c.prevYaw = c.yaw;
     if (c.laneChangeCooldown > 0) c.laneChangeCooldown -= dt;
     if (c.hornCooldown > 0) c.hornCooldown -= dt;
+    if (c.driverBubbleCooldown > 0) c.driverBubbleCooldown -= dt;
     const cSh = SHAPES[c.shape];
 
     // PROP-038: Post-crash state machine for hit/damaged traffic cars
@@ -2236,7 +2262,7 @@ export function createTraffic(region, scene, opts) {
     }
 
     // Check obstacles ahead (player, AI fleet, promoted cars, parked cars, walkers)
-    let walkerAhead = false, proneAhead = false, obstacleIsClosest = false;
+    let walkerAhead = false, proneAhead = false, obstacleIsClosest = false, playerAhead = false;
     if (obstacles.length) {
       const og = obstacleGap(c);
       const obsLaterallyClear = c.bypassActive && !og.isWalker && og.latDelta > (cSh.hx + og.obsHalfW + 0.30);
@@ -2248,10 +2274,14 @@ export function createTraffic(region, scene, opts) {
         bestBlockerHalfW = og.obsHalfW;
         walkerAhead = og.isWalker;
         proneAhead = og.isProne;
+        playerAhead = og.isPlayer;
         obstacleIsClosest = true;
       }
       if (og.isProne && og.gap < 8.0) c.hazardOn = true;
     }
+
+    // E09: Track intense brake/yield state (yielding to pedestrians or red light)
+    c.hardBraking = waitingAtRedLight || (walkerAhead && bestGap < 11.0);
 
     // Track blocked duration for MOBIL lane change & contraflow bypass (excluding red-light stops)
     const isBlockedByVehicleOrObs = !waitingAtRedLight && !walkerAhead && bestGap < 24 && bestLeadSpd < 1.5;
@@ -2259,6 +2289,22 @@ export function createTraffic(region, scene, opts) {
       c.blockedTimer += dt;
     } else {
       c.blockedTimer = Math.max(0, c.blockedTimer - dt * 2.0);
+    }
+
+    // E09: Annoyed driver honk + 3D bubble when blocked by the player for > 4 s
+    if (playerAhead && !waitingAtRedLight && bestGap < 18 && bestLeadSpd < 1.8 && c.speed < 2.0) {
+      c.playerBlockedTimer = (c.playerBlockedTimer || 0) + dt;
+      if (c.playerBlockedTimer > 4.0 && !(c.driverBubbleCooldown > 0)) {
+        c.driverBubbleCooldown = 8.0 + (c.id % 5) * 1.5;
+        if (!(c.hornCooldown > 0)) {
+          c.hornCooldown = 4.0;
+          _hornScratch.x = c.x; _hornScratch.z = c.z;
+          _hornPending = true;
+        }
+        emitDriverBubble(c, 'driver_blocked', 2.6);
+      }
+    } else {
+      c.playerBlockedTimer = Math.max(0, (c.playerBlockedTimer || 0) - dt * 2.0);
     }
 
     // A11 + A19: Staggered MOBIL lane-change evaluation (4 cohorts -> 15 Hz); preserves prevLaneIndex dual-lane envelope
@@ -2787,7 +2833,7 @@ export function createTraffic(region, scene, opts) {
           }
           const blinkPhase = (Math.floor(simTime * 2.5) & 1) === 0;
           const hazBlink = c.hazardOn && blinkPhase;
-          dynPayload.lightStates.brake = c.braking ? 1 : 0;
+          dynPayload.lightStates.brake = c.hardBraking ? 1.5 : (c.braking ? 1 : 0);
           dynPayload.lightStates.hazard = hazBlink ? 1 : 0;
           dynPayload.lightStates.turnL = (c.turnSignal < 0 && blinkPhase) ? 1 : 0;
           dynPayload.lightStates.turnR = (c.turnSignal > 0 && blinkPhase) ? 1 : 0;
@@ -2805,6 +2851,7 @@ export function createTraffic(region, scene, opts) {
   const _euler = new THREE.Euler(0, 0, 0, 'YXZ'), _we = new THREE.Euler(0, 0, 0, 'YXZ');
   const _p = new THREE.Vector3(), _wp = new THREE.Vector3(), _ws = new THREE.Vector3();
   const _s = new THREE.Vector3(1, 1, 1), _ls = new THREE.Vector3(1, 1, 1), _ss = new THREE.Vector3(1, 1, 1), _c = new THREE.Color();
+  const _brakeHardCol = new THREE.Color(1.5, 0.22, 0.10);
   const _brakeOnCol = new THREE.Color(1.0, 0.12, 0.08);
   const _brakeDimCol = new THREE.Color(0.42, 0.06, 0.05);
   const _hazardOnCol = new THREE.Color(1.0, 0.64, 0.08);
@@ -2864,13 +2911,14 @@ export function createTraffic(region, scene, opts) {
         lightsMesh.setMatrixAt(lightCount, _wm);
         if (brakeMesh) {
           _wp.set(0, sh.tlY, 0);
-          _ls.set(sh.hx, sh.tlH, sh.hz);
+          const glowScale = c.hardBraking ? 1.07 : 1.0;
+          _ls.set(sh.hx * glowScale, sh.tlH * glowScale, sh.hz);
           _wLocal.compose(_wp, _wq, _ls);
           _wm.multiplyMatrices(_m, _wLocal);
           brakeMesh.setMatrixAt(lightCount, _wm);
           const blinkOn = (Math.floor(simTime * 2.5) & 1) === 0;
           const amberFlash = (c.hazardOn || c.turnSignal !== 0) && blinkOn;
-          brakeMesh.setColorAt(lightCount, amberFlash ? _hazardOnCol : (c.braking ? _brakeOnCol : _brakeDimCol));
+          brakeMesh.setColorAt(lightCount, amberFlash ? _hazardOnCol : (c.hardBraking ? _brakeHardCol : (c.braking ? _brakeOnCol : _brakeDimCol)));
         }
         lightCount++;
       }
@@ -2963,6 +3011,9 @@ export function createTraffic(region, scene, opts) {
     lastDt = dt > 0 ? dt : 1 / 60;
 
     // Feed optional worldEvents into the acoustic/event bus
+    _lastFocusX = px;
+    _lastFocusZ = pz;
+    _activeNpcBubbles = (worldEvents && worldEvents.npcBubbles) || opts.npcBubbles || null;
     let frustum = (viewDir && viewDir.frustum) ? viewDir.frustum : null;
     if (worldEvents) {
       if (worldEvents.frustum) frustum = worldEvents.frustum;
@@ -2993,7 +3044,7 @@ export function createTraffic(region, scene, opts) {
       if (s && s.pos) {
         const r = s.spec && s.spec.halfLength ? s.spec.halfLength : 2.3;
         const svx = s.vel ? s.vel.x : 0, svz = s.vel ? s.vel.z : 0;
-        pushObstacle(s.pos.x, s.pos.z, r, 2.4, svx, svz);
+        pushObstacle(s.pos.x, s.pos.z, r, 2.4, svx, svz, false, false, s === playerSim);
       }
     }
     if (walkers) {
@@ -3051,6 +3102,7 @@ export function createTraffic(region, scene, opts) {
       const targetSteer = clamp(yawRate * 0.45, -0.55, 0.55);
       c.steerAngle += (targetSteer - c.steerAngle) * Math.min(1, dt * 10);
       c.braking = (c.acc < -1.5) || (c.speed < c.prevSpeed - 1.5 * dt) || c.speed < 0.45 || c.stop > 0 || c.postCrashState === 'STOPPED_HAZARD';
+      if (c.acc < -4.0 || c.stop > 0) c.hardBraking = true;
 
       // PROP-054: Dynamic suspension pitch (brake dive / accel squat) & roll (cornering lean)
       const longAcc = clamp(c.acc, -12, 6);
@@ -3091,11 +3143,19 @@ export function createTraffic(region, scene, opts) {
               }
               if (cFx * nx + cFz * nz > 0.25) c.speed = Math.min(c.speed, o.speed * 0.5);
               if (oFx * (-nx) + oFz * (-nz) > 0.25) o.speed = Math.min(o.speed, c.speed * 0.5);
-              updateCarSpatialCell(c);
-              updateCarSpatialCell(o);
+              c._dirtyCell = true;
+              o._dirtyCell = true;
             }
           }
         }
+      }
+    }
+    // C04: Deferred spatial cell refresh after MTV loop so swapPopItem never skips colliding cars
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      if (c._dirtyCell) {
+        c._dirtyCell = false;
+        updateCarSpatialCell(c);
       }
     }
 
@@ -3193,6 +3253,15 @@ export function createTraffic(region, scene, opts) {
               c.crashTimer = c.damageLevel >= 0.45 ? 14.0 : 5.5;
             }
             notifyCrash(c.x, c.z);
+            if (hitter === playerSim && !(c.driverBubbleCooldown > 0)) {
+              c.driverBubbleCooldown = 6.5;
+              if (!(c.hornCooldown > 0)) {
+                c.hornCooldown = 3.5;
+                _hornScratch.x = c.x; _hornScratch.z = c.z;
+                _hornPending = true;
+              }
+              emitDriverBubble(c, 'driver_rearend', 2.8);
+            }
           }
         }
       }
@@ -3275,7 +3344,7 @@ export function createTraffic(region, scene, opts) {
       reservedNode: -1, reservedMask: 0,
       x: sx, z: sz, gy: sim.pos.y || 0, yaw: sim.yaw || 0, prevYaw: sim.yaw || 0, pitch: sim.pitch || 0, roll: sim.roll || 0,
       suspPitch: 0, suspRoll: 0,
-      steerAngle: 0, wheelSpin: 0, braking: false, hazardOn: false, hornCooldown: 0,
+      steerAngle: 0, wheelSpin: 0, braking: false, hardBraking: false, hazardOn: false, hornCooldown: 0, playerBlockedTimer: 0, driverBubbleCooldown: 0,
       shape: shapeIdx, color: Number.isFinite(colorHex) ? colorHex : COLORS[nextId % COLORS.length],
       turning: false, turnT: 0, turnLen: 1, turnNode: -1, turnIsStraight: false,
       p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0,
@@ -3438,7 +3507,7 @@ export function createTraffic(region, scene, opts) {
         for (const p of list) {
           if (scene && p.vis && p.vis.root) scene.remove(p.vis.root);
           if (p.vis && typeof p.vis.dispose === 'function') p.vis.dispose();
-          else if (p.vis && p.vis.root) p.vis.root.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+          else if (p.vis && p.vis.root) p.vis.root.traverse((o) => { if (o.geometry && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose(); });
         }
       }
       for (const list of pool) list.length = 0;

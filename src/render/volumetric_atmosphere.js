@@ -694,9 +694,11 @@ export const sharedAtmosphereUniforms = {
       if (lights && lights.hemi) {
         // PROP-38: Keep night hemi bounce readable (never #000000 crush)
         lights.hemi.intensity = lerp(0.56, 0.34, nightK) * (1 - rainK * 0.22);
+        if (scene && scene.userData) scene.userData.baseHemiIntensity = lights.hemi.intensity;
       }
       if (lights && lights.rim) {
         lights.rim.intensity = lerp(0.20, 0.06, nightK);
+        if (scene && scene.userData) scene.userData.baseRimIntensity = lights.rim.intensity;
         if (_cRimDay && _cRimNight) {
           lights.rim.color.copy(_cRimDay).lerp(_cRimNight, nightK);
         }

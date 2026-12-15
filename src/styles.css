@@ -765,3 +765,283 @@ body.psx-open-world .hud-br { display: none; }
 /* ---- photo mode / replay clean capture HUD toggle ([H]) ---- */
 body.psx-photo-hide-hud #hud-root,
 body.psx-photo-hide-hud #psx-touch { display: none; }
+
+/* ---- F08: PSX Wanted Stars HUD & Mechanical Warning Pills ---- */
+#psx-wanted-hud {
+  position: absolute;
+  right: var(--minimap-right);
+  top: calc(var(--minimap-top) + var(--minimap-size) + 26px);
+  width: 136px;
+  height: 46px;
+  pointer-events: none;
+  z-index: 23;
+  display: none;
+}
+#psx-wanted-hud.wanted-active {
+  display: block;
+}
+body.psx-cockpit #psx-wanted-hud {
+  top: auto;
+  bottom: 168px;
+  right: 14px;
+}
+body.psx-touch.psx-cockpit #psx-wanted-hud {
+  bottom: 334px;
+}
+
+#psx-mech-pills {
+  position: absolute;
+  top: 10px;
+  right: 234px;
+  display: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  pointer-events: none;
+  z-index: 23;
+}
+#psx-mech-pills.mech-active {
+  display: flex;
+}
+body:not(.psx-hud-full) #psx-mech-pills {
+  top: 10px;
+  right: 148px;
+}
+body.psx-cockpit #psx-mech-pills {
+  top: 90px;
+  right: 14px;
+}
+body.on-foot #psx-mech-pills {
+  display: none;
+}
+.mech-pill {
+  padding: 2px 7px;
+  font-family: "Courier New", Consolas, monospace;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border-radius: 0;
+  outline: 1px solid #080a0d;
+  box-shadow: 2px 2px 0 #080a0d;
+  text-shadow: 1px 1px 0 #000;
+  white-space: nowrap;
+}
+.mech-pill-tire {
+  background: #2e200a;
+  color: #ffd464;
+  border: 2px solid #f2b42c;
+  border-right-color: #7d5810;
+  border-bottom-color: #4d3408;
+}
+.mech-pill-fuel {
+  background: #331808;
+  color: #ffc278;
+  border: 2px solid #f27c24;
+  border-right-color: #823d0d;
+  border-bottom-color: #522406;
+}
+.mech-pill-fire {
+  background: #42100b;
+  color: #fff2cc;
+  border: 2px solid #ff422e;
+  border-right-color: #8f1b10;
+  border-bottom-color: #5a0e08;
+  animation: psx-mech-blink 0.45s steps(2) infinite;
+}
+@keyframes psx-mech-blink {
+  50% { background: #941c12; border-color: #ffd658; color: #ffffff; }
+}
+
+/* ---- F09: Compact PSX Garage & Tuning Bay Overlay (#psx-garage-menu) ---- */
+#psx-garage-menu {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(372px, 92vw);
+  display: none;
+  flex-direction: column;
+  background: #161a20;
+  border: 2px solid #96a4b4;
+  border-right-color: #2e3640;
+  border-bottom-color: #0e1116;
+  border-radius: 0;
+  outline: 2px solid #080a0d;
+  box-shadow: 5px 5px 0 #080a0d;
+  color: #e8e4d4;
+  font-family: "Courier New", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  z-index: 38;
+}
+#psx-garage-menu.gm-open,
+#psx-garage-menu.open {
+  display: flex;
+}
+#psx-garage-menu .gm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #232a33;
+  border-bottom: 2px solid #090b0d;
+}
+#psx-garage-menu .gm-title {
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f5b832;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-garage-menu .gm-cash {
+  margin-left: auto;
+  padding: 2px 6px;
+  background: #0e1f14;
+  border: 1px solid #4ee078;
+  color: #78ff9c;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-garage-menu .gm-close {
+  padding: 2px 6px;
+  background: #5c1f1a;
+  color: #ffe2dc;
+  border: 1px solid #e05a48;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+#psx-garage-menu .gm-close:hover {
+  background: #7c2820;
+  color: #ffffff;
+}
+#psx-garage-menu .gm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  background: #12161b;
+}
+#psx-garage-menu .gm-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 7px;
+  background: #20262f;
+  color: #ece8da;
+  border: 2px solid #6b7888;
+  border-right-color: #191e24;
+  border-bottom-color: #101318;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: bold;
+  text-align: left;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-garage-menu .gm-btn:hover {
+  background: #2c3542;
+  border-color: #f5b832;
+  color: #fff6d6;
+}
+#psx-garage-menu .gm-btn:active {
+  transform: translate(1px, 1px);
+  background: #3d2c10;
+}
+#psx-garage-menu .gm-btn.gm-maxed {
+  background: #18231b;
+  border-color: #3d754d;
+  color: #84c294;
+}
+#psx-garage-menu .gm-btn.gm-cant-afford {
+  opacity: 0.62;
+  border-color: #5a3a3a;
+}
+#psx-garage-menu .gm-key {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  background: #3a2a0e;
+  border: 1px solid #f5b832;
+  color: #ffe08a;
+  font-size: 9px;
+}
+#psx-garage-menu .gm-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+#psx-garage-menu .gm-label {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#psx-garage-menu .gm-desc {
+  font-size: 8.5px;
+  font-weight: normal;
+  color: #9ba8b8;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#psx-garage-menu .gm-meta {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+#psx-garage-menu .gm-cost {
+  color: #6ef08c;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+#psx-garage-menu .gm-stage {
+  color: #f5b832;
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+}
+#psx-garage-menu .gm-status {
+  min-height: 18px;
+  padding: 4px 8px;
+  background: #0d1216;
+  border-top: 1px solid #2b3440;
+  color: #78ff9c;
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-garage-menu .gm-status.gm-err {
+  color: #ff7a6b;
+}
+#psx-garage-menu .gm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  background: #1b2028;
+  border-top: 2px solid #090b0d;
+  color: #9ba8b8;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}

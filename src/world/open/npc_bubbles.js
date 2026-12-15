@@ -17,8 +17,15 @@ const CANVAS_H = 44;
 export const BUBBLE_PRIORITY = {
   chat: 0,
   rain: 0,
+  rain_heavy: 1,
   greeting: 1,
   shop: 1,
+  player_burnout_cheer: 1,
+  player_burnout_cough: 1,
+  player_smoking: 2,
+  player_horn: 2,
+  driver_blocked: 2,
+  driver_rearend: 3,
   call: 2,
   panic: 3,
   near_miss: 3,
@@ -77,8 +84,15 @@ const LINES = {
     hurt: ['AI!! MINHA PERNA!', 'SOCORRO...', 'AI!! DÓI MUITO!', 'NÃO CONSIGO...'],
     greeting: ['Bom dia!', 'Opa, tudo bem?', 'Belo dia hoje.', 'Com licença.'],
     shop_enter: ['Vou entrar aqui.', 'Hora do café!', 'Rapidinho aqui.'],
-    shop_exit: ['Compras feitas!', 'Saindo já...', 'Bom atendimento!'],
+    shop_exit: ['Compras feitas!', 'Café quentinho!', 'Bom atendimento!'],
     rain: ['Que chuva...', 'Cadê o guarda-chuva?', 'Tudo molhado!'],
+    rain_heavy: ['CHUVA FORTE!', 'CORRE PRO ABRIGO!', 'TEMPORAL!!'],
+    player_horn: ['EI! SEM BUZINAR!', 'CALMA AÍ, AMIGO!', 'QUE BARULHO!!'],
+    player_burnout_cheer: ['MANDA VER!!', 'QUE MANOBRA!!', 'SHOW DE DRIFT!!'],
+    player_burnout_cough: ['COF! QUE FUMAÇA!', 'ARGH! PNEU QUEIMADO!', 'COF COF!!'],
+    player_smoking: ['TÁ FUMANDO!', 'SEU CARRO TÁ FUMANDO!', 'OLHA A FUMAÇA!!'],
+    driver_blocked: ['ANDA LOGO!!', 'SAI DA FRENTE!!', 'EI! LIBERA A VIA!'],
+    driver_rearend: ['BATEU ATRÁS!!', 'OLHA O PARA-CHOQUE!', 'EI! OLHA ONDE VAI!'],
   },
   en: {
     near_miss: ['HEY! WATCH IT!', 'LOOK OUT!!', 'WHOA! CLOSE CALL!', 'WATCH THE ROAD!'],
@@ -91,10 +105,58 @@ const LINES = {
     hurt: ['UGH!! IT HURTS!', 'HELP ME...', 'MY LEG!!', 'I CANNOT MOVE...'],
     greeting: ['Hey there!', 'Nice day out.', 'Morning!', 'Excuse me.'],
     shop_enter: ['Heading inside.', 'Coffee time!', 'Quick errand.'],
-    shop_exit: ['Got what I need.', 'Just stepping out.', 'All done here.'],
+    shop_exit: ['Got my coffee!', 'Just stepping out.', 'All done here.'],
     rain: ['Pouring again...', 'Need an umbrella!', 'Soaked already!'],
+    rain_heavy: ['POURING RAIN!', 'FIND SHELTER!', 'SOAKED OUT HERE!'],
+    player_horn: ['HEY! EASY ON HORN!', 'RELAX, PAL!', 'TOO LOUD!!'],
+    player_burnout_cheer: ['NICE DRIFT!!', 'SICK BURNOUT!!', 'WOO! DO IT AGAIN!'],
+    player_burnout_cough: ['COUGH! THAT SMOKE!', 'BURNT RUBBER! UGH!', 'COUGH COUGH!!'],
+    player_smoking: ["YOUR CAR'S SMOKING!", 'ENGINE IS SMOKING!', 'PULL OVER! SMOKE!'],
+    driver_blocked: ['MOVE IT ALREADY!', 'GET OUT OF THE WAY!', 'HEY! GREEN LIGHT!'],
+    driver_rearend: ['HEY! MY BUMPER!!', 'YOU HIT ME!!', 'WATCH WHERE YOU GO!'],
   },
 };
+
+// E06: Curated bilingual PT-BR / EN 2-turn conversation pairs (each line <= 28 chars)
+export const CONVERSATION_PAIRS = {
+  pt: [
+    ['Que calor hoje, né?', 'Demais! Quero sombra.'],
+    ['Vai chover de novo...', 'Trouxe guarda-chuva?'],
+    ['Viu o trânsito ali?', 'Tá parado faz horas!'],
+    ['Ninguém dá seta aqui!', 'Clássico desse bairro.'],
+    ['Bora pegar um café?', 'Já tô precisando!'],
+    ['O bolo ali tá ótimo.', 'Vou pedir um também!'],
+    ['Ouviu o boato na praça?', 'Conta tudo agora!'],
+    ['A loja nova abriu hoje.', 'Vamos lá dar uma olhada!'],
+    ['Que carro maneiro ali!', 'Ronco lindo demais!'],
+    ['Viu aquele carro batido?', 'Nossa, que estrago!'],
+  ],
+  en: [
+    ['Sure is hot today!', 'Yeah, need some shade.'],
+    ['Looks like rain again.', 'Hope it holds off!'],
+    ['Traffic is wild today.', 'Been jammed all hour!'],
+    ['Nobody uses blinkers!', 'Classic downtown rush.'],
+    ['Grab a quick coffee?', 'Yes, I really need one!'],
+    ['Best diner in town.', 'Their pie is unreal!'],
+    ['Hear the latest rumor?', 'No way, tell me!'],
+    ['New shop opened up.', 'Gotta check it out!'],
+    ['Whoa, nice ride there!', 'That engine purrs!'],
+    ['See that wrecked car?', 'Yikes, rough day!'],
+  ],
+};
+
+export function pickConversationPair(seed = 0, topic = null) {
+  const lang = currentLangCode();
+  const list = CONVERSATION_PAIRS[lang] || CONVERSATION_PAIRS.en;
+  let pair;
+  if (topic === 'car_wreck') pair = list[9];
+  else if (topic === 'car_cool') pair = list[8];
+  else pair = list[Math.abs(Math.floor(seed)) % list.length];
+  return [
+    pair[0].length > MAX_CHARS ? pair[0].slice(0, MAX_CHARS) : pair[0],
+    pair[1].length > MAX_CHARS ? pair[1].slice(0, MAX_CHARS) : pair[1],
+  ];
+}
 
 function currentLangCode() {
   try {
@@ -117,8 +179,12 @@ export function pickBubbleLine(category, seed = 0) {
 function moodForCategory(category) {
   if (category === 'call') return 'call';
   if (category === 'hurt') return 'hurt';
-  if (category === 'greeting' || category === 'shop_enter' || category === 'shop_exit') return 'greeting';
-  if (category === 'panic' || category === 'near_miss' || category === 'crash' || category === 'witness' || category === 'flee') return 'panic';
+  if (category === 'greeting' || category === 'shop_enter' || category === 'shop_exit' || category === 'player_burnout_cheer') return 'greeting';
+  if (
+    category === 'panic' || category === 'near_miss' || category === 'crash' || category === 'witness' ||
+    category === 'flee' || category === 'player_horn' || category === 'player_smoking' ||
+    category === 'driver_blocked' || category === 'driver_rearend'
+  ) return 'panic';
   return 'chat';
 }
 

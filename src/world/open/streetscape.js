@@ -549,6 +549,7 @@ export function streetscape(region) {
   // doors first so street furniture leaves doorways and curb paths clear
   const doorsByEdge = new Map();
   const allDoors = [];
+  const doorByBuilding = new Map();
   for (const key of lots.keys()) {
     const ch = lots.get(...key.split(',').map(Number));
     for (const b of ch.buildings) {
@@ -572,6 +573,7 @@ export function streetscape(region) {
         doorsByEdge.get(b.e).push(d);
       }
       allDoors.push(d);
+      doorByBuilding.set(b, d);
       bucket(d.x, d.z).doors.push(d);
       // keep the doorway and the path out to the curb open
       for (let q = 0; q <= 3; q++) take(d.x + d.nx * q, d.z + d.nz * q, d.w * 0.5 + 0.7);
@@ -781,6 +783,7 @@ export function streetscape(region) {
     chunk(cx, cz) { return chunks.get(cx + ',' + cz) || EMPTY_CHUNK; },
     _chunks: chunks,
     doors: allDoors,
+    doorByBuilding,
     layout: L,
     signalNodes,
     trafficLights,
@@ -806,10 +809,16 @@ export function serializeStreetscape(S) {
 export function hydrateStreetscape(region, data) {
   if (!data) return null;
   const chunks = new Map(data.chunks || []);
+  const doors = data.doors || [];
+  const doorByBuilding = new Map();
+  for (let i = 0; i < doors.length; i++) {
+    if (doors[i] && doors[i].building) doorByBuilding.set(doors[i].building, doors[i]);
+  }
   const out = {
     chunk(cx, cz) { return chunks.get(cx + ',' + cz) || EMPTY_CHUNK; },
     _chunks: chunks,
-    doors: data.doors || [],
+    doors,
+    doorByBuilding,
     layout: sidewalkLayout(region.roads),
     signalNodes: new Set(data.signalNodes || []),
     trafficLights: data.trafficLights || [],

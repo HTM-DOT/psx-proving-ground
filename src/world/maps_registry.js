@@ -399,6 +399,36 @@ import { generateRegion } from './open/region.js';
 
   const TOUGE_SAMPLES = buildTougeSplineSamples();
 
+  // B09: Coarse 2D spatial grid (16 m cells, 1-cell margin) over TOUGE_SAMPLES
+  const TOUGE_GRID_CELL = 16.0;
+  const TOUGE_GRID_MIN = -144.0;
+  const TOUGE_GRID_DIM = 18; // [-144 .. +144]
+  const TOUGE_GRID = (function buildTougeGrid(samples) {
+    const dim = TOUGE_GRID_DIM;
+    const buckets = new Array(dim * dim);
+    for (let k = 0; k < buckets.length; k++) buckets[k] = [];
+    const n = samples.length;
+    for (let i = 0; i < n; i++) {
+      const a = samples[i];
+      const b = samples[(i + 1) % n];
+      const minX = a.x < b.x ? a.x : b.x;
+      const maxX = a.x > b.x ? a.x : b.x;
+      const minZ = a.z < b.z ? a.z : b.z;
+      const maxZ = a.z > b.z ? a.z : b.z;
+      const ix0 = Math.max(0, Math.floor((minX - TOUGE_GRID_MIN) / TOUGE_GRID_CELL) - 1);
+      const ix1 = Math.min(dim - 1, Math.floor((maxX - TOUGE_GRID_MIN) / TOUGE_GRID_CELL) + 1);
+      const iz0 = Math.max(0, Math.floor((minZ - TOUGE_GRID_MIN) / TOUGE_GRID_CELL) - 1);
+      const iz1 = Math.min(dim - 1, Math.floor((maxZ - TOUGE_GRID_MIN) / TOUGE_GRID_CELL) + 1);
+      for (let iz = iz0; iz <= iz1; iz++) {
+        const row = iz * dim;
+        for (let ix = ix0; ix <= ix1; ix++) {
+          buckets[row + ix].push(i);
+        }
+      }
+    }
+    return buckets.map(function (arr) { return arr.length ? new Uint16Array(arr) : null; });
+  })(TOUGE_SAMPLES);
+
   function queryTougeRoad(x, z, out) {
     const samples = TOUGE_SAMPLES;
     const n = samples.length;
@@ -406,24 +436,54 @@ import { generateRegion } from './open/region.js';
     let bestIdx = 0;
     let bestT = 0;
 
-    for (let i = 0; i < n; i++) {
-      const a = samples[i];
-      const b = samples[(i + 1) % n];
-      const abx = b.x - a.x;
-      const abz = b.z - a.z;
-      const abLenSq = abx * abx + abz * abz || 1.0;
-      let t = ((x - a.x) * abx + (z - a.z) * abz) / abLenSq;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
-      const px = a.x + abx * t;
-      const pz = a.z + abz * t;
-      const dx = x - px;
-      const dz = z - pz;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestIdx = i;
-        bestT = t;
+    const ix = Math.floor((x - TOUGE_GRID_MIN) / TOUGE_GRID_CELL);
+    const iz = Math.floor((z - TOUGE_GRID_MIN) / TOUGE_GRID_CELL);
+    const bucket = (ix >= 0 && ix < TOUGE_GRID_DIM && iz >= 0 && iz < TOUGE_GRID_DIM)
+      ? TOUGE_GRID[iz * TOUGE_GRID_DIM + ix]
+      : null;
+
+    if (bucket) {
+      for (let k = 0; k < bucket.length; k++) {
+        const i = bucket[k];
+        const a = samples[i];
+        const b = samples[(i + 1) % n];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const abLenSq = abx * abx + abz * abz || 1.0;
+        let t = ((x - a.x) * abx + (z - a.z) * abz) / abLenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const dx = x - px;
+        const dz = z - pz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = i;
+          bestT = t;
+        }
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const a = samples[i];
+        const b = samples[(i + 1) % n];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const abLenSq = abx * abx + abz * abz || 1.0;
+        let t = ((x - a.x) * abx + (z - a.z) * abz) / abLenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const dx = x - px;
+        const dz = z - pz;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestIdx = i;
+          bestT = t;
+        }
       }
     }
 
@@ -487,13 +547,10 @@ import { generateRegion } from './open/region.js';
     return h;
   }
 
-  function tougeSampleSurface(x, z) {
-    const px = Number.isFinite(x) ? x : 0;
-    const pz = Number.isFinite(z) ? z : 0;
+  function tougeSurfaceFromQuery(px, pz, q) {
     if (Math.hypot(px - 8.0, pz + 102.0) < 12.5) {
       return { surface: 'concrete', grip: 0.98, roughness: 0.035 };
     }
-    const q = queryTougeRoad(px, pz, _tougeQuery);
     if (q.dist <= q.hw + 0.6) {
       if (q.dirt) {
         return { surface: 'dirt', grip: 0.72, roughness: 0.22 };
@@ -503,10 +560,23 @@ import { generateRegion } from './open/region.js';
     return { surface: 'dirt', grip: 0.60, roughness: 0.30 };
   }
 
+  function tougeSampleSurface(x, z) {
+    const px = Number.isFinite(x) ? x : 0;
+    const pz = Number.isFinite(z) ? z : 0;
+    if (Math.hypot(px - 8.0, pz + 102.0) < 12.5) {
+      return { surface: 'concrete', grip: 0.98, roughness: 0.035 };
+    }
+    const q = queryTougeRoad(px, pz, _tougeQuery);
+    return tougeSurfaceFromQuery(px, pz, q);
+  }
+
   function tougeGetGroundInfo(x, z) {
     const px = Number.isFinite(x) ? x : 0;
     const pz = Number.isFinite(z) ? z : 0;
     const height = tougeSampleHeight(px, pz);
+    // Reuse _tougeQuery already populated by tougeSampleHeight(px, pz)
+    const surf = tougeSurfaceFromQuery(px, pz, _tougeQuery);
+    const roadDecalLift = (_tougeQuery.dist <= _tougeQuery.hw + 0.6) ? 0.09 : 0.0;
     const eps = 0.35;
     const hL = tougeSampleHeight(px - eps, pz);
     const hR = tougeSampleHeight(px + eps, pz);
@@ -516,9 +586,9 @@ import { generateRegion } from './open/region.js';
     const ny = 2.0 * eps;
     const nz = hD - hU;
     const invLen = 1.0 / (Math.hypot(nx, ny, nz) || 1.0);
-    const surf = tougeSampleSurface(px, pz);
     return {
       height: height,
+      roadDecalLift: roadDecalLift,
       normal: { x: nx * invLen, y: ny * invLen, z: nz * invLen },
       surface: surf.surface,
       grip: surf.grip,
@@ -1309,6 +1379,15 @@ import { generateRegion } from './open/region.js';
       { cx: 0, cz: -130, hx: 48, hz: 1.8, yaw: 0, height: 38.0, label: 'RAMP BOTTOM' }
     ];
 
+    // B06: Colliders for all Mega Ramp steel support pillars (available in both browser & headless Node)
+    for (let z = -120; z <= -24; z += 24) {
+      const h = megaSampleHeight(0, z);
+      if (h < 2.5) continue;
+      for (let sx = -1; sx <= 1; sx += 2) {
+        colliders.push({ cx: sx * 9.5, cz: z, hx: 0.7, hz: 0.7, yaw: 0, minY: 0, height: h, label: 'RAMP PILLAR' });
+      }
+    }
+
     const zones = [
       { name: 'PLATFORM 34M', minX: -14, maxX: 14, minZ: -130, maxZ: -95 },
       { name: 'MEGA RAMP DROP', minX: -14, maxX: 14, minZ: -95, maxZ: 2 },
@@ -1431,7 +1510,7 @@ import { generateRegion } from './open/region.js';
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
       if (c && typeof c.height === 'number' && typeof c.hy !== 'number') {
-        const gy = groundAt ? groundAt(c.cx, c.cz) : 0;
+        const gy = typeof c.minY === 'number' ? c.minY : (groundAt ? groundAt(c.cx, c.cz) : 0);
         c.hy = c.height / 2;
         c.cy = gy + c.height / 2;
         if (typeof c.solid !== 'boolean') c.solid = true;

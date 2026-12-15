@@ -459,8 +459,12 @@ export function createMinimap(region, hudRoot, opts = {}) {
    */
   function drawInteriorFloorplan(ctx, W, interior, px, pz, pyaw, circularClip) {
     const R = Math.round(W / 2);
-    const cx = (interior.centre && interior.centre.x) || 0;
-    const cz = (interior.centre && interior.centre.z) || 0;
+    const cx = (interior.centre && Number.isFinite(interior.centre.x))
+      ? interior.centre.x
+      : (Number.isFinite(interior.cx) ? interior.cx : 0);
+    const cz = (interior.centre && Number.isFinite(interior.centre.z))
+      ? interior.centre.z
+      : (Number.isFinite(interior.cz) ? interior.cz : 0);
     const roomW = Math.max(4, (interior.size && interior.size.W) || 10);
     const roomD = Math.max(4, (interior.size && interior.size.D) || 10);
     const roomYaw = interior.yaw || 0;
@@ -522,8 +526,8 @@ export function createMinimap(region, hudRoot, opts = {}) {
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         if (!b) continue;
-        const bx = b.x !== undefined ? b.x : (b.minX !== undefined ? (b.minX + b.maxX) * 0.5 : null);
-        const bz = b.z !== undefined ? b.z : (b.minZ !== undefined ? (b.minZ + b.maxZ) * 0.5 : null);
+        const bx = b.x !== undefined ? b.x : (b.cx !== undefined ? b.cx : (b.minX !== undefined ? (b.minX + b.maxX) * 0.5 : null));
+        const bz = b.z !== undefined ? b.z : (b.cz !== undefined ? b.cz : (b.minZ !== undefined ? (b.minZ + b.maxZ) * 0.5 : null));
         const bhx = b.hx !== undefined ? b.hx : (b.minX !== undefined ? (b.maxX - b.minX) * 0.5 : 0.4);
         const bhz = b.hz !== undefined ? b.hz : (b.minZ !== undefined ? (b.maxZ - b.minZ) * 0.5 : 0.4);
         if (bx === null || bz === null) continue;
@@ -539,9 +543,10 @@ export function createMinimap(region, hudRoot, opts = {}) {
       }
     }
 
-    if (interior.exit) {
-      const ex = R + toLocalX(interior.exit.x, interior.exit.z) * scale;
-      const ez = R + toLocalZ(interior.exit.x, interior.exit.z) * scale;
+    const exitDoor = interior.exit || interior.door;
+    if (exitDoor && Number.isFinite(exitDoor.x) && Number.isFinite(exitDoor.z)) {
+      const ex = R + toLocalX(exitDoor.x, exitDoor.z) * scale;
+      const ez = R + toLocalZ(exitDoor.x, exitDoor.z) * scale;
       const ds = Math.max(6, Math.round(W * 0.045));
       ctx.fillStyle = '#5ee8b7';
       ctx.strokeStyle = '#090b0d';
@@ -834,7 +839,13 @@ export function createMinimap(region, hudRoot, opts = {}) {
 
   function openFullMap() { full.classList.remove('fm-hidden'); drawFull(); }
   function closeFullMap() { full.classList.add('fm-hidden'); }
-  const onKey = (e) => { if (e.code === 'Escape' && !full.classList.contains('fm-hidden')) { closeFullMap(); e.stopPropagation(); } };
+  const onKey = (e) => {
+    if ((e.code === 'Escape' || e.code === 'KeyX') && !full.classList.contains('fm-hidden')) {
+      closeFullMap();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  };
   const onCloseClick = (e) => { if (e) { e.stopPropagation(); e.preventDefault(); } closeFullMap(); };
   // B39: Refresh minimap/fullmap strings and invalidate visual cache on runtime language change
   const unsubLang = onLangChange(() => {

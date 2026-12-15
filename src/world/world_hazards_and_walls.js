@@ -212,30 +212,57 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
     const postMat = makePSXOpaque({ color: 0xd9a02b });
 
     const waterMat = applyPSXDither(new THREE.MeshLambertMaterial({
-      map: waterTex, color: 0x66c4dc, transparent: true, opacity: 0.76, side: THREE.DoubleSide
+      map: waterTex, color: 0x66c4dc, transparent: true, opacity: 0.76, side: THREE.DoubleSide,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }), 'hazard_water');
     const mudMat = applyPSXDither(new THREE.MeshLambertMaterial({
-      map: mudTex, color: 0x7c5a38, transparent: true, opacity: 0.90, side: THREE.DoubleSide
+      map: mudTex, color: 0x7c5a38, transparent: true, opacity: 0.90, side: THREE.DoubleSide,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }), 'hazard_mud');
+    const rimMatWater = applyPSXDither(new THREE.MeshBasicMaterial({
+      color: 0x3b6878, transparent: true, opacity: 0.45, side: THREE.DoubleSide,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }), 'hazard_rim');
+    const rimMatMud = applyPSXDither(new THREE.MeshBasicMaterial({
+      color: 0x3b2a19, transparent: true, opacity: 0.45, side: THREE.DoubleSide,
+      depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+    }), 'hazard_rim');
 
+    const MAX_DYNAMIC_WALLS = 4;
     const bricks = [];      // Dynamic individual brick blocks
     const wallSpecs = [];   // Saved wall definitions for instant reset
+    const dynamicWallIds = []; // FIFO queue of spawned non-initial wall IDs (max 4)
+    let nextDynamicWallId = 1;
     const glassBarriers = []; // Breakable glass stunt panes
     const hazards = [];     // { type: 'water'|'mud', cx, cz, hx, hz, depth, gripMult, dragK, mesh }
     const _events = [];
     let simTime = 0;
 
-    function buildBrickWall(cx, cz, yaw, cols, rows, recordSpec) {
+    function buildBrickWall(cx, cz, yaw, cols, rows, isInitial) {
       const cCnt = cols || 7;
       const rCnt = rows || 4;
+      const initialFlag = Boolean(isInitial);
       const baseY = sampleTrackGround(track, cx, cz);
       const cy = Math.cos(yaw || 0);
       const sy = Math.sin(yaw || 0);
       const bw = 0.96;
       const bh = 0.58;
 
-      if (recordSpec) {
+      let wallId = 0;
+      if (initialFlag) {
         wallSpecs.push({ cx: cx, cz: cz, yaw: yaw || 0, cols: cCnt, rows: rCnt });
+      } else {
+        while (dynamicWallIds.length >= MAX_DYNAMIC_WALLS) {
+          const evictId = dynamicWallIds.shift();
+          for (let i = bricks.length - 1; i >= 0; i--) {
+            if (!bricks[i].isInitial && bricks[i].wallId === evictId) {
+              if (bricks[i].mesh) group.remove(bricks[i].mesh);
+              bricks.splice(i, 1);
+            }
+          }
+        }
+        wallId = nextDynamicWallId++;
+        dynamicWallIds.push(wallId);
       }
 
       for (let r = 0; r < rCnt; r++) {
@@ -251,6 +278,8 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
           group.add(mesh);
           bricks.push({
             mesh: mesh,
+            isInitial: initialFlag,
+            wallId: wallId,
             x: wx, y: wy, z: wz,
             vx: 0, vy: 0, vz: 0,
             rx: 0, ry: yaw || 0, rz: 0,
@@ -294,18 +323,17 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
       geo.rotateX(-Math.PI * 0.5);
       const mesh = new THREE.Mesh(geo, type === 'water' ? waterMat : mudMat);
       mesh.position.set(cx, baseY + (type === 'water' ? 0.09 : 0.05), cz);
+      mesh.renderOrder = 2;
       group.add(mesh);
 
       // Subtle rim border around water pit / mud bog
       const rimGeo = new THREE.RingGeometry(Math.min(hx, hz) * 0.94, Math.min(hx, hz) * 1.02, 24);
       rimGeo.rotateX(-Math.PI * 0.5);
-      const rimMat = applyPSXDither(new THREE.MeshBasicMaterial({
-        color: type === 'water' ? 0x3b6878 : 0x3b2a19,
-        transparent: true, opacity: 0.45, side: THREE.DoubleSide
-      }), 'hazard_rim');
+      const rimMat = type === 'water' ? rimMatWater : rimMatMud;
       const rim = new THREE.Mesh(rimGeo, rimMat);
       rim.position.set(cx, baseY + 0.03, cz);
       rim.scale.set(hx / Math.min(hx, hz), 1, hz / Math.min(hx, hz));
+      rim.renderOrder = 1;
       group.add(rim);
 
       hazards.push({
@@ -546,8 +574,14 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
     }
 
     function reset() {
-      for (let i = 0; i < bricks.length; i++) {
+      dynamicWallIds.length = 0;
+      for (let i = bricks.length - 1; i >= 0; i--) {
         const br = bricks[i];
+        if (!br.isInitial) {
+          if (br.mesh) group.remove(br.mesh);
+          bricks.splice(i, 1);
+          continue;
+        }
         br.x = br.initX; br.y = br.initY; br.z = br.initZ;
         br.vx = 0; br.vy = 0; br.vz = 0;
         br.rx = 0; br.ry = br.initYaw; br.rz = 0;
@@ -569,7 +603,6 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
       for (let i = 0; i < hazards.length; i++) {
         if (hazards[i].geo) hazards[i].geo.dispose();
         if (hazards[i].rimGeo) hazards[i].rimGeo.dispose();
-        if (hazards[i].rimMat) hazards[i].rimMat.dispose();
       }
       brickGeo.dispose();
       brickMat.dispose();
@@ -579,6 +612,8 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
       postMat.dispose();
       waterMat.dispose();
       mudMat.dispose();
+      rimMatWater.dispose();
+      rimMatMud.dispose();
       if (brickTex) brickTex.dispose();
       if (waterTex) waterTex.dispose();
       if (mudTex) mudTex.dispose();

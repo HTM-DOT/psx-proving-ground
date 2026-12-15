@@ -38,37 +38,52 @@ export function createInteriorController() {
   let activeWorldInterior = null;
   let indoorBlend = 0;
   let roomType = 'small';
-  let appliedHemiScale = 1.0;
-  let appliedRimScale = 1.0;
   let lastShelterCount = -1;
 
-  function restoreLightScales(lights) {
-    if (!lights) return;
-    if (lights.hemi && appliedHemiScale > 0.01 && Math.abs(appliedHemiScale - 1.0) > 1e-4) {
-      lights.hemi.intensity = lights.hemi.intensity / appliedHemiScale;
-    }
-    if (lights.rim && appliedRimScale > 0.01 && Math.abs(appliedRimScale - 1.0) > 1e-4) {
-      lights.rim.intensity = lights.rim.intensity / appliedRimScale;
-    }
-    appliedHemiScale = 1.0;
-    appliedRimScale = 1.0;
+  function resolveScene(lights, scene) {
+    if (scene && scene.userData) return scene;
+    if (lights && lights.hemi && lights.hemi.parent && lights.hemi.parent.userData) return lights.hemi.parent;
+    if (lights && lights.rim && lights.rim.parent && lights.rim.parent.userData) return lights.rim.parent;
+    return null;
   }
 
-  function applySoftIndoorLighting(lights, blend) {
+  function restoreLightScales(lights, scene) {
+    if (!lights) return;
+    const sc = resolveScene(lights, scene);
+    const ud = sc && sc.userData;
+    if (lights.hemi && ud && Number.isFinite(ud.baseHemiIntensity)) {
+      lights.hemi.intensity = ud.baseHemiIntensity;
+    }
+    if (lights.rim && ud && Number.isFinite(ud.baseRimIntensity)) {
+      lights.rim.intensity = ud.baseRimIntensity;
+    }
+  }
+
+  function applySoftIndoorLighting(lights, blend, scene) {
     if (!lights) return;
     // NEVER touch lights.sun — keep directional sunlight streaming through transparent windows!
     const b = clamp(blend, 0, 1);
     const targetHemiScale = 1.0 - 0.38 * b;
     const targetRimScale = 1.0 - 0.30 * b;
-    if (lights.hemi && appliedHemiScale > 0.01) {
-      const baseHemi = lights.hemi.intensity / appliedHemiScale;
+    const sc = resolveScene(lights, scene);
+    const ud = sc && sc.userData;
+    if (lights.hemi) {
+      if (ud && !Number.isFinite(ud.baseHemiIntensity)) {
+        ud.baseHemiIntensity = lights.hemi.intensity;
+      }
+      const baseHemi = (ud && Number.isFinite(ud.baseHemiIntensity))
+        ? ud.baseHemiIntensity
+        : lights.hemi.intensity;
       lights.hemi.intensity = baseHemi * targetHemiScale;
-      appliedHemiScale = targetHemiScale;
     }
-    if (lights.rim && appliedRimScale > 0.01) {
-      const baseRim = lights.rim.intensity / appliedRimScale;
+    if (lights.rim) {
+      if (ud && !Number.isFinite(ud.baseRimIntensity)) {
+        ud.baseRimIntensity = lights.rim.intensity;
+      }
+      const baseRim = (ud && Number.isFinite(ud.baseRimIntensity))
+        ? ud.baseRimIntensity
+        : lights.rim.intensity;
       lights.rim.intensity = baseRim * targetRimScale;
-      appliedRimScale = targetRimScale;
     }
   }
 
@@ -105,6 +120,7 @@ export function createInteriorController() {
     const audio = ctx && ctx.audio;
     const atmosphereMgr = ctx && ctx.atmosphereMgr;
     const lights = ctx && ctx.lights;
+    const scene = ctx && ctx.scene;
     const legacyInterior = ctx && ctx.legacyInterior;
 
     const mgr = track && track.seamlessInteriors;
@@ -113,7 +129,7 @@ export function createInteriorController() {
       indoorBlend = legacyInterior ? 1.0 : 0.0;
       roomType = legacyInterior ? (legacyInterior.kind || 'small') : 'small';
       if (!legacyInterior) {
-        restoreLightScales(lights);
+        restoreLightScales(lights, scene);
         syncRainShelters(atmosphereMgr, null);
       }
       if (audio && typeof audio.setIndoorBlend === 'function') {
@@ -162,12 +178,9 @@ export function createInteriorController() {
     // P73: Stop rain under seamless interior roofs & overhangs
     syncRainShelters(atmosphereMgr, seamState ? seamState.shelterBoxes : null);
 
-    // A20: Softly attenuate ambient/hemi inside seamless interiors without killing the sun
+    // A20 / D03: Softly attenuate ambient/hemi inside seamless interiors from scene.userData base intensities
     if (!legacyInterior) {
-      applySoftIndoorLighting(lights, rawBlend);
-    } else {
-      appliedHemiScale = 1.0;
-      appliedRimScale = 1.0;
+      applySoftIndoorLighting(lights, rawBlend, scene);
     }
 
     return {
@@ -262,8 +275,8 @@ export function createInteriorController() {
     return true;
   }
 
-  function reset(lights, atmosphereMgr, audio) {
-    restoreLightScales(lights);
+  function reset(lights, atmosphereMgr, audio, scene) {
+    restoreLightScales(lights, scene);
     activeWorldInterior = null;
     indoorBlend = 0;
     roomType = 'small';

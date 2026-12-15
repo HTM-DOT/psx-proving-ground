@@ -321,7 +321,7 @@ export function createRouter(roads, lots) {
     const stale = !r
       || (r.idx >= r.pts.length && now - r.at > REPLAN_SEC)
       || (now - r.at > REPLAN_SEC && Math.hypot(r.tx - tx, r.tz - tz) > 30)
-      || (r.idx < r.pts.length && Math.hypot(r.pts[r.idx].x - x, r.pts[r.idx].z - z) > OFF_ROUTE + REACH * 4);
+      || (now - r.at > REPLAN_SEC && r.idx > 0 && r.idx < r.pts.length && Math.hypot(r.pts[r.idx].x - x, r.pts[r.idx].z - z) > OFF_ROUTE + REACH * 4);
     if (stale) {
       const out = r ? r.out : { x: tx, z: tz };
       const losAt = r ? r.losAt : -999;

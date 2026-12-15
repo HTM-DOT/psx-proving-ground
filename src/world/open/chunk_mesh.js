@@ -885,16 +885,19 @@ function buildStructures(region, cx, cz, lod, mats, group) {
   const quads = lod === 0 ? [makeBucketSet(), makeBucketSet(), makeBucketSet(), makeBucketSet()] : [makeBucketSet()];
   const quadOf = lod === 0 ? (x, z) => (x >= midX ? 1 : 0) | (z >= midZ ? 2 : 0) : () => 0;
   const signList = [];
-  // A22 / P34: Map building -> streetscape door.u so carved doorways align 1:1 with walk-in doors
+  // A22 / P34 / B07: Map building -> streetscape door via doorByBuilding so cross-chunk border buildings never misalign
+  let streetscapeCache = null;
   let doorsByBuilding = null;
   if (lod === 0) {
-    const ss = streetscape(region);
-    const sc = ss && typeof ss.chunk === 'function' ? ss.chunk(cx, cz) : null;
-    if (sc && sc.doors && sc.doors.length) {
-      doorsByBuilding = new Map();
-      for (let di = 0; di < sc.doors.length; di++) {
-        const d = sc.doors[di];
-        if (d.building) doorsByBuilding.set(d.building, d);
+    streetscapeCache = streetscape(region);
+    if (!streetscapeCache?.doorByBuilding) {
+      const sc = streetscapeCache && typeof streetscapeCache.chunk === 'function' ? streetscapeCache.chunk(cx, cz) : null;
+      if (sc && sc.doors && sc.doors.length) {
+        doorsByBuilding = new Map();
+        for (let di = 0; di < sc.doors.length; di++) {
+          const d = sc.doors[di];
+          if (d.building) doorsByBuilding.set(d.building, d);
+        }
       }
     }
   }
@@ -966,7 +969,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => [b.x + c * u * b.hx - s * v * b.hz, b.z + s * u * b.hx + c * v * b.hz]);
     const carveFront = (lod === 0 && isEnterableBuilding(b));
     const frontNx = -s * (b.f || 1), frontNz = c * (b.f || 1);
-    const doorRec = carveFront && doorsByBuilding ? doorsByBuilding.get(b) : null;
+    const doorRec = carveFront ? (streetscapeCache?.doorByBuilding?.get(b) ?? (doorsByBuilding ? doorsByBuilding.get(b) : null)) : null;
     const doorSpec = carveFront ? getDoorOpeningSpec(b, doorRec ? doorRec.u : 0) : null;
     for (let q = 0; q < 4; q++) {
       const [ax, az] = corners[q], [bx, bz] = corners[(q + 1) % 4];

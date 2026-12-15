@@ -24,7 +24,8 @@ import {
   createPlayerEconomy, SHOP_CATALOG, JUKEBOX_TRACKS, generateNoticeContracts
 } from './world/open/interiors.js';
 import { createEmergencyDirector } from './world/open/emergency.js';
-import { t, getStrings, onLangChange } from './ui/i18n.js';
+import { GARAGE_SERVICES, applyGarageService } from './world/open/seamless_interiors.js';
+import { t, getStrings, getLang, onLangChange } from './ui/i18n.js';
 import { streetscape } from './world/open/streetscape.js';
 import './render/psx_pipeline.js';
 import './world/proving_ground.js';
@@ -109,7 +110,33 @@ import './game/survival_and_photomode.js';
     const _camRightScratch = new THREE.Vector3();
     const _frustumScratch = new THREE.Frustum();
     const _projScreenScratch = new THREE.Matrix4();
-    const _worldEventsScratch = { horns: [], sirens: [], crashes: [], frustum: null, horn: null, siren: null, crash: null };
+    const _worldEventsScratch = { horns: [], sirens: [], crashes: [], frustum: null, horn: null, siren: null, crash: null, npcBubbles: null };
+    const _npcBubbleAdapter = {
+      spawn: function () {
+        return (people && typeof people.spawnBubble === 'function') ? people.spawnBubble.apply(people, arguments) : null;
+      }
+    };
+    const _trackUpdateOptsScratch = { gameMinute: 0, npcBubbles: null, audio: null, lang: 'en' };
+    const _seamExtEvtScratch = { type: 'crash', x: 0, z: 0 };
+    let _lastSirenSeamNotifySec = -10;
+    function getNpcBubblesRef() {
+      if (!people) return null;
+      if (people.bubbles) return people.bubbles;
+      return typeof people.spawnBubble === 'function' ? _npcBubbleAdapter : null;
+    }
+    function notifySeamlessEvent(type, x, z) {
+      if (track && track.seamlessInteriors && typeof track.seamlessInteriors.notifyExternalEvent === 'function') {
+        _seamExtEvtScratch.type = type;
+        _seamExtEvtScratch.x = x;
+        _seamExtEvtScratch.z = z;
+        track.seamlessInteriors.notifyExternalEvent(_seamExtEvtScratch);
+      }
+    }
+    function handlePedDoorPass(doorX, doorZ) {
+      if (track && track.seamlessInteriors && typeof track.seamlessInteriors.notifyPedestrianDoorPass === 'function') {
+        track.seamlessInteriors.notifyPedestrianDoorPass(doorX, doorZ);
+      }
+    }
     const _sirenEvtScratch = { x: 0, z: 0 };
     const _emsSirenEvtScratch = { x: 0, z: 0 };
     const _hazardQueryScratch = { gap: Infinity, leadSpeed: 0, stopForSignal: false, signalPhase: 'green', walkerAhead: false, hazardType: 'none' };
@@ -157,9 +184,17 @@ import './game/survival_and_photomode.js';
     let footNoticeTimer = 0;
     const _footMoveScratch = { x: 0, z: 0, run: false, jump: false };
     const _frameScratch = createFrameScratch();
+    function pushFootBump(bx, by, bz, byaw, bhw, bhl, bh, bvx, bvz, id, yawRate) {
+      _frameScratch.pushFootBump(bx, by, bz, byaw, bhw, bhl, bh, bvx, bvz);
+      const bObj = _frameScratch.footBumps[_frameScratch.footBumps.length - 1];
+      if (bObj) {
+        bObj.id = id != null ? id : null;
+        bObj.yawRate = Number.isFinite(yawRate) ? yawRate : 0;
+      }
+    }
     let _lastFootStepIdx = 0;
     const _allSimsScratch = [];
-    const _audioRealismScratch = { scrapeIntensity: 0, fireIntensity: 0, rimGrindIntensity: 0, nitroActive: false };
+    const _audioRealismScratch = { scrapeIntensity: 0, fireIntensity: 0, rimGrindIntensity: 0, nitroActive: false, firePos: null };
     const _cockpitDataScratch = {
       speedKmh: 0, rpm: 0, gearLabel: 'N', steerAngle: 0, throttle: 0, brake: 0,
       suspensionImpulse: 0, radiatorLeaking: false, coolantTemp: 80, brakeTemp: 40,
@@ -170,7 +205,9 @@ import './game/survival_and_photomode.js';
       carKey: 'sedan90', carName: '', mapId: 'proving', activeTrack: null, zoneName: '',
       targetMode: 'IDLE', aiCount: 0, camIndex: 0, xray: false, slowMo: false,
       muted: false, sandboxOpen: false, hudFull: false, onFoot: false, gamepadConnected: false,
-      rendererInfo: null, playerHp: 1.0, playerStamina: 1.0
+      rendererInfo: null, playerHp: 1.0, playerStamina: 1.0, frameMs: 16.67,
+      heatLevel: 0, heatEvading: false, bustedProgress: 0,
+      puncturedCount: 0, fuelLeakRate: 0, fireIntensity: 0
     };
     let proofShotActive = false;
     let pendingProofShot = null;
@@ -194,7 +231,7 @@ import './game/survival_and_photomode.js';
       getActiveInterior: function () { return interior || interiorCtrl.getActiveWorldInterior(); }
     });
     const _cockpitCamOffsetsScratch = { hoodYawOffset: 0, hoodPitchOffset: 0, camShake: 0 };
-    const _seamSyncCtxScratch = { audio: null, atmosphereMgr: null, lights: null, legacyInterior: null };
+    const _seamSyncCtxScratch = { audio: null, atmosphereMgr: null, lights: null, scene: null, legacyInterior: null };
     const _interiorBgColor = new THREE.Color(0x111318);
     const _outdoorBgColor = new THREE.Color(0x7a99b8);
     let savedOutdoorFog = null;
@@ -687,7 +724,12 @@ import './game/survival_and_photomode.js';
     let smoothKbThrottle = 0;
     const _hornPos = { x: 0, z: 0 };
     const _crashPos = { x: 0, z: 0 };
-    const _pedEnv = { rain: false, horn: null, crash: null };
+    const _pedEnv = {
+      rain: false, rainIntensity: 0, horn: null, crash: null, signalTime: null,
+      openDoors: null, onPedDoorPass: null, playerHorn: false, playerBurnout: false,
+      playerSmoking: false, playerPos: null,
+      heatLevel: 0, policeSirenActive: false
+    };
     const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0 };
     const _walkerRagdollMod = { ragdoll: 0, ragdollTime: 0, airborne: false, idleTime: 0, faceExpr: 2 };
     const _patronPoseMod = { counterIdle: true, sit: 0, idleTime: 0, headYaw: 0 };
@@ -807,9 +849,186 @@ import './game/survival_and_photomode.js';
 
     // A44 / P84: Diegetic prompt, subtitle, live banner & clock managed by src/core/hud_bridge.js
 
-    const aiFleet = (root.PSXAIFleet && root.PSXAIFleet.createAIFleetManager)
+    let aiFleet = (root.PSXAIFleet && root.PSXAIFleet.createAIFleetManager)
       ? root.PSXAIFleet.createAIFleetManager(pipe.scene, texFactory, debrisManager)
       : null;
+
+    // Parte 3: Police Heat escalation, radio dispatch subtitles & busted release
+    let _lastImpactHeatSec = -10;
+    let _bustedReleaseTimer = 0;
+    let _nearGarageBayPrompt = false;
+
+    function escalateHeat(points, reason) {
+      if (aiFleet && typeof aiFleet.addHeat === 'function' && playerSim) {
+        aiFleet.addHeat(points, reason, playerSim);
+      }
+    }
+
+    function handlePoliceDispatchEvent(rawEv) {
+      if (!rawEv) return;
+      const evStr = String(rawEv);
+      const colonIdx = evStr.indexOf(':');
+      const baseEv = colonIdx >= 0 ? evStr.slice(0, colonIdx) : evStr;
+      let msg = '';
+      if (baseEv === 'heat_level_1') msg = t('police.heat1') || 'DISPATCH: SUSPECT SPOTTED — UNIT RESPONDING';
+      else if (baseEv === 'heat_level_2') msg = t('police.heat2') || 'DISPATCH: ACTIVE PURSUIT — INTERCEPTORS DEPLOYED';
+      else if (baseEv === 'heat_level_3') msg = t('police.heat3') || 'DISPATCH: HEAT 3 — ROADBLOCKS AUTHORIZED';
+      else if (baseEv === 'heat_level_4') msg = t('police.heat4') || 'DISPATCH: HEAT 4 — SPIKE STRIPS & HEAVY UNITS';
+      else if (baseEv === 'heat_level_5') msg = t('police.heat5') || 'DISPATCH: HEAT 5 — ALL UNITS! MAXIMUM FORCE!';
+      else if (baseEv === 'roadblock_ahead') msg = t('police.roadblock') || 'DISPATCH: ROADBLOCK DEPLOYED AHEAD';
+      else if (baseEv === 'spike_hit') msg = t('police.spikeStripHit') || 'TIRE PUNCTURED — SPIKE STRIP HIT!';
+      else if (baseEv === 'evaded') msg = t('police.escaped') || 'PURSUIT EVADED — HEAT CLEARED';
+      else if (baseEv === 'heat_cleared') msg = t('garage.heatCleared') || t('police.escaped') || 'HEAT CLEARED';
+      else if (baseEv === 'heat_cooled') msg = t('police.evadingSub') || 'OUT OF SIGHT — STAY LOW TO ESCAPE';
+      else if (baseEv === 'busted') {
+        msg = t('police.bustedSub') || 'BUSTED — VEHICLE IMPOUNDED';
+        if (aiFleet && typeof aiFleet.clearHeat === 'function') aiFleet.clearHeat();
+        _bustedReleaseTimer = 1.4;
+      }
+      if (msg) showSubtitle(msg, 3.4, true);
+    }
+
+    // Parte 3: Functional Walk-In & Drive-Up Garage Tuning Overlay (#psx-garage-menu)
+    let garageMenuOpen = false;
+    let _lastGarageCashShown = -1;
+    const garageMenuEl = document.createElement('div');
+    garageMenuEl.id = 'psx-garage-menu';
+    garageMenuEl.setAttribute('role', 'dialog');
+    garageMenuEl.setAttribute('aria-modal', 'false');
+
+    const gmHeader = document.createElement('div');
+    gmHeader.className = 'gm-header';
+    const gmTitleEl = document.createElement('div');
+    gmTitleEl.className = 'gm-title';
+    const gmCashEl = document.createElement('div');
+    gmCashEl.className = 'gm-cash';
+    const gmCloseBtn = document.createElement('button');
+    gmCloseBtn.type = 'button';
+    gmCloseBtn.className = 'gm-close';
+    gmCloseBtn.addEventListener('click', function () { closeGarageMenu(); });
+    gmHeader.appendChild(gmTitleEl);
+    gmHeader.appendChild(gmCashEl);
+    gmHeader.appendChild(gmCloseBtn);
+
+    const gmListEl = document.createElement('div');
+    gmListEl.className = 'gm-list';
+    const gmButtons = [];
+    for (let gi = 0; gi < GARAGE_SERVICES.length; gi++) {
+      const svc = GARAGE_SERVICES[gi];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gm-btn';
+      btn.dataset.serviceId = svc.id;
+
+      const keySpan = document.createElement('span');
+      keySpan.className = 'gm-key';
+      keySpan.textContent = '[' + svc.key + ']';
+
+      const mainSpan = document.createElement('span');
+      mainSpan.className = 'gm-main';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'gm-label';
+      const descSpan = document.createElement('span');
+      descSpan.className = 'gm-desc';
+      mainSpan.appendChild(labelSpan);
+      mainSpan.appendChild(descSpan);
+
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'gm-meta';
+      const costSpan = document.createElement('span');
+      costSpan.className = 'gm-cost';
+      const stageSpan = document.createElement('span');
+      stageSpan.className = 'gm-stage';
+      metaSpan.appendChild(costSpan);
+      metaSpan.appendChild(stageSpan);
+
+      btn.appendChild(keySpan);
+      btn.appendChild(mainSpan);
+      btn.appendChild(metaSpan);
+      btn.addEventListener('click', function () {
+        runGarageService(svc.id);
+      });
+      gmListEl.appendChild(btn);
+      gmButtons.push({ svc: svc, btn: btn, labelEl: labelSpan, descEl: descSpan, costEl: costSpan, stageEl: stageSpan });
+    }
+
+    const gmStatusEl = document.createElement('div');
+    gmStatusEl.className = 'gm-status';
+    const gmFooterEl = document.createElement('div');
+    gmFooterEl.className = 'gm-footer';
+
+    garageMenuEl.appendChild(gmHeader);
+    garageMenuEl.appendChild(gmListEl);
+    garageMenuEl.appendChild(gmStatusEl);
+    garageMenuEl.appendChild(gmFooterEl);
+    hudRoot.appendChild(garageMenuEl);
+
+    function refreshGarageMenu(statusMsg, isErr) {
+      const cashVal = playerEconomy && typeof playerEconomy.cash === 'number' ? Math.round(playerEconomy.cash) : 0;
+      _lastGarageCashShown = cashVal;
+      gmTitleEl.textContent = t('garage.title') || 'PSX GARAGE & TUNING';
+      gmCashEl.textContent = (t('garage.cash') || 'CASH') + ' $' + cashVal;
+      gmCloseBtn.textContent = t('garage.closeBtn') || '[ESC] CLOSE';
+      gmFooterEl.textContent = t('garage.closeHint') || '[1-5] SELECT  |  [ESC] CLOSE';
+
+      const upgrades = (playerSim && playerSim.garageUpgrades) ? playerSim.garageUpgrades : null;
+      const stgLbl = t('garage.stageLabel') || 'STG';
+      const maxLbl = t('garage.maxStage') || 'MAX STAGE';
+      for (let i = 0; i < gmButtons.length; i++) {
+        const entry = gmButtons[i];
+        const svc = entry.svc;
+        const curStage = (upgrades && typeof upgrades[svc.id] === 'number') ? upgrades[svc.id] : 0;
+        const isMaxed = svc.maxStage > 0 && curStage >= svc.maxStage;
+        const cantAfford = !isMaxed && cashVal < svc.cost;
+        entry.labelEl.textContent = t('garage.' + svc.labelKey) || svc.id.toUpperCase();
+        entry.descEl.textContent = t('garage.' + svc.descKey) || '';
+        entry.costEl.textContent = isMaxed ? maxLbl : ('$' + svc.cost);
+        entry.stageEl.textContent = svc.maxStage > 0 ? (stgLbl + ' ' + curStage + '/' + svc.maxStage) : '';
+        entry.btn.classList.toggle('gm-maxed', isMaxed);
+        entry.btn.classList.toggle('gm-cant-afford', cantAfford);
+      }
+      if (typeof statusMsg === 'string') {
+        gmStatusEl.textContent = statusMsg;
+        gmStatusEl.classList.toggle('gm-err', Boolean(isErr));
+      }
+    }
+
+    function openGarageMenu(initialStatus) {
+      garageMenuOpen = true;
+      garageMenuEl.classList.add('gm-open');
+      refreshGarageMenu(typeof initialStatus === 'string' ? initialStatus : '', false);
+    }
+
+    function closeGarageMenu() {
+      if (!garageMenuOpen) return;
+      garageMenuOpen = false;
+      garageMenuEl.classList.remove('gm-open');
+    }
+
+    function runGarageService(serviceId) {
+      unlockAudio();
+      const res = applyGarageService(serviceId, playerSim, playerEconomy, aiFleet, audio);
+      if (res && res.ok) {
+        if (res.paintHex != null) {
+          playerPaintHex = res.paintHex;
+          if (playerVis && typeof playerVis.setPaintColor === 'function') {
+            playerVis.setPaintColor(res.paintHex);
+          }
+        }
+        if (res.serviceId === 'repair' && playerVis && typeof playerVis.resetDeformation === 'function') {
+          playerVis.resetDeformation();
+        }
+      }
+      refreshGarageMenu((res && res.message) ? res.message : '', !(res && res.ok));
+      if (res && res.message) {
+        showSubtitle(res.message, 2.8, !(res && res.ok));
+      }
+      return res;
+    }
+
+    onLangChange(function () {
+      refreshGarageMenu();
+    });
 
     const cockpit = (root.PSXCockpitView && root.PSXCockpitView.createCockpitOverlay)
       ? root.PSXCockpitView.createCockpitOverlay(hudRoot)
@@ -838,6 +1057,7 @@ import './game/survival_and_photomode.js';
 
     let playerVis = null;
     let playerSim = null;
+    refreshGarageMenu('', false);
     let sandboxDrawer = null;
 
     function applyAllTuning() {
@@ -982,6 +1202,10 @@ import './game/survival_and_photomode.js';
       const dist = Math.hypot(car.x - focusX, car.z - focusZ);
       const impactSpeed = typeof car.impactSeverity === 'number' ? car.impactSeverity * 18.0 : (car.speed || 0);
       if (impactSpeed < 6.5 && dist > 45) return false;
+      if (impactSpeed >= 10.0 && dist < 14 && (simClockSec - _lastImpactHeatSec) > 2.5) {
+        _lastImpactHeatSec = simClockSec;
+        escalateHeat(55, 'traffic_impact');
+      }
       const VM = root.VehicleModels, VP = root.VehiclePhysics;
       const specKey = VM.VEHICLE_SPECS[car.specKey] ? car.specKey : 'sedan90';
       if (promoted.length >= PROMOTED_MAX) {
@@ -1052,6 +1276,9 @@ import './game/survival_and_photomode.js';
     }
 
     function switchMap(newMapId) {
+      closeGarageMenu();
+      _bustedReleaseTimer = 0;
+      _nearGarageBayPrompt = false;
       clearRoofAccess();
       leaveOnFoot();
       pendingMapId = newMapId;
@@ -1148,11 +1375,19 @@ import './game/survival_and_photomode.js';
         track.preloadAround(playerSim.pos.x, playerSim.pos.z, playerSim.yaw);
       }
       if (aiFleet) {
+        const prevCount = aiFleet.getCount();
+        const prevMode = aiFleet.getMode ? aiFleet.getMode() : 'IDLE';
+        if (typeof aiFleet.dispose === 'function') aiFleet.dispose();
+        if (root.PSXAIFleet && root.PSXAIFleet.createAIFleetManager) {
+          aiFleet = root.PSXAIFleet.createAIFleetManager(pipe.scene, texFactory, debrisManager);
+        }
         // Default to 3 cars in Derby mode if user switches to Arena Derby with <= 1 car
-        const nextCount = (currentMapId === 'derby' && aiFleet.getCount() < 2) ? 3 : aiFleet.getCount();
+        const nextCount = (currentMapId === 'derby' && prevCount < 2) ? 3 : prevCount;
         aiFleet.rebuildFleet(freshSpawns(track), nextCount);
-        if (currentMapId === 'derby' && aiFleet.getMode() === 'IDLE') {
+        if (currentMapId === 'derby' && prevMode === 'IDLE') {
           aiFleet.setMode('DERBY');
+        } else if (prevMode && prevMode !== 'POLICE' && aiFleet.setMode) {
+          aiFleet.setMode(prevMode);
         }
         aiFleet.setXRay(xrayEnabled);
         aiFleet.setHeadlights(headlightsOn);
@@ -1476,6 +1711,56 @@ import './game/survival_and_photomode.js';
             return true;
           }
         }
+        // E03 / E01: World-space seamless interior stations & locked/closed door feedback
+        const seamMgr = track && track.seamlessInteriors;
+        if (seamMgr && typeof seamMgr.interactNearestStation === 'function') {
+          const stRes = seamMgr.interactNearestStation(w.pos, playerEconomy, audio);
+          if (stRes && stRes.handled) {
+            if (stRes.action === 'heal' && typeof onFoot.heal === 'function') {
+              onFoot.heal(stRes.amount || 35);
+            } else if (stRes.action === 'repair' && playerSim) {
+              playerSim.radiatorHealth = 1.0;
+              playerSim.coolantTemp = 82;
+              playerSim.engineTemp = 82;
+              playerSim.brakeTemp = 40;
+              playerSim.engineSeized = false;
+              playerSim.fireIntensity = 0;
+              playerSim.exploded = false;
+              playerSim.steeringBroken = false;
+              playerSim.driveshaftBroken = false;
+              if (Array.isArray(playerSim.tireBlown)) playerSim.tireBlown.fill(false);
+            } else if (stRes.action === 'sit' && stRes.seat) {
+              onFoot.sitAt(stRes.seat.x, stRes.seat.y, stRes.seat.z, stRes.seat.yaw);
+            } else if (stRes.action === 'style' && walkerBody) {
+              const nextLook = (Math.floor(simClockSec * 7) + 11) % 32;
+              pipe.scene.remove(walkerBody.root);
+              walkerBody.dispose();
+              walkerBody = createCharacterMesh(walkerMakeMat, lookFor(nextLook));
+              walkerBody.root.position.set(w.pos.x, w.pos.y, w.pos.z);
+              walkerBody.root.rotation.y = w.yaw;
+              pipe.scene.add(walkerBody.root);
+            } else if (stRes.action === 'gadgets') {
+              w.umbrella = !w.umbrella;
+            } else if (stRes.action === 'open_garage') {
+              openGarageMenu(stRes.message || '');
+            }
+            footNoticeText = stRes.message || stRes.label || t('interior', 'pressInteract');
+            footNoticeTimer = 3.2;
+            if (stRes.stationType === 'keeper' && stRes.message) {
+              showSubtitle(stRes.message, 3.0, false);
+            }
+            return true;
+          }
+        }
+        if (seamMgr && typeof seamMgr.getDoorStatusNear === 'function') {
+          const dStat = seamMgr.getDoorStatusNear(w.pos, 3.0);
+          if (dStat && !dStat.open) {
+            if (audio && audio.playDoorFoley) audio.playDoorFoley('house_door');
+            footNoticeText = dStat.closedPrompt || ((dStat.label || 'DOOR') + ' — ' + t('prompts', 'closed'));
+            footNoticeTimer = 2.8;
+            return true;
+          }
+        }
         if (!nearDoor && track && track.doorsNear) {
           const cols = typeof track.collidersNear === 'function' ? track.collidersNear(w.pos.x, w.pos.z) : track.colliders;
           const lookYaw = footFirstPerson ? footCamYaw : w.yaw;
@@ -1787,6 +2072,7 @@ import './game/survival_and_photomode.js';
         if (people && typeof people.notifyHorn === 'function') {
           people.notifyHorn(playerSim.pos.x, playerSim.pos.z, yaw, spd);
         }
+        notifySeamlessEvent('horn', playerSim.pos.x, playerSim.pos.z);
       },
       flipUpright: function () {
         unlockAudio();
@@ -2022,13 +2308,46 @@ import './game/survival_and_photomode.js';
       syncDrawer();
     }
 
-    // PROP-090 / PROP-092: On-foot [E] interact key (doors, keepers, elevators, roof return, benches, NPCs)
+    function isModalCaptureActive() {
+      const photoActive = Boolean(survivalPhotoMgr && survivalPhotoMgr.photo && survivalPhotoMgr.photo.active);
+      const replayActive = Boolean(replaySys && replaySys.isActive && replaySys.isActive());
+      return photoActive || replayActive;
+    }
+
+    // Parte 3: Garage Tuning Overlay modal keys (Digit1..Digit5, Escape/KeyE) & Drive-Up [E] trigger
     window.addEventListener('keydown', function (e) {
-      if (e.repeat || e.code !== 'KeyE') return;
-      const t = e.target;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      if (onFoot.state.active) actions.interact();
-    });
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tgt = e.target;
+      if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.isContentEditable)) return;
+      if (garageMenuOpen) {
+        if (e.code === 'Escape' || e.code === 'KeyE') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeGarageMenu();
+          return;
+        }
+        if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4' || e.code === 'Digit5') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const svcIdx = Number(e.code.charAt(5)) - 1;
+          if (GARAGE_SERVICES[svcIdx]) runGarageService(GARAGE_SERVICES[svcIdx].id);
+          return;
+        }
+        return;
+      }
+      if (e.code !== 'KeyE') return;
+      if (isModalCaptureActive()) return;
+      if (onFoot.state.active) {
+        actions.interact();
+      } else if (!interior && playerSim && playerSim.pos && track && track.seamlessInteriors && typeof track.seamlessInteriors.getGarageBayNear === 'function') {
+        const nearBay = track.seamlessInteriors.getGarageBayNear(playerSim.pos, 7.5);
+        if (nearBay) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          openGarageMenu();
+        }
+      }
+    }, true);
 
     // PROP-95 / PROP-96 / P90: Sanitized input router with preallocated state scratch (0 GC/key)
     const _inputRouterStateScratch = {
@@ -2067,7 +2386,7 @@ import './game/survival_and_photomode.js';
 
     function isUiTarget(target) {
       if (!target || !target.closest) return false;
-      return !!(target.closest('button') || target.closest('input') || target.closest('#psx-touch') || target.closest('#psx-sandbox-drawer') || target.closest('#psx-replay-bar'));
+      return !!(target.closest('button') || target.closest('input') || target.closest('#psx-touch') || target.closest('#psx-sandbox-drawer') || target.closest('#psx-replay-bar') || target.closest('#psx-garage-menu'));
     }
 
     // Free 360-degree camera orbit & zoom across ALL 4 camera modes (left/right drag + wheel)
@@ -2417,11 +2736,16 @@ import './game/survival_and_photomode.js';
           if (cwp) {
             _crashPos.x = cwp.x; _crashPos.z = cwp.z; crashTimer = Math.max(crashTimer, 1.5);
             if (traffic && typeof traffic.notifyCrash === 'function') traffic.notifyCrash(cwp.x, cwp.z);
+            notifySeamlessEvent('crash', cwp.x, cwp.z);
           }
         }
         if (isPlayer) {
           const impScale = clamp((ev.impulse || 0) / 14000, power * 0.65, 1.0);
           triggerRumble(110 + impScale * 240, clamp(impScale * 0.9, 0.25, 1.0), clamp(impScale * 1.05, 0.3, 1.0), true);
+          if (ev.isCarToCar && ((ev.speedMs || 0) >= 13.0 || (ev.impulse || 0) >= 11000) && (simClockSec - _lastImpactHeatSec) > 2.5) {
+            _lastImpactHeatSec = simClockSec;
+            escalateHeat(55, 'traffic_impact');
+          }
           if (crashCamEnabled && crashCamThermal && (ev.speedMs || 0) >= 16.5) {
             crashCamThermal.triggerCrash(ev.worldPoint || playerSim.pos, 'SEVERE IMPACT', playerSim.yaw);
           }
@@ -2482,8 +2806,12 @@ import './game/survival_and_photomode.js';
         } else if (ev.type === 'fuel_explosion') {
           _crashPos.x = wp.x; _crashPos.z = wp.z; crashTimer = Math.max(crashTimer, 2.0);
           if (traffic && typeof traffic.notifyCrash === 'function') traffic.notifyCrash(wp.x, wp.z);
+          notifySeamlessEvent('explosion', wp.x, wp.z);
           if (realismFX) realismFX.emitExplosionFireball(wp.x, wp.y, wp.z, particles);
+          else if (particles && typeof particles.emitExplosionVolumetric === 'function') particles.emitExplosionVolumetric(wp.x, wp.y, wp.z);
           if (audio && audio.playExplosion) audio.playExplosion(1.0);
+          else if (audio && audio.triggerImpact) audio.triggerImpact(18000, true);
+          escalateHeat(90, 'fuel_explosion');
           if (0.65 > camShake) camShake = 0.65;
           triggerRumble(420, 1.0, 1.0, true);
           if (isPlayer && crashCamEnabled && crashCamThermal) {
@@ -2514,6 +2842,10 @@ import './game/survival_and_photomode.js';
         const ev = events[i];
         const inten = clamp(ev.intensity || 0.7, 0.2, 1.0);
         if (ev.type === 'explosion') {
+          const ex = (typeof ev.x === 'number') ? ev.x : (ev.worldPoint ? ev.worldPoint.x : (playerSim && playerSim.pos ? playerSim.pos.x : 0));
+          const ez = (typeof ev.z === 'number') ? ev.z : (ev.worldPoint ? ev.worldPoint.z : (playerSim && playerSim.pos ? playerSim.pos.z : 0));
+          notifySeamlessEvent('explosion', ex, ez);
+          escalateHeat(90, 'barrel_explosion');
           if (audio && audio.playExplosion) audio.playExplosion(inten);
           else if (audio) audio.triggerImpact(16000 * inten, true);
           if (0.55 * inten > camShake) camShake = 0.55 * inten;
@@ -2626,6 +2958,7 @@ import './game/survival_and_photomode.js';
 
     const _freeCamFwd = new THREE.Vector3();
     let _frameStartMs = 0;
+    let frameEmaMs = 16.67;
     let _frameCcScale = 1.0;
     let _frameFootMove = null;
     let _frameDoorsNear = null;
@@ -2633,11 +2966,8 @@ import './game/survival_and_photomode.js';
 
     function beforeFrame(rawDt) {
       _frameStartMs = performance.now();
+      frameEmaMs = frameEmaMs * 0.88 + clamp(rawDt * 1000, 1, 250) * 0.12;
       const clampedDt = Math.min(Math.max(rawDt, 0), 0.05);
-      simClockSec += clampedDt;
-      _frameCcScale = crashCamThermal
-        ? crashCamThermal.stepCrashCam(clampedDt, playerSim, pipe.camera, track)
-        : 1.0;
 
       pollGamepad(clampedDt);
 
@@ -2654,7 +2984,7 @@ import './game/survival_and_photomode.js';
         if (track && track.update) track.update(pFx, pFz, pYaw, 0);
         if (pipe.updateSunShadow) pipe.updateSunShadow(pFx, pFy, pFz, _freeCamFwd.x, _freeCamFwd.z);
         const pf = survivalPhotoMgr.PHOTO_FILTERS[survivalPhotoMgr.photo.filterIdx];
-        const photoLabel = getStrings('common').photoMode || 'PHOTO MODE';
+        const photoLabel = t('banner', 'photoMode', 'PHOTO MODE');
         setDisplay(statusBanner, 'block');
         setText(statusBanner, photoLabel + ' [O EXIT] | WASD/Q/E FLY | [F] FILTER: ' + pf.name + ' | [H] HIDE HUD');
         pipe.renderer.render(pipe.scene, pipe.camera);
@@ -2665,7 +2995,7 @@ import './game/survival_and_photomode.js';
         if (audio && audio.setPaused && (!audio.isPaused || !audio.isPaused())) audio.setPaused(true);
         if (cockpit) cockpit.setVisible(false);
         const allRep = aiFleet ? aiFleet.getAllSims(playerSim) : [playerSim];
-        replaySys.stepReplay(clampedDt, keys, pipe.camera, allRep);
+        replaySys.stepReplay(clampedDt, keys, pipe.camera, allRep, (track && track.sampleHeight) ? track.sampleHeight : null);
         // PROP-29: Camera-guided shadow focus & chunk streamer in Replay Mode
         pipe.camera.getWorldDirection(_freeCamFwd);
         const rFx = pipe.camera.position.x + _freeCamFwd.x * 25;
@@ -2677,6 +3007,11 @@ import './game/survival_and_photomode.js';
         pipe.renderer.render(pipe.scene, pipe.camera);
         return false;
       }
+
+      simClockSec += clampedDt;
+      _frameCcScale = crashCamThermal
+        ? crashCamThermal.stepCrashCam(clampedDt, playerSim, pipe.camera, track)
+        : 1.0;
 
       if (audio && audio.setPaused && audio.isPaused && audio.isPaused()) audio.setPaused(false);
       smoothKbThrottle = kbThrottleStep(smoothKbThrottle, (keys.KeyW || keys.ArrowUp) ? 1 : 0, clampedDt);
@@ -2732,7 +3067,13 @@ import './game/survival_and_photomode.js';
       const focus = proofShotActive ? pipe.camera.position : (interior ? interior.door : onFoot.state.active ? onFoot.state.pos : playerSim.pos);
       const focusYaw = onFoot.state.active ? onFoot.state.yaw : playerSim.yaw;
       const frameWorkMs = Math.max(performance.now() - _frameStartMs, _lastFrameWorkMs);
-      if (track.update) track.update(focus.x, focus.z, focusYaw, simDt, frameWorkMs);
+      if (track.update) {
+        _trackUpdateOptsScratch.gameMinute = gameMinute;
+        _trackUpdateOptsScratch.npcBubbles = getNpcBubblesRef();
+        _trackUpdateOptsScratch.audio = audio;
+        _trackUpdateOptsScratch.lang = getLang();
+        track.update(focus.x, focus.z, focusYaw, simDt, frameWorkMs, _trackUpdateOptsScratch);
+      }
       const curNightFactor = getExteriorNightFactor();
       if (!interior && track && track.mats) {
         if (typeof track.mats.updateWater === 'function') track.mats.updateWater(simDt, true);
@@ -2782,6 +3123,32 @@ import './game/survival_and_photomode.js';
       // A16/C04: Step player & AI without duplicate pair collision pass; resolveVehiclePairs runs once symmetrically below
       playerSim.step(simDt, controls, track, null);
       if (aiFleet && !interior) aiFleet.stepAll(simDt, playerSim, track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
+      if (aiFleet && typeof aiFleet.consumeDispatchEvent === 'function') {
+        const dispatchEv = aiFleet.consumeDispatchEvent();
+        if (dispatchEv) handlePoliceDispatchEvent(dispatchEv);
+      }
+      if (_bustedReleaseTimer > 0) {
+        _bustedReleaseTimer -= simDt;
+        if (_bustedReleaseTimer <= 0) {
+          _bustedReleaseTimer = 0;
+          if (playerSim) {
+            playerSim.fireIntensity = 0;
+            playerSim.fireTimer = 0;
+            playerSim.exploded = false;
+            playerSim.engineSeized = false;
+            playerSim.engineHealth = Math.max(playerSim.engineHealth || 0, 0.85);
+            playerSim.radiatorHealth = Math.max(playerSim.radiatorHealth || 0, 0.85);
+            playerSim.fuelLeak = 0;
+            if ('fuelLeakRate' in playerSim) playerSim.fuelLeakRate = 0;
+            if (Array.isArray(playerSim.tirePunctured)) playerSim.tirePunctured.fill(false);
+            if (Array.isArray(playerSim.tireBlown)) playerSim.tireBlown.fill(false);
+            if (Array.isArray(playerSim.tirePressure)) playerSim.tirePressure.fill(1.0);
+            if (playerSim.vel) { playerSim.vel.x = 0; playerSim.vel.y = 0; playerSim.vel.z = 0; }
+            playerSim.parkedHandbrake = false;
+          }
+          if (aiFleet && typeof aiFleet.resetPositions === 'function') aiFleet.resetPositions();
+        }
+      }
       pipe.camera.getWorldDirection(_camFwd);
       pipe.camera.updateMatrixWorld();
       _projScreenScratch.multiplyMatrices(pipe.camera.projectionMatrix, pipe.camera.matrixWorldInverse);
@@ -2935,6 +3302,7 @@ import './game/survival_and_photomode.js';
       _worldEventsScratch.horn = hornTimer > 0 ? _hornPos : null;
       _worldEventsScratch.crash = crashTimer > 0 ? _crashPos : null;
       _worldEventsScratch.siren = null;
+      _worldEventsScratch.npcBubbles = getNpcBubblesRef();
       if (hornTimer > 0) _worldEventsScratch.horns.push(_hornPos);
       if (crashTimer > 0) _worldEventsScratch.crashes.push(_crashPos);
       if (!interior && aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleetSims.length > 0) {
@@ -2953,6 +3321,10 @@ import './game/survival_and_photomode.js';
           if (traffic && typeof traffic.notifySiren === 'function') {
             traffic.notifySiren(bestPol.pos.x, bestPol.pos.z, bestPol.yaw || 0, Math.hypot((bestPol.vel && bestPol.vel.x) || 0, (bestPol.vel && bestPol.vel.z) || 0), true);
           }
+          if (simClockSec - _lastSirenSeamNotifySec > 2.5) {
+            _lastSirenSeamNotifySec = simClockSec;
+            notifySeamlessEvent('siren', bestPol.pos.x, bestPol.pos.z);
+          }
         }
       }
       const emsWorldSiren = (!interior && ems && typeof ems.getActiveSirenSource === 'function')
@@ -2967,6 +3339,10 @@ import './game/survival_and_photomode.js';
           const emsSpd = Math.hypot(emsWorldSiren.vx || 0, emsWorldSiren.vz || 0);
           const emsYaw = emsSpd > 0.1 ? Math.atan2(-(emsWorldSiren.vx || 0), -(emsWorldSiren.vz || 0)) : 0;
           traffic.notifySiren(emsWorldSiren.x, emsWorldSiren.z, emsYaw, emsSpd, true);
+        }
+        if (simClockSec - _lastSirenSeamNotifySec > 2.5) {
+          _lastSirenSeamNotifySec = simClockSec;
+          notifySeamlessEvent('siren', emsWorldSiren.x, emsWorldSiren.z);
         }
       }
 
@@ -2994,6 +3370,9 @@ import './game/survival_and_photomode.js';
         if (people && people.setSignalTime) people.setSignalTime(sharedSigTime);
       }
       gameMinute += simDt * CLOCK_RATE / 60;
+      const stepHeatState = (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null;
+      _pedEnv.heatLevel = stepHeatState ? (stepHeatState.heatLevel || 0) : 0;
+      _pedEnv.policeSirenActive = Boolean(stepHeatState && stepHeatState.heatLevel > 0 && stepHeatState.activeUnits > 0);
       if (people && !interior) {
         // PROP-96: Hoisted zero-allocation wheel pool (no per-frame closure)
         _frameScratch.resetPedWheels();
@@ -3021,11 +3400,26 @@ import './game/survival_and_photomode.js';
         hornTimer = Math.max(0, hornTimer - simDt);
         crashTimer = Math.max(0, crashTimer - simDt);
         if (keys.KeyY && !onFoot.state.active && playerSim && hornTimer <= 0.18) actions.honk();
-        const isRaining = !!(currentWeatherId === 'rain' || (atmosphereMgr && atmosphereMgr.getState && atmosphereMgr.getState().rainActive));
+        const atmoSt = (atmosphereMgr && atmosphereMgr.getState) ? atmosphereMgr.getState() : null;
+        const rainInt = (atmoSt && Number.isFinite(atmoSt.rainIntensity)) ? atmoSt.rainIntensity : (currentWeatherId === 'rain' ? 1.0 : 0);
+        const isRaining = !!(currentWeatherId === 'rain' || (atmoSt && atmoSt.rainActive) || rainInt > 0.1);
+        const pTelNow = (playerSim && playerSim.getTelemetry) ? playerSim.getTelemetry() : null;
+        const pSpd = (playerSim && playerSim.vel) ? Math.hypot(playerSim.vel.x || 0, playerSim.vel.z || 0) : 0;
+        const isBurnout = Boolean(!onFoot.state.active && playerSim && controls.throttle > 0.65 && (controls.brake > 0.35 || controls.handbrake > 0.5 || (pTelNow && (pTelNow.slipRatio || 0) > 0.35)) && pSpd < 14);
+        const isSmoking = Boolean(playerSim && ((playerSim.fireIntensity || 0) > 0.05 || (playerSim.coolantTemp || 0) > 106 || (playerSim.radiatorHealth != null && playerSim.radiatorHealth < 0.45)));
         _pedEnv.rain = isRaining;
+        _pedEnv.rainIntensity = rainInt;
         _pedEnv.horn = hornTimer > 0 ? _hornPos : (trafficHorn || null);
         _pedEnv.crash = crashTimer > 0 ? _crashPos : null;
         _pedEnv.signalTime = sharedSigTime;
+        _pedEnv.openDoors = (track && track.seamlessInteriors && typeof track.seamlessInteriors.getOpenDoorsNear === 'function')
+          ? track.seamlessInteriors.getOpenDoorsNear(focus.x, focus.z, 28)
+          : null;
+        _pedEnv.onPedDoorPass = handlePedDoorPass;
+        _pedEnv.playerHorn = hornTimer > 0;
+        _pedEnv.playerBurnout = isBurnout;
+        _pedEnv.playerSmoking = isSmoking;
+        _pedEnv.playerPos = playerSim ? playerSim.pos : null;
         const pev = people.update(focus.x, focus.z, simDt, gameMinute, _frameScratch.pedWheels, onFoot.state.active ? onFoot.state.pos : null, _viewDirScratch, _pedEnv);
         for (let i = 0; i < pev.length; i++) {
           const ev = pev[i];
@@ -3037,11 +3431,12 @@ import './game/survival_and_photomode.js';
           }
           if (ev.type === 'emergency_call') {
             if (ems && typeof ems.dispatch === 'function') ems.dispatch(ev.x, ev.z, ev.victimId);
-            showSubtitle('WITNESS CALLED 911 — EMERGENCY SERVICES DISPATCHED', 3.4, true);
+            showSubtitle(t('subtitle', 'witness911', 'WITNESS CALLING 911...'), 3.4, true);
             continue;
           }
           if (ev.type === 'wanted_alert') {
-            showSubtitle('WITNESS ALERTED POLICE — HEAT LEVEL RISING', 3.4, true);
+            showSubtitle(t('subtitle', 'witnessPolice', 'POLICE DISPATCHED TO YOUR LOCATION'), 3.4, true);
+            escalateHeat(100, 'witness');
             continue;
           }
           if (ev.type === 'splash') {
@@ -3051,6 +3446,10 @@ import './game/survival_and_photomode.js';
           if (ev.heavy || ev.tier === 'medium') { _crashPos.x = ev.x; _crashPos.z = ev.z; crashTimer = Math.max(crashTimer, ev.heavy ? 1.8 : 1.0); }
           if (!ev.player) continue;
           const isLight = ev.tier === 'light';
+          if (ev.heavy && (simClockSec - _lastImpactHeatSec) > 2.0) {
+            _lastImpactHeatSec = simClockSec;
+            escalateHeat(55, 'pedestrian_impact');
+          }
           camShake = Math.max(camShake, ev.heavy ? 0.32 : isLight ? 0.10 : 0.22);
           if (audio) {
             const impAmt = Math.min(0.85, (isLight ? 0.22 : ev.speed / 22));
@@ -3067,7 +3466,15 @@ import './game/survival_and_photomode.js';
         }
       }
       if (ems && !interior && typeof ems.update === 'function') {
-        ems.update(simDt, focus.x, focus.z, _pedEnv);
+        const emsEvents = ems.update(simDt, focus.x, focus.z, _pedEnv);
+        if (emsEvents && emsEvents.length) {
+          for (let ei = 0; ei < emsEvents.length; ei++) {
+            const eEv = emsEvents[ei];
+            if (eEv.type === 'ems_arrived') showSubtitle(t('subtitle', 'emsArrived'), 3.2, false);
+            else if (eEv.type === 'ems_treated') showSubtitle(t('subtitle', 'emsTreated'), 3.4, false);
+            else if (eEv.type === 'ems_aborted') showSubtitle(t('subtitle', 'emsAborted'), 3.2, true);
+          }
+        }
       }
       const emsCol = (ems && typeof ems.getVehicleCollider === 'function') ? ems.getVehicleCollider() : null;
       // A24: Query track.doorsNear ONCE per step and reuse for minimap + door interaction
@@ -3077,17 +3484,16 @@ import './game/survival_and_photomode.js';
       _frameDoorsNear = frameDoorsNear;
       if (onFoot.state.active && footMove) {
         _frameScratch.resetFootBumps();
-        const pushBump = _frameScratch.pushFootBump;
         if (!interior) {
           if (playerSim && playerSim.pos && Math.abs(playerSim.pos.x - focus.x) <= 12 && Math.abs(playerSim.pos.z - focus.z) <= 12) {
             const ph = (playerSim.spec && (playerSim.spec.bodyHeight || (playerSim.spec.mass > 4000 ? 2.4 : 1.42))) || 1.42;
-            pushBump(playerSim.pos.x, playerSim.pos.y, playerSim.pos.z, playerSim.yaw, playerSim.spec.halfWidth, playerSim.spec.halfLength, ph, playerSim.vel.x, playerSim.vel.z);
+            pushFootBump(playerSim.pos.x, playerSim.pos.y, playerSim.pos.z, playerSim.yaw, playerSim.spec.halfWidth, playerSim.spec.halfLength, ph, playerSim.vel.x, playerSim.vel.z, playerSim, (playerSim.angVel && playerSim.angVel.y) || 0);
           }
           for (let i = 0; i < aiSims.length; i++) {
             const sm = aiSims[i];
             if (!sm || !sm.pos || Math.abs(sm.pos.x - focus.x) > 12 || Math.abs(sm.pos.z - focus.z) > 12) continue;
             const ah = (sm.spec && (sm.spec.bodyHeight || (sm.spec.mass > 4000 ? 2.4 : 1.42))) || 1.42;
-            pushBump(sm.pos.x, sm.pos.y, sm.pos.z, sm.yaw, sm.spec.halfWidth, sm.spec.halfLength, ah, sm.vel.x, sm.vel.z);
+            pushFootBump(sm.pos.x, sm.pos.y, sm.pos.z, sm.yaw, sm.spec.halfWidth, sm.spec.halfLength, ah, sm.vel.x, sm.vel.z, sm, (sm.angVel && sm.angVel.y) || 0);
           }
           if (traffic) {
             const tc = traffic.cars();
@@ -3095,11 +3501,11 @@ import './game/survival_and_photomode.js';
               const c = tc[i];
               if (Math.abs(c.x - focus.x) > 12 || Math.abs(c.z - focus.z) > 12) continue;
               const ty = (typeof c.y === 'number') ? c.y : (track && track.getGroundInfo ? track.getGroundInfo(c.x, c.z).height : focus.y);
-              pushBump(c.x, ty, c.z, c.yaw, c.hx, c.hz, c.h || 1.45, -Math.sin(c.yaw) * c.speed, -Math.cos(c.yaw) * c.speed);
+              pushFootBump(c.x, ty, c.z, c.yaw, c.hx, c.hz, c.h || 1.45, -Math.sin(c.yaw) * c.speed, -Math.cos(c.yaw) * c.speed, c.id != null ? c.id : c, c.yawRate || 0);
             }
           }
           if (emsCol && Math.abs(emsCol.x - focus.x) <= 12 && Math.abs(emsCol.z - focus.z) <= 12) {
-            pushBump(emsCol.x, emsCol.y, emsCol.z, emsCol.yaw, emsCol.hw, emsCol.hl, 2.25, emsCol.vx, emsCol.vz);
+            pushFootBump(emsCol.x, emsCol.y, emsCol.z, emsCol.yaw, emsCol.hw, emsCol.hl, 2.25, emsCol.vx, emsCol.vz, 'ems_ambulance', emsCol.yawRate || 0);
           }
         }
         // PROP-091: Smooth 0.35 s door-open boarding animation into vehicle
@@ -3321,7 +3727,7 @@ import './game/survival_and_photomode.js';
       if (worldExtrasMgr) {
         extrasState = worldExtrasMgr.update(simDt, allSims, pipe.camera, !!interior);
         if (audio && audio.updateTornadoWind) {
-          audio.updateTornadoWind((extrasState.tornadoActive && !interior) ? Math.max(0.18, extrasState.tornadoProximity) : 0);
+          audio.updateTornadoWind((extrasState.tornadoActive && !interior) ? Math.max(0.18, extrasState.tornadoProximity) : 0, extrasState.tornadoPos || null);
         }
       }
       if (survivalPhotoMgr) {
@@ -3391,28 +3797,6 @@ import './game/survival_and_photomode.js';
 
       hudBridge.stepSubtitle(clampedDt);
       showClock();
-      if (minimap) {
-        const emsCol = (ems && typeof ems.getVehicleCollider === 'function') ? ems.getVehicleCollider() : null;
-        _minimapExtra.onFoot = !!onFoot.state.active;
-        _minimapExtra.hasCar = !!(playerSim && playerSim.pos);
-        if (_minimapExtra.hasCar) { _minimapExtra.carX = playerSim.pos.x; _minimapExtra.carZ = playerSim.pos.z; }
-        _minimapExtra.doors = _frameDoorsNear;
-        _minimapExtra.interior = interior || null;
-        _minimapExtra.traffic = (traffic && typeof traffic.cars === 'function') ? traffic.cars() : null;
-        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleet.getAISims) ? aiFleet.getAISims() : null;
-        if (emsCol) { _emsMiniArr[0] = emsCol; _minimapExtra.ems = _emsMiniArr; }
-        else { _minimapExtra.ems = _emptyArr; }
-        minimap.update(focus.x, focus.z, focusYaw, _minimapExtra);
-      }
-
-      // A20 / P33-P46 / P73 / P87: Seamless world-space interior audio, rain shelter & soft ambient sync
-      _seamSyncCtxScratch.audio = audio;
-      _seamSyncCtxScratch.atmosphereMgr = atmosphereMgr;
-      _seamSyncCtxScratch.lights = pipe ? pipe.lights : null;
-      _seamSyncCtxScratch.legacyInterior = interior;
-      _frameSeamState = interiorCtrl.syncSeamlessFrame(track, _seamSyncCtxScratch);
-      const isIndoorsAny = Boolean(interior || (_frameSeamState && _frameSeamState.indoorBlend > 0.5));
-
       let atmoState = null;
       if (atmosphereMgr) {
         atmoState = atmosphereMgr.update(clampedDt, playerSim, pipe.camera, track, camIndex);
@@ -3429,24 +3813,48 @@ import './game/survival_and_photomode.js';
           }
         }
       }
+
+      // A20 / D03: Sync seamless interior AFTER atmosphereMgr.update so scene.userData base light intensities are fresh
+      _seamSyncCtxScratch.audio = audio;
+      _seamSyncCtxScratch.atmosphereMgr = atmosphereMgr;
+      _seamSyncCtxScratch.lights = pipe ? pipe.lights : null;
+      _seamSyncCtxScratch.scene = pipe ? pipe.scene : null;
+      _seamSyncCtxScratch.legacyInterior = interior;
+      _frameSeamState = interiorCtrl.syncSeamlessFrame(track, _seamSyncCtxScratch);
+      const isIndoorsAny = Boolean(interior || (_frameSeamState && _frameSeamState.indoorBlend > 0.5));
+
+      if (minimap) {
+        const emsCol = (ems && typeof ems.getVehicleCollider === 'function') ? ems.getVehicleCollider() : null;
+        _minimapExtra.onFoot = !!onFoot.state.active;
+        _minimapExtra.hasCar = !!(playerSim && playerSim.pos);
+        if (_minimapExtra.hasCar) { _minimapExtra.carX = playerSim.pos.x; _minimapExtra.carZ = playerSim.pos.z; }
+        _minimapExtra.doors = _frameDoorsNear;
+        _minimapExtra.interior = interior || interiorCtrl.getActiveWorldInterior() || null;
+        _minimapExtra.traffic = (traffic && typeof traffic.cars === 'function') ? traffic.cars() : null;
+        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleet.getAISims) ? aiFleet.getAISims() : null;
+        if (emsCol) { _emsMiniArr[0] = emsCol; _minimapExtra.ems = _emsMiniArr; }
+        else { _minimapExtra.ems = _emptyArr; }
+        minimap.update(focus.x, focus.z, focusYaw, _minimapExtra);
+      }
       if (survivalPhotoMgr) {
         const sv = survivalPhotoMgr.survival;
         const jp = survivalPhotoMgr.jump;
         const wn = winchMgr ? winchMgr.getState() : null;
         if (sv.active) {
           setDisplay(statusBanner, 'block');
+          const survLbl = t('banner', 'survival', 'SURVIVAL WAVES');
           setText(statusBanner, sv.gameOver
-            ? ('SURVIVAL OVER | WAVE ' + sv.wave + ' | WRECKS: ' + sv.kills + ' | BEST: ' + sv.bestKills + ' [R RESTART]')
-            : ('SURVIVAL WAVE ' + sv.wave + ' | WRECKS: ' + sv.kills + ' | TIME: ' + Math.floor(sv.timeAlive) + 'S | REC: ' + sv.bestKills));
+            ? (survLbl + ' OVER | WAVE ' + sv.wave + ' | WRECKS: ' + sv.kills + ' | BEST: ' + sv.bestKills + ' [R]')
+            : (survLbl + ' ' + sv.wave + ' | WRECKS: ' + sv.kills + ' | TIME: ' + Math.floor(sv.timeAlive) + 'S | REC: ' + sv.bestKills));
         } else if (jp.airborne && jp.currentDist >= 4) {
           setDisplay(statusBanner, 'block');
-          setText(statusBanner, 'AIRTIME: ' + jp.currentDist.toFixed(1) + ' M | BEST: ' + jp.bestDist.toFixed(1) + ' M');
+          setText(statusBanner, t('banner', 'airtime', 'AIRTIME') + ': ' + jp.currentDist.toFixed(1) + ' M | BEST: ' + jp.bestDist.toFixed(1) + ' M');
         } else if (jp.bannerTimer > 0) {
           setDisplay(statusBanner, 'block');
-          setText(statusBanner, 'LANDED! DISTANCE: ' + jp.lastDist.toFixed(1) + ' M | BEST: ' + jp.bestDist.toFixed(1) + ' M');
+          setText(statusBanner, t('banner', 'airtime', 'AIRTIME') + ' — ' + jp.lastDist.toFixed(1) + ' M | BEST: ' + jp.bestDist.toFixed(1) + ' M');
         } else if (wn && wn.attached) {
           setDisplay(statusBanner, 'block');
-          setText(statusBanner, 'WINCH HOOKED [J REEL IN | U RELEASE] | TENSION: ' + Math.round(wn.tension * 100) + '%');
+          setText(statusBanner, t('banner', 'winchHooked', 'WINCH HOOKED') + ' [J / U] | ' + Math.round(wn.tension * 100) + '%');
         } else {
           setDisplay(statusBanner, 'none');
         }
@@ -3464,8 +3872,13 @@ import './game/survival_and_photomode.js';
       cameraCtrl.syncAudioListenerPose(audio, pipe.camera);
 
       if (audio) {
+        const curIndoorBlend = _frameSeamState ? _frameSeamState.indoorBlend : (interior ? 1 : 0);
+        const curRoomType = _frameSeamState ? _frameSeamState.roomType : (interior ? interior.kind : 'small');
         pTel.onFoot = !!onFoot.state.active;
         pTel.indoor = isIndoorsAny;
+        pTel.carPos = playerSim ? playerSim.pos : null;
+        pTel.indoorBlend = curIndoorBlend;
+        pTel.roomType = curRoomType;
         pTel.listenerDist = onFoot.state.active && playerSim && playerSim.pos
           ? Math.hypot(onFoot.state.pos.x - playerSim.pos.x, onFoot.state.pos.z - playerSim.pos.z)
           : 0;
@@ -3473,6 +3886,8 @@ import './game/survival_and_photomode.js';
         if (audio.updateCityAmbience) {
           const ao = _frameScratch.ambienceOpts;
           ao.indoor = isIndoorsAny;
+          ao.indoorBlend = curIndoorBlend;
+          ao.roomType = curRoomType;
           ao.rainIntensity = atmoState ? (atmoState.rainIntensity || 0) : 0;
           ao.nightFactor = getExteriorNightFactor();
           ao.urbanFactor = currentMapId === 'cityCross' ? 0.78 : 0.35;
@@ -3485,6 +3900,7 @@ import './game/survival_and_photomode.js';
           _audioRealismScratch.fireIntensity = pTel.fireIntensity || 0;
           _audioRealismScratch.rimGrindIntensity = pTel.rimGrindIntensity || 0;
           _audioRealismScratch.nitroActive = !!pTel.nitroActive;
+          _audioRealismScratch.firePos = playerSim ? playerSim.pos : null;
           audio.updateRealismLoops(_audioRealismScratch);
         }
         if (audio.setPoliceSiren) {
@@ -3536,6 +3952,9 @@ import './game/survival_and_photomode.js';
           }
         }
       }
+      const nearSeamStation = (onFoot.state.active && !interior && !activeRoofAccess && track && track.seamlessInteriors && typeof track.seamlessInteriors.getNearestStation === 'function')
+        ? track.seamlessInteriors.getNearestStation(onFoot.state.pos)
+        : null;
       if (footNoticeTimer > 0) {
         setDisplay(statusBanner, 'block');
         setText(statusBanner, footNoticeText);
@@ -3545,7 +3964,7 @@ import './game/survival_and_photomode.js';
         if (w.down > 0) {
           setText(statusBanner, t('prompts', 'knockedDown'));
         } else if (w.seated) {
-          setText(statusBanner, 'SITTING — RESTING | MOVE OR [E] STAND UP');
+          setText(statusBanner, t('prompts', 'sittingHint'));
         } else if (interior) {
           const atExit = interior.kind !== 'panoramic_office' && Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55;
           const atElev = nearElevator();
@@ -3571,6 +3990,10 @@ import './game/survival_and_photomode.js';
           setText(statusBanner, t('prompts', 'roofAccess'));
         } else if (nearRoofProp) {
           setText(statusBanner, '[E] ' + (nearRoofProp.label || nearRoofProp.type.toUpperCase()));
+        } else if (nearSeamStation) {
+          setText(statusBanner, nearSeamStation.stationType === 'locked_door'
+            ? nearSeamStation.label
+            : ('[E] ' + (nearSeamStation.label || t('interior', 'pressInteract'))));
         } else if (nearDoor) {
           const sched = getDoorScheduleInfo(nearDoor, typeof gameMinute === 'number' ? gameMinute : 720);
           nearDoor._cachedSched = sched;
@@ -3578,11 +4001,14 @@ import './game/survival_and_photomode.js';
         } else if (nearBench) {
           setText(statusBanner, t('prompts', 'sitOnBench'));
         } else if (onFoot.canEnter(playerSim, track)) {
-          setText(statusBanner, 'ON FOOT | [F] DRIVE | [SPACE] JUMP / MANTLE | [SHIFT] RUN');
+          setText(statusBanner, t('banner', 'onFoot', 'ON FOOT') + ' | ' + t('prompts', 'enterVehicle') + ' | [SPACE] JUMP / [SHIFT] RUN');
         } else {
-          const hpTag = (typeof w.hp === 'number' && w.hp < 100) ? (' | HP ' + Math.round(w.hp)) : '';
-          setText(statusBanner, 'ON FOOT' + hpTag + ' | WASD WALK | [SPACE] JUMP/MANTLE | [E] INTERACT | [C] CAM');
+          const hpTag = (typeof w.hp === 'number' && w.hp < 100) ? (' | ' + t('hud', 'hp', 'HP') + ' ' + Math.round(w.hp)) : '';
+          setText(statusBanner, t('banner', 'onFoot', 'ON FOOT') + hpTag + ' | WASD | [SPACE] JUMP | [E] INTERACT | [C] CAM');
         }
+      } else if (!interior && _nearGarageBayPrompt) {
+        setDisplay(statusBanner, 'block');
+        setText(statusBanner, t('prompts.garageDriveUp') || '[E] GARAGE / TUNING');
       }
       // PROP-092 / A24: Project compact world-space diegetic prompt over nearest interactable (reuse cached schedule)
       const nearDoorSched = nearDoor ? (nearDoor._cachedSched || getDoorScheduleInfo(nearDoor, typeof gameMinute === 'number' ? gameMinute : 720)) : null;
@@ -3608,6 +4034,15 @@ import './game/survival_and_photomode.js';
           setDiegeticPrompt(ed.x, ed.y + 1.7, ed.z, t('prompts', 'roofAccess'), false);
         } else if (nearRoofProp) {
           setDiegeticPrompt(nearRoofProp.x, (activeRoofAccess ? activeRoofAccess.roofY : w.pos.y) + 1.45, nearRoofProp.z, '[E] ' + (nearRoofProp.label || nearRoofProp.type.toUpperCase()), false);
+        } else if (nearSeamStation) {
+          const isLocked = nearSeamStation.stationType === 'locked_door';
+          setDiegeticPrompt(
+            nearSeamStation.x,
+            (typeof nearSeamStation.floorY === 'number' ? nearSeamStation.floorY : w.pos.y) + 1.45,
+            nearSeamStation.z,
+            isLocked ? nearSeamStation.label : ('[E] ' + (nearSeamStation.label || t('interior', 'pressInteract'))),
+            isLocked
+          );
         } else if (nearDoor && nearDoorSched) {
           setDiegeticPrompt(nearDoor.x, w.pos.y + 1.85, nearDoor.z, nearDoorSched.open ? (t('prompts', 'enterBuilding') + ' — ' + (nearDoor.label || 'DOOR') + ' (' + t('prompts', 'openTag') + ')') : nearDoorSched.closedPrompt, !nearDoorSched.open);
         } else if (onFoot.canEnter(playerSim, track)) {
@@ -3686,8 +4121,24 @@ import './game/survival_and_photomode.js';
         _hudUiStateScratch.onFoot = onFoot.state.active;
         _hudUiStateScratch.gamepadConnected = gamepadConnected;
         _hudUiStateScratch.rendererInfo = pipe.renderer.info;
-        _hudUiStateScratch.playerHp = onFoot && onFoot.state ? onFoot.state.hp : 1.0;
+        _hudUiStateScratch.playerHp = onFoot && onFoot.state ? (onFoot.state.hp / (onFoot.state.maxHp || 100)) : 1.0;
         _hudUiStateScratch.playerStamina = onFoot && onFoot.state ? onFoot.state.stamina : 1.0;
+        _hudUiStateScratch.frameMs = frameEmaMs;
+        const heatState = (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null;
+        _hudUiStateScratch.heatLevel = heatState ? (heatState.heatLevel || 0) : 0;
+        _hudUiStateScratch.heatEvading = Boolean(heatState && (heatState.evading || heatState.heatEvading));
+        _hudUiStateScratch.bustedProgress = heatState ? (heatState.bustedProgress || 0) : 0;
+        _hudUiStateScratch.puncturedCount = (pTel && typeof pTel.puncturedCount === 'number') ? pTel.puncturedCount : 0;
+        _hudUiStateScratch.fuelLeakRate = (pTel && typeof pTel.fuelLeakRate === 'number') ? pTel.fuelLeakRate : 0;
+        _hudUiStateScratch.fireIntensity = (pTel && typeof pTel.fireIntensity === 'number') ? pTel.fireIntensity : 0;
+        _nearGarageBayPrompt = Boolean(
+          !onFoot.state.active && !interior && playerSim && playerSim.pos &&
+          track && track.seamlessInteriors && typeof track.seamlessInteriors.getGarageBayNear === 'function' &&
+          track.seamlessInteriors.getGarageBayNear(playerSim.pos, 7.5)
+        );
+        if (garageMenuOpen && playerEconomy && Math.round(playerEconomy.cash) !== _lastGarageCashShown) {
+          refreshGarageMenu();
+        }
         hud.updateHUD(pTel, _hudUiStateScratch, playerSim, aiSims);
       }
 
@@ -3819,10 +4270,15 @@ import './game/survival_and_photomode.js';
       getPropsManager: function () { return propsManager; },
       getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
       switchMap: switchMap,
-      applyWeather: applyWeather
+      applyWeather: applyWeather,
+      openGarageMenu: openGarageMenu,
+      closeGarageMenu: closeGarageMenu,
+      applyGarageService: function (serviceId) { return runGarageService(serviceId); },
+      getHeatState: function () { return (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null; }
     };
 
     window.addEventListener('pagehide', () => {
+      if (aiFleet && typeof aiFleet.dispose === 'function') aiFleet.dispose();
       if (hud && hud.dispose) hud.dispose();
       if (audio && audio.dispose) audio.dispose();
     });

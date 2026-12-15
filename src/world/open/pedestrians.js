@@ -11,7 +11,7 @@ import {
   CLOCK_RATE, DAY,
 } from './people.js';
 import { streetscape, signalPhase } from './streetscape.js';
-import { createNpcBubbleSystem } from './npc_bubbles.js';
+import { createNpcBubbleSystem, pickConversationPair } from './npc_bubbles.js';
 
 // The people on the streets near the player. Every resident has a day (people.js); the few whose
 // day puts them outdoors near the player are brought to life here as walkers with human perception
@@ -588,10 +588,15 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'shop_enter') { pool = BARKS.greet_warm; bubbleCat = 'shop_enter'; bubbleMood = 'greeting'; }
     else if (kind === 'shop_exit') { pool = BARKS.greet_warm; bubbleCat = 'shop_exit'; bubbleMood = 'greeting'; }
     else if (kind === 'rain') { pool = BARKS.rain; bubbleCat = 'rain'; bubbleMood = 'chat'; }
+    else if (kind === 'rain_heavy') { pool = BARKS.rain; bubbleCat = 'rain_heavy'; bubbleMood = 'chat'; }
     else if (kind === 'night') { pool = BARKS.night; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'morning') { pool = BARKS.morning; bubbleCat = 'greeting'; bubbleMood = 'greeting'; }
     else if (kind === 'car_damage') { pool = BARKS.car_damage; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'car_fast') { pool = BARKS.car_fast; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'player_horn') { pool = BARKS.annoyed; bubbleCat = 'player_horn'; bubbleMood = 'panic'; }
+    else if (kind === 'player_burnout_cheer') { pool = BARKS.car_fast; bubbleCat = 'player_burnout_cheer'; bubbleMood = 'greeting'; }
+    else if (kind === 'player_burnout_cough') { pool = BARKS.annoyed; bubbleCat = 'player_burnout_cough'; bubbleMood = 'chat'; }
+    else if (kind === 'player_smoking') { pool = BARKS.car_damage; bubbleCat = 'player_smoking'; bubbleMood = 'panic'; }
     else if (kind === 'greet') {
       bubbleCat = 'greeting'; bubbleMood = 'greeting';
       if (a.res.role === 'retiree') pool = BARKS.greet_retiree;
@@ -604,8 +609,9 @@ export function createPedestrians(region, scene, opts = {}) {
     const text = pool[idx];
     a.barkCooldown = (kind === 'panic' || kind === 'flee' || kind === 'hurt') ? 2.6 : 5.2;
 
-    // Spawn 3D PSX overhead bubble (distance-culled at 28 m inside npcBubbles)
-    if (npcBubbles) {
+    // C06: Compute distance to player BEFORE spawning bubble so distant NPCs never starve the 12-slot pool
+    const distToPlayer = Math.hypot(a.x - lastFocusX, a.z - lastFocusZ);
+    if (npcBubbles && (force || distToPlayer <= 28.0)) {
       npcBubbles.spawn({
         ownerId: a.res.id,
         agent: a,
@@ -619,13 +625,48 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     const evt = { type: 'bark', kind, x: a.x, y: a.y + 1.85, z: a.z, text, residentId: a.res.id, role: a.res.role };
-    const distToPlayer = Math.hypot(a.x - lastFocusX, a.z - lastFocusZ);
     // A06 / P03: Only emit HUD subtitle event if within 35 m or direct player interaction (no 150 m toast spam)
     if (force || distToPlayer <= HUD_TOAST_RADIUS) {
       events.push(evt);
     }
     if (opts.onBark) opts.onBark(evt);
     return evt;
+  }
+
+  /** E06: Start a 2-way turn-taking bilingual conversation between two nearby NPCs (< 22 m from player). */
+  function startTwoWayConversation(a, b, topic = null) {
+    if (!a || !b || a.gone || b.gone) return false;
+    const midX = (a.x + b.x) * 0.5, midZ = (a.z + b.z) * 0.5;
+    if (Math.hypot(midX - lastFocusX, midZ - lastFocusZ) >= 22.0) return false;
+    const seed = a.res.id * 3 + b.res.id + Math.floor(simTime * 0.25);
+    const [lineA, lineB] = pickConversationPair(seed, topic);
+    if (npcBubbles) {
+      npcBubbles.spawn({
+        ownerId: a.res.id,
+        agent: a,
+        text: lineA,
+        category: 'chat',
+        mood: 'chat',
+        x: a.x,
+        y: a.y,
+        z: a.z,
+        duration: 2.6,
+      });
+    }
+    const replyDelay = 1.6 + ((a.res.id + b.res.id) % 8) * 0.1; // 1.6 - 2.3 s
+    b.pendingReplyText = lineB;
+    b.pendingReplyT = replyDelay;
+    b.pendingReplyFrom = a;
+    a.barkCooldown = Math.max(a.barkCooldown, 5.2);
+    b.barkCooldown = Math.max(b.barkCooldown, 5.2);
+    // Turn both heads toward each other
+    const angA = Math.atan2(-(b.x - a.x), -(b.z - a.z)) - a.yaw;
+    a.headTargetYaw = Math.max(-0.85, Math.min(0.85, Math.atan2(Math.sin(angA), Math.cos(angA))));
+    a.headHoldT = Math.max(a.headHoldT, 3.2);
+    const angB = Math.atan2(-(a.x - b.x), -(a.z - b.z)) - b.yaw;
+    b.headTargetYaw = Math.max(-0.85, Math.min(0.85, Math.atan2(Math.sin(angB), Math.cos(angB))));
+    b.headHoldT = Math.max(b.headHoldT, 3.4);
+    return true;
   }
 
   /** Nearest signalized intersection node within 24 m (legacy fallback only when waypoint lacks nodeId). */
@@ -729,6 +770,10 @@ export function createPedestrians(region, scene, opts = {}) {
       faceExpr: FACE_EXPR.NEUTRAL,
       fleeX: 0, fleeZ: 0, fleeT: 0, fleeSlideX: 0, fleeSlideZ: 0, fleeSlideT: 0,
       chatPartner: null, chatT: 0, chatCooldown: 4 + (res.id % 9) * 1.4,
+      pendingReplyText: null, pendingReplyT: 0, pendingReplyFrom: null,
+      benchChatCooldown: 5 + (res.id % 7) * 1.6,
+      shopVisit: null, shopVisitCooldown: 8 + (res.id % 11) * 2.0,
+      playerReactCooldown: 0,
       phoneT: 0, phoneCooldown: 8 + (res.id % 11) * 1.8,
       pairPartner: null, pairT: 0, persistentPair: false,
       _pushed: false,
@@ -1000,6 +1045,9 @@ export function createPedestrians(region, scene, opts = {}) {
       a.chatPartner = null;
       a.chatT = 0;
     }
+    a.pendingReplyText = null;
+    a.pendingReplyT = 0;
+    a.pendingReplyFrom = null;
     a.phoneT = 0;
     if (!a.persistentPair) {
       a.pairPartner = null;
@@ -1871,30 +1919,141 @@ export function createPedestrians(region, scene, opts = {}) {
       }
     }
 
-    const rain = !!(env && env.rain);
+    const rainIntensity = (env && Number.isFinite(env.rainIntensity)) ? env.rainIntensity : ((env && env.rain) ? 1.0 : 0);
+    const heavyRain = rainIntensity > 0.35;
+    const rain = !!(env && env.rain) || heavyRain;
     const aliveUpright = a.down <= 0 && !isLowProfile(a.state);
-    a.rainPose += ((rain && a.mode === 'walk' && aliveUpright ? 1 : 0) - a.rainPose) * Math.min(1, dt * 6);
+    a.benchChatCooldown = Math.max(0, (a.benchChatCooldown || 0) - dt);
+    a.shopVisitCooldown = Math.max(0, (a.shopVisitCooldown || 0) - dt);
+    a.playerReactCooldown = Math.max(0, (a.playerReactCooldown || 0) - dt);
+
+    // E06: Step scheduled 2-way conversation reply
+    if (a.pendingReplyText) {
+      if (!aliveUpright || a.panic > 0 || a.gone || !a.pendingReplyFrom || a.pendingReplyFrom.gone) {
+        a.pendingReplyText = null;
+        a.pendingReplyT = 0;
+        a.pendingReplyFrom = null;
+      } else {
+        a.pendingReplyT -= dt;
+        const from = a.pendingReplyFrom;
+        const angR = Math.atan2(-(from.x - a.x), -(from.z - a.z)) - a.yaw;
+        a.headTargetYaw = Math.max(-0.85, Math.min(0.85, Math.atan2(Math.sin(angR), Math.cos(angR))));
+        a.headHoldT = Math.max(a.headHoldT, 0.45);
+        if (a.pendingReplyT <= 0) {
+          const replyTxt = a.pendingReplyText;
+          a.pendingReplyText = null;
+          a.pendingReplyT = 0;
+          a.pendingReplyFrom = null;
+          if (npcBubbles && Math.hypot(a.x - lastFocusX, a.z - lastFocusZ) <= 26.0) {
+            npcBubbles.spawn({
+              ownerId: a.res.id,
+              agent: a,
+              text: replyTxt,
+              category: 'chat',
+              mood: 'chat',
+              x: a.x,
+              y: a.y,
+              z: a.z,
+              duration: 2.8,
+            });
+          }
+          a.headHoldT = Math.max(a.headHoldT, 2.0);
+        }
+      }
+    }
+
+    // E08: Player-aware street reactions (horn blast, burnout/drift smoke, smoking/wrecked player car)
+    if (
+      env && aliveUpright && a.panic <= 0 && a.playerReactCooldown <= 0 && a.barkCooldown <= 0 &&
+      (env.playerHorn || env.playerBurnout || env.playerSmoking)
+    ) {
+      const pxRef = (env.playerPos && Number.isFinite(env.playerPos.x)) ? env.playerPos.x : lastFocusX;
+      const pzRef = (env.playerPos && Number.isFinite(env.playerPos.z)) ? env.playerPos.z : lastFocusZ;
+      const pdx = pxRef - a.x, pdz = pzRef - a.z;
+      const pd2 = pdx * pdx + pdz * pdz;
+      if (pd2 < 16.0 * 16.0 && pd2 > 0.25) {
+        const pang = Math.atan2(-pdx, -pdz) - a.yaw;
+        a.headTargetYaw = Math.max(-0.85, Math.min(0.85, Math.atan2(Math.sin(pang), Math.cos(pang))));
+        a.headHoldT = Math.max(a.headHoldT, 2.0);
+        a.playerReactCooldown = 8.0 + (a.res.id % 5) * 1.4;
+        if (env.playerHorn) {
+          emitBark(a, 'player_horn');
+        } else if (env.playerSmoking) {
+          emitBark(a, 'player_smoking');
+        } else if (env.playerBurnout) {
+          emitBark(a, (a.res.id & 1) === 0 ? 'player_burnout_cheer' : 'player_burnout_cough');
+        }
+      }
+    }
+
+    a.rainPose += ((rain && (a.mode === 'walk' || a.mode === 'shop_visit') && aliveUpright ? 1 : 0) - a.rainPose) * Math.min(1, dt * 6);
     const wantUmbrella = rain && a.res.hasUmbrella && aliveUpright && a.panic <= 0 && a.sit < 0.4 && !a.witnessState;
     a.umbrellaBlend += ((wantUmbrella ? 1 : 0) - a.umbrellaBlend) * Math.min(1, dt * 5);
     if (!rain) a.rainShelterTried = false;
     if (rain && !a.res.hasUmbrella && !a.rainShelterTried && aliveUpright && a.mode === 'walk' && a.panic <= 0) {
       a.rainShelterTried = true;
-      const shelter = nearestShelter(region, a.x, a.z, 65);
-      if (shelter) {
-        const nearP = nearestSidewalkPlace(region, a.x, a.z, 45);
-        if (nearP) {
-          const shRoute = walkRoute(region, nearP, shelter, a.res.off);
-          if (shRoute && shRoute.pts && shRoute.pts.length >= 2) {
-            a.route = shRoute;
-            a.dist = 0;
+      let tookOpenDoor = false;
+      // E07: In heavy rain (rainIntensity > 0.35), hurry toward nearby open walk-in doors first
+      if (heavyRain && env && Array.isArray(env.openDoors) && env.openDoors.length > 0) {
+        let bestDoor = null, bestD2 = 26 * 26;
+        for (let di = 0; di < env.openDoors.length; di++) {
+          const d = env.openDoors[di];
+          if (!d || d.open === false) continue;
+          const ddx = d.x - a.x, ddz = d.z - a.z, dd2 = ddx * ddx + ddz * ddz;
+          if (dd2 < bestD2) { bestD2 = dd2; bestDoor = d; }
+        }
+        if (bestDoor) {
+          a.mode = 'shop_visit';
+          a.shopVisit = { phase: 'enter', door: bestDoor, timer: 8.0 + (a.res.id % 5), elapsed: 0, isRainShelter: true };
+          a.shopVisitCooldown = 30 + (a.res.id % 9) * 2.5;
+          tookOpenDoor = true;
+        }
+      }
+      if (!tookOpenDoor) {
+        const shelter = nearestShelter(region, a.x, a.z, 65);
+        if (shelter) {
+          const nearP = nearestSidewalkPlace(region, a.x, a.z, 45);
+          if (nearP) {
+            const shRoute = walkRoute(region, nearP, shelter, a.res.off);
+            if (shRoute && shRoute.pts && shRoute.pts.length >= 2) {
+              a.route = shRoute;
+              a.dist = 0;
+            }
           }
         }
       }
-      if (a.barkCooldown <= 0 && (a.res.id % 5 === 0)) emitBark(a, 'rain');
+      if (a.barkCooldown <= 0 && (heavyRain ? (a.res.id % 3 === 0) : (a.res.id % 5 === 0))) {
+        emitBark(a, heavyRain ? 'rain_heavy' : 'rain');
+      }
     } else if (!rain && aliveUpright && a.barkCooldown <= 0 && a.panic <= 0 && (a.res.id % 19 === 0)) {
       const hr = ((minute % DAY) + DAY) % DAY / 60;
       if (hr >= 21 || hr < 5) emitBark(a, 'night');
       else if (hr >= 6 && hr < 9) emitBark(a, 'morning');
+    }
+
+    // E07: Occasional walk-in shop/cafe/bar visit when passing open doors
+    if (
+      a.mode === 'walk' && aliveUpright && a.panic <= 0 && !a.chatPartner && !a.witnessState && !a.onRoad &&
+      a.shopVisitCooldown <= 0 && env && Array.isArray(env.openDoors) && env.openDoors.length > 0 &&
+      ((a.res.id + frame) & 15) === 0
+    ) {
+      let bestDoor = null, bestD2 = 10.5 * 10.5;
+      for (let di = 0; di < env.openDoors.length; di++) {
+        const d = env.openDoors[di];
+        if (!d || d.open === false) continue;
+        const u = d.use ? String(d.use).toLowerCase() : '';
+        if (u && u !== 'shop' && u !== 'cafe' && u !== 'bar' && u !== 'diner' && u !== 'store' && u !== 'bakery' && u !== 'market') continue;
+        const ddx = d.x - a.x, ddz = d.z - a.z, dd2 = ddx * ddx + ddz * ddz;
+        if (dd2 < bestD2) { bestD2 = dd2; bestDoor = d; }
+      }
+      if (bestDoor && idHash(a.res.id + Math.floor(simTime * 0.1)) < 0.24) {
+        a.mode = 'shop_visit';
+        a.shopVisit = { phase: 'enter', door: bestDoor, timer: 6.0 + (a.res.id % 7), elapsed: 0, isRainShelter: false };
+        a.shopVisitCooldown = 36 + (a.res.id % 11) * 3.0;
+        if (a.barkCooldown <= 0) emitBark(a, 'shop_enter');
+      } else if (bestDoor) {
+        a.shopVisitCooldown = 12 + (a.res.id % 5) * 2.0;
+      }
     }
 
     if (a.fadeDir > 0) {
@@ -2288,6 +2447,90 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     const acts = a.s.acts, act = acts[a.k], m = minute - a.s.day * DAY;
+
+    // E07: Walk-in shop/cafe/bar visit & rain shelter state
+    if (a.mode === 'shop_visit') {
+      const sv = a.shopVisit;
+      if (!sv || !sv.door || a.panic > 0 || !aliveUpright) {
+        a.mode = 'walk';
+        a.shopVisit = null;
+        if (a.fade < 0.5) { a.fade = 1; a.fadeDir = 0; }
+      } else {
+        const door = sv.door;
+        const dnx = Number.isFinite(door.nx) ? door.nx : 0;
+        const dnz = Number.isFinite(door.nz) ? door.nz : 1;
+        sv.elapsed = (sv.elapsed || 0) + dt;
+        if (sv.phase === 'enter') {
+          const tx = door.x, tz = door.z;
+          const ddx = tx - a.x, ddz = tz - a.z, dd = Math.hypot(ddx, ddz);
+          const walkSpd = sv.isRainShelter ? 2.15 : 1.35;
+          if (dd <= 0.65 || sv.elapsed > 10.0) {
+            if (env && typeof env.onPedDoorPass === 'function') env.onPedDoorPass(door.x, door.z);
+            a.x = door.x - dnx * 1.1;
+            a.z = door.z - dnz * 1.1;
+            sv.phase = 'inside';
+            sv.elapsed = 0;
+            a.speed = 0;
+            a.fade = 0;
+            a.fadeDir = 0;
+          } else {
+            const step = Math.min(dd, walkSpd * dt);
+            a.x += (ddx / dd) * step;
+            a.z += (ddz / dd) * step;
+            a.speed = walkSpd;
+            a.phase += dt * walkSpd * 4.4;
+            const targetYaw = Math.atan2(-ddx, -ddz);
+            let dy = targetYaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+            a.yaw += dy * Math.min(1, dt * 8);
+            a.gy = ground.getGroundInfo(a.x, a.z).height;
+            a.gyT = 1;
+          }
+          react(a, cars, walker, env, dt);
+          return;
+        } else if (sv.phase === 'inside') {
+          sv.timer -= dt;
+          a.speed = 0;
+          a.fade = 0;
+          // Exit after 6-12 s (or wait a bit longer if sheltering from heavy rain)
+          if (sv.timer <= 0 && (!sv.isRainShelter || !heavyRain || sv.timer < -6.0)) {
+            sv.phase = 'exit';
+            sv.elapsed = 0;
+            a.x = door.x;
+            a.z = door.z;
+            a.yaw = Math.atan2(-dnx, -dnz);
+            a.fade = 0.05;
+            a.fadeDir = 1;
+            a.fadeDur = DOOR_FADE_SEC;
+            a.doorStepT = 0.45;
+            if (env && typeof env.onPedDoorPass === 'function') env.onPedDoorPass(door.x, door.z);
+            emitBark(a, 'shop_exit');
+          }
+          return;
+        } else if (sv.phase === 'exit') {
+          const tx = door.x + dnx * 1.65, tz = door.z + dnz * 1.65;
+          const ddx = tx - a.x, ddz = tz - a.z, dd = Math.hypot(ddx, ddz);
+          const walkSpd = 1.25;
+          if (dd <= 0.45 || sv.elapsed > 3.0) {
+            a.mode = 'walk';
+            a.shopVisit = null;
+          } else {
+            const step = Math.min(dd, walkSpd * dt);
+            a.x += (ddx / dd) * step;
+            a.z += (ddz / dd) * step;
+            a.speed = walkSpd;
+            a.phase += dt * walkSpd * 4.4;
+            const targetYaw = Math.atan2(-ddx, -ddz);
+            let dy = targetYaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+            a.yaw += dy * Math.min(1, dt * 8);
+            a.gy = ground.getGroundInfo(a.x, a.z).height;
+            a.gyT = 1;
+          }
+          react(a, cars, walker, env, dt);
+          return;
+        }
+      }
+    }
+
     if (a.mode === 'rest') {
       if (a.seat) {
         const sdx = a.seat.x - a.x, sdz = a.seat.z - a.z;
@@ -2832,7 +3075,7 @@ export function createPedestrians(region, scene, opts = {}) {
                 const dur = 4.5 + ((a.res.id + b.res.id) % 5) * 0.9;
                 a.chatPartner = b; a.chatT = dur; a.phoneT = 0;
                 b.chatPartner = a; b.chatT = dur; b.phoneT = 0;
-                emitBark(a, 'chat');
+                if (!startTwoWayConversation(a, b)) emitBark(a, 'chat');
               }
             }
           }
@@ -2850,6 +3093,42 @@ export function createPedestrians(region, scene, opts = {}) {
           a.headHoldT = 1.6;
           a.witnessState = 'observe';
           a.witnessT = 2.6;
+        }
+      }
+    }
+
+    // E06: Seated bench/cafe 2-way turn-taking conversations for nearby resting pairs (< 22 m from player)
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (
+        a.gone || a.mode !== 'rest' || a.down > 0 || isProneImmobile(a.state) ||
+        a.panic > 0 || a.benchChatCooldown > 0 || a.pendingReplyText
+      ) continue;
+      const adx = a.x - lastFocusX, adz = a.z - lastFocusZ;
+      if (adx * adx + adz * adz >= 22 * 22) continue;
+      const gx = Math.floor(a.x / SEP_CELL), gz = Math.floor(a.z / SEP_CELL);
+      let paired = false;
+      for (let ox = -1; ox <= 1 && !paired; ox++) {
+        for (let oz = -1; oz <= 1 && !paired; oz++) {
+          const cell = sepGrid.get((gx + ox + 4096) * 8192 + (gz + oz + 4096));
+          if (!cell) continue;
+          for (let j = 0; j < cell.length; j++) {
+            const b = cell[j];
+            if (
+              b === a || b.res.id <= a.res.id || b.gone || b.mode !== 'rest' ||
+              b.down > 0 || isProneImmobile(b.state) || b.panic > 0 ||
+              b.benchChatCooldown > 0 || b.pendingReplyText
+            ) continue;
+            const dx = a.x - b.x, dz = a.z - b.z, d2 = dx * dx + dz * dz;
+            if (d2 > 0.35 && d2 < 3.0 * 3.0) {
+              if (startTwoWayConversation(a, b)) {
+                a.benchChatCooldown = 14 + (a.res.id % 6) * 2.0;
+                b.benchChatCooldown = 14 + (b.res.id % 6) * 2.0;
+                paired = true;
+                break;
+              }
+            }
+          }
         }
       }
     }

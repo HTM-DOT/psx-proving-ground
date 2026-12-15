@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { registry } from '../registry.js';
 import { clamp } from '../shared/math.js';
 import { getLaneOffset } from '../world/open/roads.js';
@@ -254,12 +255,13 @@ import { getLaneOffset } from '../world/open/roads.js';
   }
 
   // While following roads, drive like a road: about 85 km/h, slower into a turn.
-  function limitRoutedSpeed(entry, inp) {
+  function limitRoutedSpeed(entry, inp, speedMult) {
     if (!entry.routed) return inp;
     const sim = entry.sim;
     const spd = Math.hypot(sim.vel.x, sim.vel.z);
     const turn = Math.abs(inp.steer || 0);
-    const cap = turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24;
+    const mult = speedMult || 1.0;
+    const cap = (turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24) * mult;
     if (spd > cap) {
       inp.throttle = 0;
       inp.brake = Math.min(1, 0.3 + (spd - cap) * 0.08);
@@ -333,6 +335,144 @@ import { getLaneOffset } from '../world/open/roads.js';
     return computePedestrianSwerveSteerInternal(sim, walker, baseSteer, { along: 0, signedLat: 0, steer: 0 });
   }
 
+  function makeRoadblockMat(opts) {
+    const P = registry.PSXPipeline;
+    if (P && typeof P.makePSXMaterial === 'function') return P.makePSXMaterial(opts);
+    return new THREE.MeshLambertMaterial(opts);
+  }
+
+  /**
+   * F05: Pooled PSX Roadblock + 6 m Metallic Spike Strip visual group.
+   * Zero per-frame allocations; disposed cleanly on manager.dispose().
+   */
+  function buildRoadblockAndSpikeStrip() {
+    const root = new THREE.Group();
+    root.name = 'police-roadblock';
+    const geos = [];
+    const mats = [];
+
+    const matNavy = makeRoadblockMat({ color: 0x162844 });
+    const matWhite = makeRoadblockMat({ color: 0xe6ebf0 });
+    const matHazard = makeRoadblockMat({ color: 0xe6b81c });
+    const matSteel = makeRoadblockMat({ color: 0x2c3038 });
+    const matCone = makeRoadblockMat({ color: 0xe85814 });
+    const matRail = makeRoadblockMat({ color: 0x363b42 });
+    const matSpike = makeRoadblockMat({ color: 0xcbd4de });
+    const redMat = new THREE.MeshBasicMaterial({ color: 0xff2222 });
+    const blueMat = new THREE.MeshBasicMaterial({ color: 0x2266ff });
+    mats.push(matNavy, matWhite, matHazard, matSteel, matCone, matRail, matSpike, redMat, blueMat);
+
+    const gPlank = new THREE.BoxGeometry(2.35, 0.34, 0.14);
+    const gStripe = new THREE.BoxGeometry(2.38, 0.14, 0.15);
+    const gLeg = new THREE.BoxGeometry(0.14, 0.86, 0.56);
+    const gBeaconBase = new THREE.BoxGeometry(0.32, 0.08, 0.20);
+    const gBeacon = new THREE.BoxGeometry(0.26, 0.18, 0.16);
+    const gConeBase = new THREE.BoxGeometry(0.42, 0.06, 0.42);
+    const gConeBody = new THREE.ConeGeometry(0.17, 0.54, 6);
+    const gConeBand = new THREE.CylinderGeometry(0.085, 0.12, 0.12, 6);
+    const gRail = new THREE.BoxGeometry(6.0, 0.055, 0.40);
+    const gEndCap = new THREE.BoxGeometry(0.22, 0.075, 0.44);
+    const gSpike = new THREE.ConeGeometry(0.042, 0.14, 4);
+    geos.push(gPlank, gStripe, gLeg, gBeaconBase, gBeacon, gConeBase, gConeBody, gConeBand, gRail, gEndCap, gSpike);
+
+    // Two angled flanking police barricades + traffic cones + flashing red/blue beacon quads
+    const sides = [-1, 1];
+    for (let si = 0; si < 2; si++) {
+      const s = sides[si];
+      const bar = new THREE.Group();
+      bar.position.set(s * 4.25, 0, 0.35);
+      bar.rotation.y = -s * 0.26;
+
+      const legL = new THREE.Mesh(gLeg, matSteel);
+      legL.position.set(-0.92, 0.43, 0);
+      bar.add(legL);
+      const legR = new THREE.Mesh(gLeg, matSteel);
+      legR.position.set(0.92, 0.43, 0);
+      bar.add(legR);
+
+      const plank = new THREE.Mesh(gPlank, matNavy);
+      plank.position.set(0, 0.72, 0);
+      plank.castShadow = true;
+      bar.add(plank);
+
+      const stripe = new THREE.Mesh(gStripe, matHazard);
+      stripe.position.set(0, 0.48, 0);
+      bar.add(stripe);
+
+      const baseL = new THREE.Mesh(gBeaconBase, matSteel);
+      baseL.position.set(-0.56, 0.92, 0);
+      bar.add(baseL);
+      const baseR = new THREE.Mesh(gBeaconBase, matSteel);
+      baseR.position.set(0.56, 0.92, 0);
+      bar.add(baseR);
+
+      const bL = new THREE.Mesh(gBeacon, si === 0 ? redMat : blueMat);
+      bL.position.set(-0.56, 1.04, 0);
+      bar.add(bL);
+      const bR = new THREE.Mesh(gBeacon, si === 0 ? blueMat : redMat);
+      bR.position.set(0.56, 1.04, 0);
+      bar.add(bR);
+
+      // 2 traffic cones beside each barricade
+      const coneOffsets = [-1.42, 1.42];
+      for (let ci = 0; ci < 2; ci++) {
+        const cx = coneOffsets[ci];
+        const cBase = new THREE.Mesh(gConeBase, matSteel);
+        cBase.position.set(cx, 0.03, 0.28);
+        bar.add(cBase);
+        const cBody = new THREE.Mesh(gConeBody, matCone);
+        cBody.position.set(cx, 0.31, 0.28);
+        bar.add(cBody);
+        const cBand = new THREE.Mesh(gConeBand, matWhite);
+        cBand.position.set(cx, 0.34, 0.28);
+        bar.add(cBand);
+      }
+
+      root.add(bar);
+    }
+
+    // 6 m wide metallic PSX Spike Strip across the lane
+    const rail = new THREE.Mesh(gRail, matRail);
+    rail.position.set(0, 0.028, 0);
+    root.add(rail);
+
+    const capL = new THREE.Mesh(gEndCap, matHazard);
+    capL.position.set(-3.02, 0.038, 0);
+    root.add(capL);
+    const capR = new THREE.Mesh(gEndCap, matHazard);
+    capR.position.set(3.02, 0.038, 0);
+    root.add(capR);
+
+    const spikeCount = 18;
+    const spikesInst = new THREE.InstancedMesh(gSpike, matSpike, spikeCount);
+    const tmpM = new THREE.Matrix4();
+    for (let i = 0; i < spikeCount; i++) {
+      const u = spikeCount > 1 ? (i / (spikeCount - 1)) : 0.5;
+      const sx = -2.82 + u * 5.64;
+      const sz = (i % 2 === 0 ? -0.09 : 0.09);
+      tmpM.makeTranslation(sx, 0.115, sz);
+      spikesInst.setMatrixAt(i, tmpM);
+    }
+    spikesInst.instanceMatrix.needsUpdate = true;
+    root.add(spikesInst);
+
+    root.visible = false;
+    return {
+      root,
+      redMat,
+      blueMat,
+      setFlash(phase) {
+        const on = Math.sin(phase) >= 0;
+        redMat.color.setHex(on ? 0xff2222 : 0x441010);
+        blueMat.color.setHex(on ? 0x102244 : 0x2288ff);
+      },
+      dispose() {
+        for (let i = 0; i < geos.length; i++) geos[i].dispose();
+        for (let i = 0; i < mats.length; i++) mats[i].dispose();
+      }
+    };
+  }
+
   function createAIFleetManager(scene, texFactory, debrisMgr) {
     let vehicles = [];
     let mode = 'IDLE';
@@ -342,6 +482,114 @@ import { getLaneOffset } from '../world/open/roads.js';
     let headlightsOn = false;
     let thermalEnabled = false;
     let currentTuning = { gravityScale: 1, powerScale: 1, damageScale: 1, gripScale: 1 };
+    const _boostTuningScratch = { gravityScale: 1, powerScale: 1, damageScale: 1, gripScale: 1 };
+
+    // F04 / F05: Tactical Police Heat (Levels 1-5) & Pooled Roadblock + Spike Strip state
+    const HEAT_MAX_POINTS = 500;
+    const EVADE_LOS_DIST = 55.0;
+    const BUSTED_SPEED_MAX = 1.6;
+    const BUSTED_PROX_DIST = 6.5;
+    const BUSTED_DURATION = 3.5;
+    const SPIKE_STRIP_HALF_W = 3.0;
+    const SPIKE_STRIP_HALF_D = 0.42;
+    const SPIKE_MIN_SPEED = 2.5;
+
+    const heat = {
+      heatLevel: 0,
+      heatPoints: 0,
+      evading: false,
+      evadeTimer: 0,
+      evadeMaxTime: 0,
+      bustedProgress: 0,
+      busted: false,
+      activeUnits: 0,
+      roadblockActive: false,
+      dispatchEvent: null,
+      _dispatchClearNextStep: false,
+      _bustedNotified: false,
+      _rbCooldown: 0,
+      _rbFlashPhase: 0,
+      _rbCycle: 0,
+      _boostApplied: false,
+      roadblock: {
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        yaw: 0,
+        triggered: false,
+        age: 0
+      }
+    };
+
+    const _heatRoadblockOut = { active: false, x: 0, y: 0, z: 0, yaw: 0, triggered: false };
+    const _heatStateOut = {
+      heatLevel: 0,
+      heatPoints: 0,
+      evading: false,
+      evadeTimer: 0,
+      evadeMaxTime: 0,
+      bustedProgress: 0,
+      busted: false,
+      activeUnits: 0,
+      roadblockActive: false,
+      roadblock: _heatRoadblockOut,
+      dispatchEvent: null
+    };
+
+    const roadblockVis = scene ? buildRoadblockAndSpikeStrip() : null;
+    if (roadblockVis && scene) scene.add(roadblockVis.root);
+
+    function evadeDurationForLevel(lvl) {
+      if (lvl <= 0) return 0;
+      return clamp(12 + (lvl - 1) * 2.5, 12, 22);
+    }
+
+    function heatLevelFromPoints(pts) {
+      if (pts <= 0) return 0;
+      return Math.min(5, Math.floor(pts / 100) + 1);
+    }
+
+    function emitDispatchEvent(ev, fromStep) {
+      heat.dispatchEvent = ev;
+      heat._dispatchClearNextStep = !!fromStep;
+    }
+
+    function deactivateRoadblock() {
+      heat.roadblock.active = false;
+      heat.roadblock.triggered = false;
+      heat.roadblock.age = 0;
+      heat.roadblockActive = false;
+      if (roadblockVis) roadblockVis.root.visible = false;
+    }
+
+    function syncPoliceSpeedBoost() {
+      const wantBoost = (mode === 'POLICE' && heat.heatLevel >= 4);
+      if (wantBoost === heat._boostApplied && !wantBoost) return;
+      heat._boostApplied = wantBoost;
+      _boostTuningScratch.gravityScale = currentTuning.gravityScale;
+      _boostTuningScratch.powerScale = (currentTuning.powerScale || 1) * (wantBoost ? 1.15 : 1.0);
+      _boostTuningScratch.damageScale = currentTuning.damageScale;
+      _boostTuningScratch.gripScale = currentTuning.gripScale;
+      for (let i = 0; i < vehicles.length; i++) {
+        if (vehicles[i].sim && vehicles[i].sim.setTuning) {
+          vehicles[i].sim.setTuning(wantBoost ? _boostTuningScratch : currentTuning);
+        }
+      }
+    }
+
+    function sampleGroundY(track, x, z, fallbackY) {
+      if (!track) return fallbackY || 0;
+      if (typeof track.getGroundInfo === 'function') {
+        const gi = track.getGroundInfo(x, z);
+        if (gi && Number.isFinite(gi.height)) return gi.height;
+      }
+      if (typeof track.sampleHeight === 'function') {
+        const h = track.sampleHeight(x, z);
+        if (Number.isFinite(h)) return h;
+      }
+      return fallbackY || 0;
+    }
 
     function disposeVehicle(entry) {
       if (!entry) return;
@@ -385,14 +633,14 @@ import { getLaneOffset } from '../world/open/roads.js';
       return entry.path;
     }
 
-    function spawnOne(idx, track) {
+    function spawnOne(idx, track, customSpawn) {
       const VM = registry.VehicleModels;
       const VP = registry.VehiclePhysics;
       if (!VM || !VP) return;
 
       const preset = AI_PRESETS[idx % AI_PRESETS.length];
       const specKey = VM.VEHICLE_SPECS[preset.specKey] ? preset.specKey : 'coupeGT';
-      const sp = getSpawnForIndex(track, idx);
+      const sp = customSpawn || getSpawnForIndex(track, idx);
       const groundH = (track && track.sampleHeight) ? track.sampleHeight(sp.x, sp.z) : 0;
       const spawnPos = {
         x: sp.x,
@@ -471,7 +719,156 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
     }
 
+    function ensurePoliceUnitsForHeat(lvl, playerSim) {
+      const targetUnits = clamp(lvl, 1, 5);
+      if (currentTrack && vehicles.length < targetUnits) {
+        desiredCount = Math.max(desiredCount, targetUnits);
+        while (vehicles.length < targetUnits) {
+          let customSp = null;
+          if (playerSim && playerSim.pos) {
+            const idx = vehicles.length;
+            const pYaw = playerSim.yaw || 0;
+            const pFx = -Math.sin(pYaw), pFz = -Math.cos(pYaw);
+            const pRx = -pFz, pRz = pFx;
+            const backDist = 56 + (idx % 3) * 10;
+            const lat = (idx % 2 === 0 ? -1 : 1) * 3.5;
+            let sx = playerSim.pos.x - pFx * backDist + pRx * lat;
+            let sz = playerSim.pos.z - pFz * backDist + pRz * lat;
+            let syaw = pYaw;
+            const g = currentTrack.region && currentTrack.region.ground;
+            if (g && typeof g.nearestRoadPoint === 'function') {
+              const snap = g.nearestRoadPoint(sx, sz, true);
+              if (snap && Number.isFinite(snap.x) && Number.isFinite(snap.z)) {
+                const sd = Math.hypot(snap.x - sx, snap.z - sz);
+                if (sd < 32) {
+                  sx = snap.x;
+                  sz = snap.z;
+                  syaw = Math.atan2(-(playerSim.pos.x - sx), -(playerSim.pos.z - sz));
+                }
+              }
+            }
+            const sy = sampleGroundY(currentTrack, sx, sz, 0) + 0.75;
+            customSp = { x: sx, y: sy, z: sz, yaw: syaw };
+          }
+          spawnOne(vehicles.length, currentTrack, customSp);
+        }
+      }
+      for (let i = 0; i < vehicles.length; i++) {
+        if (vehicles[i].visuals && vehicles[i].visuals.setPoliceMode) {
+          vehicles[i].visuals.setPoliceMode(mode === 'POLICE');
+        }
+      }
+      syncPoliceSpeedBoost();
+    }
+
+    function clearHeat() {
+      const hadHeat = heat.heatLevel > 0 || heat.heatPoints > 0;
+      heat.heatLevel = 0;
+      heat.heatPoints = 0;
+      heat.evading = false;
+      heat.evadeTimer = 0;
+      heat.evadeMaxTime = 0;
+      heat.bustedProgress = 0;
+      heat.busted = false;
+      heat._bustedNotified = false;
+      heat.activeUnits = 0;
+      heat._rbCooldown = 0;
+      deactivateRoadblock();
+      syncPoliceSpeedBoost();
+      if (hadHeat) emitDispatchEvent('heat_cleared', false);
+    }
+
+    function setHeatLevel(lvl, playerSim) {
+      const nextLvl = clamp(Math.floor(Number(lvl) || 0), 0, 5);
+      if (nextLvl <= 0) {
+        clearHeat();
+        return getHeatState();
+      }
+      const prevLvl = heat.heatLevel;
+      heat.heatLevel = nextLvl;
+      const midPts = nextLvl === 1 ? 50 : (nextLvl - 1) * 100 + 50;
+      heat.heatPoints = clamp(midPts, 1, HEAT_MAX_POINTS);
+      heat.evading = false;
+      heat.evadeMaxTime = evadeDurationForLevel(nextLvl);
+      heat.evadeTimer = heat.evadeMaxTime;
+      heat.busted = false;
+      heat._bustedNotified = false;
+      if (nextLvl < 3) {
+        deactivateRoadblock();
+      } else if (prevLvl < 3) {
+        heat._rbCooldown = 1.5;
+      }
+      mode = 'POLICE';
+      ensurePoliceUnitsForHeat(nextLvl, playerSim);
+      if (nextLvl !== prevLvl) {
+        emitDispatchEvent('heat_level_' + nextLvl, false);
+      }
+      return getHeatState();
+    }
+
+    function addHeat(points, reason, playerSim) {
+      const delta = Number(points);
+      if (!Number.isFinite(delta) || delta === 0) return getHeatState();
+      const prevLvl = heat.heatLevel;
+      heat.heatPoints = clamp(heat.heatPoints + delta, 0, HEAT_MAX_POINTS);
+      const nextLvl = heatLevelFromPoints(heat.heatPoints);
+      if (nextLvl <= 0) {
+        clearHeat();
+        return getHeatState();
+      }
+      heat.heatLevel = nextLvl;
+      heat.evading = false;
+      heat.evadeMaxTime = evadeDurationForLevel(nextLvl);
+      heat.evadeTimer = heat.evadeMaxTime;
+      if (nextLvl >= 1 && mode !== 'POLICE') {
+        mode = 'POLICE';
+      }
+      if (nextLvl > prevLvl) {
+        if (nextLvl >= 3 && prevLvl < 3) heat._rbCooldown = 1.5;
+        ensurePoliceUnitsForHeat(nextLvl, playerSim);
+        emitDispatchEvent(reason ? ('heat_level_' + nextLvl + ':' + reason) : ('heat_level_' + nextLvl), false);
+      } else {
+        ensurePoliceUnitsForHeat(nextLvl, playerSim);
+        if (reason && delta > 0) {
+          emitDispatchEvent(String(reason), false);
+        }
+      }
+      return getHeatState();
+    }
+
+    function getHeatState() {
+      _heatRoadblockOut.active = heat.roadblock.active;
+      _heatRoadblockOut.x = heat.roadblock.x;
+      _heatRoadblockOut.y = heat.roadblock.y;
+      _heatRoadblockOut.z = heat.roadblock.z;
+      _heatRoadblockOut.yaw = heat.roadblock.yaw;
+      _heatRoadblockOut.triggered = heat.roadblock.triggered;
+
+      _heatStateOut.heatLevel = heat.heatLevel;
+      _heatStateOut.heatPoints = heat.heatPoints;
+      _heatStateOut.evading = heat.evading;
+      _heatStateOut.evadeTimer = heat.evadeTimer;
+      _heatStateOut.evadeMaxTime = heat.evadeMaxTime;
+      _heatStateOut.bustedProgress = heat.bustedProgress;
+      _heatStateOut.busted = heat.busted;
+      _heatStateOut.activeUnits = heat.activeUnits;
+      _heatStateOut.roadblockActive = heat.roadblockActive;
+      _heatStateOut.dispatchEvent = heat.dispatchEvent;
+      return _heatStateOut;
+    }
+
+    function consumeDispatchEvent() {
+      const ev = heat.dispatchEvent;
+      heat.dispatchEvent = null;
+      heat._dispatchClearNextStep = false;
+      return ev;
+    }
+
     function resetPositions() {
+      deactivateRoadblock();
+      heat.bustedProgress = 0;
+      heat.busted = false;
+      heat._bustedNotified = false;
       if (!currentTrack) return;
       for (let i = 0; i < vehicles.length; i++) {
         const v = vehicles[i];
@@ -496,17 +893,31 @@ import { getLaneOffset } from '../world/open/roads.js';
 
     function applyPoliceVisuals() {
       const isPol = (mode === 'POLICE');
-      if (isPol && vehicles.length < 2 && currentTrack) {
-        desiredCount = Math.max(desiredCount, 2);
-        while (vehicles.length < desiredCount) {
-          spawnOne(vehicles.length, currentTrack);
+      if (isPol) {
+        if (heat.heatLevel <= 0) {
+          heat.heatLevel = clamp(vehicles.length || 1, 1, 5);
+          heat.heatPoints = heat.heatLevel === 1 ? 50 : (heat.heatLevel - 1) * 100 + 50;
+          heat.evadeMaxTime = evadeDurationForLevel(heat.heatLevel);
+          heat.evadeTimer = heat.evadeMaxTime;
+          heat.evading = false;
+          if (heat.heatLevel >= 3) heat._rbCooldown = 2.0;
         }
+        const minCount = Math.max(1, heat.heatLevel);
+        if (vehicles.length < minCount && currentTrack) {
+          desiredCount = Math.max(desiredCount, minCount);
+          while (vehicles.length < minCount) {
+            spawnOne(vehicles.length, currentTrack);
+          }
+        }
+      } else {
+        clearHeat();
       }
       for (let i = 0; i < vehicles.length; i++) {
         if (vehicles[i].visuals && vehicles[i].visuals.setPoliceMode) {
           vehicles[i].visuals.setPoliceMode(isPol);
         }
       }
+      syncPoliceSpeedBoost();
     }
 
     function setMode(newMode) {
@@ -552,9 +963,14 @@ import { getLaneOffset } from '../world/open/roads.js';
 
     function setTuning(tuning) {
       currentTuning = Object.assign({}, currentTuning, tuning);
-      for (let i = 0; i < vehicles.length; i++) {
-        if (vehicles[i].sim && vehicles[i].sim.setTuning) {
-          vehicles[i].sim.setTuning(currentTuning);
+      heat._boostApplied = false;
+      if (mode === 'POLICE' && heat.heatLevel >= 4) {
+        syncPoliceSpeedBoost();
+      } else {
+        for (let i = 0; i < vehicles.length; i++) {
+          if (vehicles[i].sim && vehicles[i].sim.setTuning) {
+            vehicles[i].sim.setTuning(currentTuning);
+          }
         }
       }
     }
@@ -695,7 +1111,7 @@ import { getLaneOffset } from '../world/open/roads.js';
 
     // A15: 5-whisker obstacle avoidance + RVO separation for POLICE / CHASE pursuits
     const WHISKER_ANGLES = [-0.73, -0.35, 0, 0.35, 0.73]; // -42, -20, 0, +20, +42 deg
-    const WHISKER_WEIGHTS = [0.65, 1.0, 1.25, -1.0, -0.65]; // hit on left whisker -> steer right (+), right -> steer left (-)
+    const WHISKER_WEIGHTS = [-0.65, -1.0, 1.25, 1.0, 0.65]; // C02: hit on left whisker -> steer right (-), right -> steer left (+)
     const _pursuitAvoidScratch = { steerDelta: 0, brakeFactor: 0 };
 
     function computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, out) {
@@ -805,7 +1221,261 @@ import { getLaneOffset } from '../world/open/roads.js';
       return res;
     }
 
-    function computeInputForAI(entry, dt, playerSim, allSims, track, walkers, ambientTraffic) {
+    function hasPoliceLOS(sim, playerSim, track) {
+      if (!sim || !sim.pos || !playerSim || !playerSim.pos) return false;
+      const dx = playerSim.pos.x - sim.pos.x;
+      const dz = playerSim.pos.z - sim.pos.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= EVADE_LOS_DIST * EVADE_LOS_DIST) return false;
+      if (d2 <= 22.0 * 22.0) return true;
+      if (track && typeof track.collidersNear === 'function') {
+        const mx = (sim.pos.x + playerSim.pos.x) * 0.5;
+        const mz = (sim.pos.z + playerSim.pos.z) * 0.5;
+        const cols = track.collidersNear(mx, mz);
+        if (cols && cols.length) {
+          const dist = Math.sqrt(d2);
+          const dirX = dx / dist, dirZ = dz / dist;
+          for (let i = 0; i < cols.length; i++) {
+            const c = cols[i];
+            if (!c || !c.solid || (c.hy || 0) < 2.4) continue;
+            const cx = c.cx - sim.pos.x, cz = c.cz - sim.pos.z;
+            const along = cx * dirX + cz * dirZ;
+            if (along <= 1.5 || along >= dist - 1.5) continue;
+            const lat = Math.abs(cx * dirZ - cz * dirX);
+            const rad = Math.max(c.hx || 1.0, c.hz || 1.0);
+            if (lat < rad * 0.85) return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    function deployRoadblockAhead(playerSim, track) {
+      if (!playerSim || !playerSim.pos) return false;
+      const pvx = playerSim.vel ? playerSim.vel.x : 0;
+      const pvz = playerSim.vel ? playerSim.vel.z : 0;
+      const pSpd = Math.hypot(pvx, pvz);
+      let dirX, dirZ;
+      if (pSpd > 2.0) {
+        dirX = pvx / pSpd;
+        dirZ = pvz / pSpd;
+      } else {
+        const pyaw = playerSim.yaw || 0;
+        dirX = -Math.sin(pyaw);
+        dirZ = -Math.cos(pyaw);
+      }
+
+      // 75-95 m ahead along velocity/road direction
+      const aheadDist = 75 + ((heat._rbCycle % 5) * 5);
+      heat._rbCycle++;
+      let rbX = playerSim.pos.x + dirX * aheadDist;
+      let rbZ = playerSim.pos.z + dirZ * aheadDist;
+      let rbYaw = Math.atan2(-dirX, -dirZ);
+
+      const g = track && track.region && track.region.ground;
+      if (g && typeof g.nearestRoadPoint === 'function') {
+        const snap = g.nearestRoadPoint(rbX, rbZ, true);
+        if (snap && Number.isFinite(snap.x) && Number.isFinite(snap.z)) {
+          const snapDist = Math.hypot(snap.x - rbX, snap.z - rbZ);
+          if (snapDist < 26.0) {
+            rbX = snap.x;
+            rbZ = snap.z;
+            if (Number.isFinite(snap.tx) && Number.isFinite(snap.tz)) {
+              const tl = Math.hypot(snap.tx, snap.tz);
+              if (tl > 1e-4) {
+                rbYaw = Math.atan2(-(snap.tx / tl), -(snap.tz / tl));
+              }
+            }
+          }
+        }
+      }
+
+      const rbY = sampleGroundY(track, rbX, rbZ, playerSim.pos.y || 0);
+      heat.roadblock.active = true;
+      heat.roadblock.triggered = false;
+      heat.roadblock.age = 0;
+      heat.roadblock.x = rbX;
+      heat.roadblock.y = rbY;
+      heat.roadblock.z = rbZ;
+      heat.roadblock.yaw = rbYaw;
+      heat.roadblockActive = true;
+
+      if (roadblockVis) {
+        roadblockVis.root.position.set(rbX, rbY, rbZ);
+        roadblockVis.root.rotation.set(0, rbYaw, 0);
+        roadblockVis.root.visible = true;
+      }
+      emitDispatchEvent('roadblock_ahead', true);
+      return true;
+    }
+
+    function applySpikeStripPunctures(playerSim, pSpd) {
+      const pYaw = playerSim.yaw || 0;
+      const pFx = -Math.sin(pYaw), pFz = -Math.cos(pYaw);
+      const pvx = playerSim.vel ? playerSim.vel.x : 0;
+      const pvz = playerSim.vel ? playerSim.vel.z : 0;
+      const fwdDot = pvx * pFx + pvz * pFz;
+      const isReversing = fwdDot < -1.5;
+      const isHighSpeed = pSpd > 22.0;
+
+      if (isReversing || isHighSpeed) {
+        if (typeof playerSim.punctureAllTires === 'function') {
+          playerSim.punctureAllTires();
+        } else if (typeof playerSim.punctureTire === 'function') {
+          playerSim.punctureTire(0);
+          playerSim.punctureTire(1);
+          playerSim.punctureTire(2);
+          playerSim.punctureTire(3);
+        }
+      } else {
+        if (typeof playerSim.punctureFrontTires === 'function') {
+          playerSim.punctureFrontTires();
+        } else if (typeof playerSim.punctureTire === 'function') {
+          playerSim.punctureTire(0);
+          playerSim.punctureTire(1);
+        }
+      }
+    }
+
+    function updateHeatAndRoadblock(dt, playerSim, track) {
+      if (heat._dispatchClearNextStep) {
+        heat.dispatchEvent = null;
+        heat._dispatchClearNextStep = false;
+      } else if (heat.dispatchEvent != null) {
+        heat._dispatchClearNextStep = true;
+      }
+
+      if (mode !== 'POLICE' || heat.heatLevel <= 0 || !playerSim || !playerSim.pos) {
+        heat.activeUnits = 0;
+        heat.evading = false;
+        heat.bustedProgress = 0;
+        heat.busted = false;
+        heat._bustedNotified = false;
+        if (heat.roadblock.active) deactivateRoadblock();
+        return;
+      }
+
+      if (track) currentTrack = track;
+      const targetUnits = clamp(heat.heatLevel, 1, 5);
+      if (vehicles.length < targetUnits && currentTrack) {
+        ensurePoliceUnitsForHeat(heat.heatLevel, playerSim);
+      }
+
+      let activeCount = 0;
+      let anySpotted = false;
+      let anyWithinBust = false;
+      const bustD2 = BUSTED_PROX_DIST * BUSTED_PROX_DIST;
+
+      for (let i = 0; i < vehicles.length; i++) {
+        const s = vehicles[i].sim;
+        if (!s || s.engineSeized || !s.pos) continue;
+        activeCount++;
+        const dx = playerSim.pos.x - s.pos.x;
+        const dz = playerSim.pos.z - s.pos.z;
+        const d2 = dx * dx + dz * dz;
+        if (d2 <= bustD2) {
+          anyWithinBust = true;
+          anySpotted = true;
+        } else if (!anySpotted && hasPoliceLOS(s, playerSim, track)) {
+          anySpotted = true;
+        }
+      }
+      heat.activeUnits = activeCount;
+
+      // Evade state & countdown (12-22 s)
+      heat.evading = !anySpotted;
+      if (heat.evading) {
+        heat.evadeTimer = Math.max(0, heat.evadeTimer - dt);
+        if (heat.evadeTimer <= 0) {
+          if (heat.heatLevel > 1) {
+            heat.heatLevel -= 1;
+            heat.heatPoints = Math.min(heat.heatPoints, heat.heatLevel * 100 - 25);
+            heat.evadeMaxTime = evadeDurationForLevel(heat.heatLevel);
+            heat.evadeTimer = heat.evadeMaxTime;
+            if (heat.heatLevel < 3 && heat.roadblock.active) deactivateRoadblock();
+            syncPoliceSpeedBoost();
+            emitDispatchEvent('heat_cooled', true);
+          } else {
+            heat.heatLevel = 0;
+            heat.heatPoints = 0;
+            heat.evading = false;
+            heat.evadeTimer = 0;
+            heat.evadeMaxTime = 0;
+            heat.bustedProgress = 0;
+            heat.busted = false;
+            heat._bustedNotified = false;
+            heat.activeUnits = 0;
+            deactivateRoadblock();
+            syncPoliceSpeedBoost();
+            emitDispatchEvent('evaded', true);
+            return;
+          }
+        }
+      } else {
+        heat.evadeMaxTime = evadeDurationForLevel(heat.heatLevel);
+        heat.evadeTimer = heat.evadeMaxTime;
+      }
+
+      // Busted meter (3.5 s while pinned < 1.6 m/s with cruiser within 6.5 m)
+      const pSpd = playerSim.vel ? Math.hypot(playerSim.vel.x, playerSim.vel.z) : 0;
+      if (anyWithinBust && pSpd < BUSTED_SPEED_MAX) {
+        heat.bustedProgress = clamp(heat.bustedProgress + dt / BUSTED_DURATION, 0, 1);
+        if (heat.bustedProgress >= 1) {
+          heat.busted = true;
+          if (!heat._bustedNotified) {
+            heat._bustedNotified = true;
+            emitDispatchEvent('busted', true);
+          }
+        }
+      } else {
+        heat.bustedProgress = 0;
+        heat.busted = false;
+        heat._bustedNotified = false;
+      }
+
+      // F05: Roadblock + Spike Strip lifecycle & OBB puncture test (Heat >= 3)
+      if (heat.heatLevel >= 3) {
+        if (heat.roadblock.active) {
+          const rb = heat.roadblock;
+          rb.age += dt;
+          heat._rbFlashPhase += dt * 11.0;
+          if (roadblockVis) roadblockVis.setFlash(heat._rbFlashPhase);
+
+          const rdx = playerSim.pos.x - rb.x;
+          const rdz = playerSim.pos.z - rb.z;
+          const distSq = rdx * rdx + rdz * rdz;
+
+          if (!rb.triggered && pSpd > SPIKE_MIN_SPEED && distSq < 12 * 12) {
+            const cosY = Math.cos(rb.yaw);
+            const sinY = Math.sin(rb.yaw);
+            const lx = rdx * cosY - rdz * sinY;
+            const lz = rdx * sinY + rdz * cosY;
+            const pHW = (playerSim.spec && playerSim.spec.halfWidth) ? playerSim.spec.halfWidth : 0.95;
+            const pHL = (playerSim.spec && playerSim.spec.halfLength) ? playerSim.spec.halfLength : 2.3;
+            if (Math.abs(lx) <= SPIKE_STRIP_HALF_W + pHW && Math.abs(lz) <= SPIKE_STRIP_HALF_D + pHL * 0.5) {
+              applySpikeStripPunctures(playerSim, pSpd);
+              rb.triggered = true;
+              emitDispatchEvent('spike_hit', true);
+            }
+          }
+
+          const despawnDist = rb.triggered ? 45.0 : 135.0;
+          if (rb.age > 35.0 || distSq > despawnDist * despawnDist) {
+            deactivateRoadblock();
+            heat._rbCooldown = heat.heatLevel >= 5 ? 11.0 : (heat.heatLevel === 4 ? 17.0 : 24.0);
+          }
+        } else {
+          heat._rbCooldown = Math.max(0, heat._rbCooldown - dt);
+          if (heat._rbCooldown <= 0 && !heat.evading && pSpd > 4.0) {
+            deployRoadblockAhead(playerSim, track);
+          }
+        }
+      } else if (heat.roadblock.active) {
+        deactivateRoadblock();
+      }
+    }
+
+    function computeInputForAI(entry, dt, playerSim, allSims, track, walkers, ambientTraffic, unitIndex) {
       const sim = entry.sim;
       if (mode === 'IDLE') {
         return setInput(0, 0.45, 0, 1);
@@ -1075,29 +1745,71 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
 
       if (mode === 'POLICE') {
-        // Coordinated PIT maneuver: flank player's rear-left / rear-right quarter and nudge inward
+        // F04: Escalating tactical pursuit by heatLevel (1..5)
+        const hl = heat.heatLevel || 1;
+        const uIdx = unitIndex || 0;
         const distP = Math.hypot(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
         const pFwdX = -Math.sin(playerSim.yaw || 0);
         const pFwdZ = -Math.cos(playerSim.yaw || 0);
         const pRightX = Math.cos(playerSim.yaw || 0);
         const pRightZ = -Math.sin(playerSim.yaw || 0);
-        const sideSign = entry.laneOffset >= 0 ? 1 : -1;
+        const sideSign = (uIdx % 2 === 0 ? -1 : 1);
         let tx, tz;
-        if (distP > 13.0) {
-          const leadT = clamp(distP / 32, 0.1, 1.0);
-          tx = playerSim.pos.x + playerSim.vel.x * leadT + pRightX * sideSign * 2.3;
-          tz = playerSim.pos.z + playerSim.vel.z * leadT + pRightZ * sideSign * 2.3;
+        let throttleCap = 1.0;
+
+        if (hl <= 1) {
+          // Heat 1: 1 cruiser tailing behind player with pursuit pressure
+          const tailDist = 6.5 + uIdx * 5.0;
+          const leadT = clamp(distP / 34, 0.08, 0.9);
+          tx = playerSim.pos.x - pFwdX * tailDist + playerSim.vel.x * leadT * 0.6;
+          tz = playerSim.pos.z - pFwdZ * tailDist + playerSim.vel.z * leadT * 0.6;
+          throttleCap = 0.92;
+        } else if (hl === 2 || (hl === 3 && uIdx < 2)) {
+          // Heat 2 (and Heat 3 units 0-1): alternating left/right rear-quarter PIT maneuvers
+          if (distP > 13.0) {
+            const leadT = clamp(distP / 32, 0.1, 1.0);
+            tx = playerSim.pos.x + playerSim.vel.x * leadT + pRightX * sideSign * 2.3;
+            tz = playerSim.pos.z + playerSim.vel.z * leadT + pRightZ * sideSign * 2.3;
+          } else {
+            const pitLat = distP < 4.8 ? (sideSign * 0.45) : (sideSign * 1.95);
+            tx = playerSim.pos.x - pFwdX * 1.45 + pRightX * pitLat + playerSim.vel.x * 0.14;
+            tz = playerSim.pos.z - pFwdZ * 1.45 + pRightZ * pitLat + playerSim.vel.z * 0.14;
+          }
+        } else if (hl === 3) {
+          // Heat 3 unit 2+: parallel flanker herding player toward roadblock
+          const leadT = clamp(distP / 28, 0.12, 0.95);
+          tx = playerSim.pos.x + pFwdX * 2.5 + pRightX * sideSign * 3.1 + playerSim.vel.x * leadT;
+          tz = playerSim.pos.z + pFwdZ * 2.5 + pRightZ * sideSign * 3.1 + playerSim.vel.z * leadT;
         } else {
-          const pitLat = distP < 4.8 ? (sideSign * 0.45) : (sideSign * 1.95);
-          tx = playerSim.pos.x - pFwdX * 1.45 + pRightX * pitLat + playerSim.vel.x * 0.14;
-          tz = playerSim.pos.z - pFwdZ * 1.45 + pRightZ * pitLat + playerSim.vel.z * 0.14;
+          // Heat 4 & 5: aggressive interceptors (+15% speed) with tight box-in flanking
+          const leadScale = hl >= 5 ? 24 : 26;
+          if (uIdx === 0) {
+            // Lead front blocker: get ahead of player and cut across bow
+            const aheadOff = distP < 12.0 ? 5.6 : 10.5;
+            const leadT = clamp(distP / leadScale, 0.15, 1.05);
+            tx = playerSim.pos.x + pFwdX * aheadOff + playerSim.vel.x * leadT;
+            tz = playerSim.pos.z + pFwdZ * aheadOff + playerSim.vel.z * leadT;
+          } else if (uIdx === 1 || uIdx === 2) {
+            // Tight side box-in pinchers
+            const pinchLat = distP < 6.0 ? (sideSign * 1.15) : (sideSign * 2.05);
+            const fwdOff = hl >= 5 ? 1.1 : 0.2;
+            const leadT = clamp(distP / leadScale, 0.1, 0.85);
+            tx = playerSim.pos.x + pFwdX * fwdOff + pRightX * pinchLat + playerSim.vel.x * leadT * 0.7;
+            tz = playerSim.pos.z + pFwdZ * fwdOff + pRightZ * pinchLat + playerSim.vel.z * leadT * 0.7;
+          } else {
+            // Rear-quarter PIT & tail pin
+            const pitLat = distP < 5.0 ? (sideSign * 0.5) : (sideSign * 1.55);
+            tx = playerSim.pos.x - pFwdX * 1.85 + pRightX * pitLat + playerSim.vel.x * 0.18;
+            tz = playerSim.pos.z - pFwdZ * 1.85 + pRightZ * pitLat + playerSim.vel.z * 0.18;
+          }
         }
+
         const goal = routeTarget(entry, track, tx, tz);
         const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
         const avoid = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
         const sharp = Math.abs(nav.err) > 1.08;
         return setInput(
-          avoid.brakeFactor > 0.3 ? 0.25 : (sharp ? 0.54 : 1.0),
+          avoid.brakeFactor > 0.3 ? 0.25 : (sharp ? 0.54 : throttleCap),
           Math.max(avoid.brakeFactor, sharp && spd > 15 ? 0.40 : 0),
           clamp(nav.steer + avoid.steerDelta, -1, 1),
           (sharp && spd > 14) ? 1 : 0
@@ -1146,13 +1858,16 @@ import { getLaneOffset } from '../world/open/roads.js';
         }
       }
 
+      updateHeatAndRoadblock(dt, playerSim, track);
+
       const focusX = playerSim && playerSim.pos ? playerSim.pos.x : 0;
       const focusZ = playerSim && playerSim.pos ? playerSim.pos.z : 0;
+      const policeSpeedMult = (mode === 'POLICE' && heat.heatLevel >= 4) ? 1.15 : 1.0;
 
       for (let i = 0; i < vehicles.length; i++) {
         const entry = vehicles[i];
         entry.routed = false;
-        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers, ambientTraffic));
+        const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers, ambientTraffic, i), policeSpeedMult);
         if (mode !== 'IDLE' && mode !== 'TRAFFIC' && walkers && walkers.length) {
           const s = entry.sim;
           const vSpd = Math.hypot(s.vel.x, s.vel.z);
@@ -1248,6 +1963,15 @@ import { getLaneOffset } from '../world/open/roads.js';
       return _getAISimsScratch;
     }
 
+    function dispose() {
+      clearHeat();
+      clearAll();
+      if (roadblockVis) {
+        if (scene) scene.remove(roadblockVis.root);
+        roadblockVis.dispose();
+      }
+    }
+
     return {
       AI_MODES: AI_MODES,
       rebuildFleet: rebuildFleet,
@@ -1259,12 +1983,18 @@ import { getLaneOffset } from '../world/open/roads.js';
       getVehicles: function () { return vehicles; },
       getAISims: getAISims,
       getAllSims: getAllSims,
+      getHeatState: getHeatState,
+      addHeat: addHeat,
+      setHeatLevel: setHeatLevel,
+      clearHeat: clearHeat,
+      consumeDispatchEvent: consumeDispatchEvent,
       setXRay: setXRay,
       setHeadlights: setHeadlights,
       setThermalVision: setThermalVision,
       setTuning: setTuning,
       stepAll: stepAll,
-      clearAll: clearAll
+      clearAll: clearAll,
+      dispose: dispose
     };
   }
 

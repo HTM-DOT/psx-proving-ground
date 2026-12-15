@@ -277,7 +277,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     const additivePool = makeInstancedPuffPool(MAX_ADDITIVE_PUFFS, true, 'instanced-smoke-additive');
 
     const sparkGeo = new THREE.BoxGeometry(0.055, 0.055, 0.24);
-    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffd268, fog: true });
+    const sparkMat = new THREE.MeshBasicMaterial({ color: 0xffa62b, fog: true });
     if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) registry.PSXPipeline.applyPSXDitherToMaterial(sparkMat, 'fx_sparks');
     const sparkMesh = new THREE.InstancedMesh(sparkGeo, sparkMat, MAX_SPARKS);
     sparkMesh.count = 0;
@@ -649,6 +649,27 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
           false
         );
       }
+      for (let i = 0; i < 8; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 2.8 + Math.random() * 4.5;
+        spawnPuff(
+          'ember',
+          wx + Math.cos(ang) * 0.45,
+          wy + 0.4 + Math.random() * 0.7,
+          wz + Math.sin(ang) * 0.45,
+          Math.cos(ang) * spd,
+          4.2 + Math.random() * 3.8,
+          Math.sin(ang) * spd,
+          0.14,
+          0.05,
+          0.95 + Math.random() * 0.65,
+          0.96,
+          1.6,
+          0.75,
+          2.2,
+          true
+        );
+      }
       fireLightPower = 5.5;
       fireLightX = wx; fireLightY = wy + 1.6; fireLightZ = wz;
     }
@@ -962,7 +983,8 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
   // ===========================================================================
   // 15-SECOND INSTANT REPLAY RING BUFFER & FREE-CAM PHOTO MODE
   // ===========================================================================
-  function createReplayPhotoSystem(hudRoot) {
+  function createReplayPhotoSystem(hudRoot, opts) {
+    const defaultGetGroundHeight = (opts && typeof opts.getGroundHeight === 'function') ? opts.getGroundHeight : null;
     const MAX_FRAMES = 450; // 15s at 30 Hz
     const MAX_CARS = 5;     // 0 = player, 1..4 = AI cars
     const STRIDE = 12;      // x, y, z, yaw, pitch, roll, steer, hoodA, doorLA, doorRA, trunkA, speedKmh
@@ -1147,33 +1169,64 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       if (totalFrames < MAX_FRAMES) totalFrames++;
     }
 
+    function lerpAngle(a, b, t) {
+      let diff = (b - a) % (Math.PI * 2);
+      if (diff > Math.PI) diff -= Math.PI * 2;
+      else if (diff < -Math.PI) diff += Math.PI * 2;
+      return a + diff * t;
+    }
+
     function applySnapshotToVisuals(frameIndex, allSims) {
       if (totalFrames <= 0 || !allSims) return;
       const oldest = totalFrames < MAX_FRAMES ? 0 : writeIdx;
-      const slot = (oldest + clamp(Math.floor(frameIndex), 0, totalFrames - 1)) % MAX_FRAMES;
-      const count = Math.min(carCounts[slot], allSims.length);
-      const base = slot * MAX_CARS * STRIDE;
+      const clampedIdx = clamp(frameIndex, 0, totalFrames - 1);
+      const i0 = Math.floor(clampedIdx);
+      const i1 = Math.min(totalFrames - 1, Math.ceil(clampedIdx));
+      const alpha = clampedIdx - i0;
+      const slot0 = (oldest + i0) % MAX_FRAMES;
+      const slot1 = (oldest + i1) % MAX_FRAMES;
+      const count0 = Math.min(carCounts[slot0], allSims.length);
+      const count1 = Math.min(carCounts[slot1], allSims.length);
+      const base0 = slot0 * MAX_CARS * STRIDE;
+      const base1 = slot1 * MAX_CARS * STRIDE;
 
-      for (let c = 0; c < count; c++) {
+      for (let c = 0; c < count0; c++) {
         const sim = allSims[c];
         const vis = sim && sim.visuals;
         if (!vis || !vis.root) continue;
-        const off = base + c * STRIDE;
-        vis.root.position.set(buffer[off + 0], buffer[off + 1], buffer[off + 2]);
+        const off0 = base0 + c * STRIDE;
+        const useInterp = alpha > 1e-4 && c < count1;
+        const off1 = useInterp ? (base1 + c * STRIDE) : off0;
+        const t = useInterp ? alpha : 0;
+
+        const px = lerp(buffer[off0 + 0], buffer[off1 + 0], t);
+        const py = lerp(buffer[off0 + 1], buffer[off1 + 1], t);
+        const pz = lerp(buffer[off0 + 2], buffer[off1 + 2], t);
+        const yaw = lerpAngle(buffer[off0 + 3], buffer[off1 + 3], t);
+        const pitch = lerpAngle(buffer[off0 + 4], buffer[off1 + 4], t);
+        const roll = lerpAngle(buffer[off0 + 5], buffer[off1 + 5], t);
+        const steer = lerp(buffer[off0 + 6], buffer[off1 + 6], t);
+        const hood = lerp(buffer[off0 + 7], buffer[off1 + 7], t);
+        const doorL = lerp(buffer[off0 + 8], buffer[off1 + 8], t);
+        const doorR = lerp(buffer[off0 + 9], buffer[off1 + 9], t);
+        const trunk = lerp(buffer[off0 + 10], buffer[off1 + 10], t);
+        const speedKmh = lerp(buffer[off0 + 11], buffer[off1 + 11], t);
+
+        vis.root.position.set(px, py, pz);
         vis.root.rotation.order = 'YXZ';
-        vis.root.rotation.set(buffer[off + 4], buffer[off + 3], buffer[off + 5]);
+        vis.root.rotation.set(pitch, yaw, roll);
         if (typeof vis.updateDynamicParts === 'function') {
           vis.updateDynamicParts(0, {
             rpm: sim.rpm,
-            speedMs: buffer[off + 11] / 3.6,
-            steerAngle: buffer[off + 6],
+            speedMs: speedKmh / 3.6,
+            steerAngle: steer,
             coolantTemp: sim.coolantTemp,
             wheelStates: sim.wheelVisualStates,
             hinges: {
-              hood: buffer[off + 7],
-              doorL: buffer[off + 8],
-              doorR: buffer[off + 9],
-              trunk: buffer[off + 10]
+              hood: hood,
+              doorL: doorL,
+              doorR: doorR,
+              trunk: trunk
             }
           });
         }
@@ -1230,11 +1283,30 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         document.body.classList.toggle('psx-replay-open', false);
       }
       bar.classList.add('rp-hidden');
-      // Restore exact live poses
+      // Restore exact live poses and dynamic parts (hinges, wheel steer)
       for (let i = 0; i < savedTransforms.length; i++) {
         const st = savedTransforms[i];
-        if (st.sim && st.sim._syncVisualTransform) {
-          st.sim._syncVisualTransform();
+        const sim = st.sim;
+        if (!sim) continue;
+        if (sim._syncVisualTransform) {
+          sim._syncVisualTransform();
+        }
+        const vis = sim.visuals;
+        if (vis && typeof vis.updateDynamicParts === 'function') {
+          const spdMs = sim.vel ? Math.hypot(sim.vel.x || 0, sim.vel.z || 0) : 0;
+          vis.updateDynamicParts(0, {
+            rpm: sim.rpm,
+            speedMs: spdMs,
+            steerAngle: sim.steerAngle || 0,
+            coolantTemp: sim.coolantTemp,
+            wheelStates: sim.wheelVisualStates,
+            hinges: {
+              hood: sim.hoodAngle || 0,
+              doorL: sim.doorLAngle || 0,
+              doorR: sim.doorRAngle || 0,
+              trunk: sim.trunkAngle || 0
+            }
+          });
         }
       }
       void allSims;
@@ -1251,7 +1323,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     const _lookPt = new THREE.Vector3();
     let lastTimeText = '';
 
-    function stepReplay(dt, keys, camera, allSims) {
+    function stepReplay(dt, keys, camera, allSims, getGroundHeightOrOpts) {
       if (!active) return;
       if (playing && totalFrames > 1) {
         cursorFloat += dt * 30.0 * playbackSpeed;
@@ -1283,7 +1355,25 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
 
           freePos.addScaledVector(_fwd, fwdIn * moveSpd * dt);
           freePos.addScaledVector(_right, sideIn * moveSpd * dt);
-          freePos.y = Math.max(0.45, freePos.y + upIn * moveSpd * 0.75 * dt);
+          let groundFn = defaultGetGroundHeight;
+          if (typeof getGroundHeightOrOpts === 'function') {
+            groundFn = getGroundHeightOrOpts;
+          } else if (getGroundHeightOrOpts && typeof getGroundHeightOrOpts.getGroundHeight === 'function') {
+            groundFn = getGroundHeightOrOpts.getGroundHeight;
+          } else if (getGroundHeightOrOpts && typeof getGroundHeightOrOpts.sampleHeight === 'function') {
+            groundFn = function (gx, gz) { return getGroundHeightOrOpts.sampleHeight(gx, gz); };
+          } else if (getGroundHeightOrOpts && typeof getGroundHeightOrOpts.getGroundInfo === 'function') {
+            groundFn = function (gx, gz) {
+              const gi = getGroundHeightOrOpts.getGroundInfo(gx, gz);
+              return (gi && Number.isFinite(gi.height)) ? gi.height : 0;
+            };
+          }
+          let floorY = 0;
+          if (groundFn) {
+            const gh = groundFn(freePos.x, freePos.z);
+            if (Number.isFinite(gh)) floorY = gh;
+          }
+          freePos.y = Math.max(floorY + 0.45, freePos.y + upIn * moveSpd * 0.75 * dt);
 
           camera.position.copy(freePos);
           _lookPt.copy(freePos).add(_fwd);

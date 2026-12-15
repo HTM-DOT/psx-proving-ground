@@ -89,6 +89,30 @@ function drawRivet(ctx, x, y) {
 }
 
 /**
+ * F08: Crisp 5-point retro PSX star polygon with dark 2px outline.
+ */
+function drawPixelStar(ctx, cx, cy, rOuter, rInner, fill, stroke) {
+  ctx.save();
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = (i & 1) === 0 ? rOuter : rInner;
+    const ang = -Math.PI * 0.5 + (i * Math.PI) / 5;
+    const x = cx + Math.cos(ang) * r;
+    const y = cy + Math.sin(ang) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.lineJoin = 'miter';
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = stroke || '#090b0d';
+  ctx.stroke();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
  * Draws each procedural 32x32 pixel-art icon for the top-left HUD tiles.
  */
 function drawPixelIcon32(ctx, kind, active) {
@@ -288,6 +312,7 @@ function buildPixelHUD(hudRoot, actions, track) {
       el.id === 'psx-subtitle' ||
       el.id === 'psx-live-banner' ||
       el.id === 'psx-clock' ||
+      el.id === 'psx-garage-menu' ||
       el.classList.contains('rp-bar') ||
       el.classList.contains('flir-overlay') ||
       el.classList.contains('crash-letterbox')
@@ -297,6 +322,8 @@ function buildPixelHUD(hudRoot, actions, track) {
   let S = getStrings('hud');
   let Z = getStrings('zones');
   let AM = getStrings('aiModes');
+  let P = getStrings('police');
+  let M = getStrings('mechanical');
 
   // --- TOP-LEFT CONTAINER ---
   const topLeft = document.createElement('div');
@@ -406,6 +433,30 @@ function buildPixelHUD(hudRoot, actions, track) {
   perfPanel.className = 'perf-hidden';
   perfPanel.textContent = S.perfTitle + '\nFPS -- | -- ms\nCALLS -- | TRIS --\nGEOS -- | CHUNKS --';
   hudRoot.appendChild(perfPanel);
+
+  // --- F08: PSX WANTED STARS HUD (1-5 stars + EVADING / BUSTED meter, clear of minimap & banner) ---
+  const wantedWrap = document.createElement('div');
+  wantedWrap.id = 'psx-wanted-hud';
+  const wantedCanvas = makePixelCanvas(136, 46, 136, 46);
+  wantedWrap.appendChild(wantedCanvas.canvas);
+  hudRoot.appendChild(wantedWrap);
+
+  // --- F08: PSX MECHANICAL WARNING PILLS (near tachometer: FLAT TIRE / FUEL LEAK / ENGINE FIRE!) ---
+  const mechPillsWrap = document.createElement('div');
+  mechPillsWrap.id = 'psx-mech-pills';
+  const mechTirePill = document.createElement('div');
+  mechTirePill.className = 'mech-pill mech-pill-tire';
+  mechTirePill.style.display = 'none';
+  const mechFuelPill = document.createElement('div');
+  mechFuelPill.className = 'mech-pill mech-pill-fuel';
+  mechFuelPill.style.display = 'none';
+  const mechFirePill = document.createElement('div');
+  mechFirePill.className = 'mech-pill mech-pill-fire';
+  mechFirePill.style.display = 'none';
+  mechPillsWrap.appendChild(mechTirePill);
+  mechPillsWrap.appendChild(mechFuelPill);
+  mechPillsWrap.appendChild(mechFirePill);
+  hudRoot.appendChild(mechPillsWrap);
 
   let perfVisible = false;
   let perfLastTickMs = 0;
@@ -1009,6 +1060,73 @@ function buildPixelHUD(hudRoot, actions, track) {
     drawOutlinedText(ctx, S.rear, 42, 91, damageColor(Math.max(z.RL || 0, z.RR || 0)), 'center', 'bold 9px "Courier New", monospace', 1);
   }
 
+  // 6. F08: Render PSX Wanted Heat Stars (1-5) + Evading Flash / Busted Meter
+  function renderWantedHud(heatLevel, heatEvading, bustedProgress, flashPhase) {
+    const ctx = wantedCanvas.ctx;
+    const w = wantedCanvas.canvas.width;
+    const h = wantedCanvas.canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Compact beveled steel backing strip behind the 5 stars
+    ctx.fillStyle = 'rgba(14, 18, 24, 0.86)';
+    ctx.fillRect(1, 1, w - 2, 22);
+    const borderCol = heatLevel > 0
+      ? (heatEvading
+        ? ((flashPhase & 1) ? '#f5b832' : '#58c0f0')
+        : ((flashPhase & 1) ? '#ff3c30' : '#3a8cff'))
+      : '#6f7c8a';
+    ctx.strokeStyle = '#080a0d';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, w - 2, 22);
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(1.5, 1.5, w - 3, 21);
+
+    for (let i = 0; i < 5; i++) {
+      const sx = 16 + i * 26;
+      const sy = 12;
+      const active = i < heatLevel;
+      let fill = '#262d36';
+      let stroke = '#090b0d';
+      if (active) {
+        if (heatEvading) {
+          fill = (flashPhase & 1) ? '#ffd23f' : '#80641e';
+          stroke = (flashPhase & 1) ? '#090b0d' : '#1b1d22';
+        } else {
+          // Crisp golden star with alternating red-blue pursuit strobe accent
+          const strobe = ((flashPhase + i) & 3);
+          if (strobe === 0) fill = '#ff4236';
+          else if (strobe === 2) fill = '#3e96ff';
+          else fill = '#ffd23f';
+        }
+      }
+      drawPixelStar(ctx, sx, sy, 9.2, 4.1, fill, stroke);
+    }
+
+    // Compact BUSTED meter bar or EVADING status badge below stars
+    if (bustedProgress > 0.05) {
+      const bx = 2, by = 26, bw = w - 4, bh = 18;
+      ctx.fillStyle = '#1c0c0c';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.fillStyle = (flashPhase & 1) ? '#e82e24' : '#b81e18';
+      ctx.fillRect(bx + 2, by + 2, Math.round((bw - 4) * clamp(bustedProgress, 0, 1)), bh - 4);
+      ctx.strokeStyle = '#ff7266';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      const bustedLbl = (P && P.busted) || S.busted || 'BUSTED';
+      drawOutlinedText(ctx, bustedLbl, w * 0.5, by + bh * 0.5 + 0.5, '#fff6e8', 'center', 'bold 10px "Courier New", monospace', 1);
+    } else if (heatEvading && heatLevel > 0) {
+      const bx = 14, by = 26, bw = w - 28, bh = 17;
+      ctx.fillStyle = (flashPhase & 1) ? 'rgba(22, 46, 62, 0.92)' : 'rgba(48, 34, 12, 0.92)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.strokeStyle = (flashPhase & 1) ? '#58d0ff' : '#f5b832';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+      const evadingLbl = (P && P.evading) || S.evading || 'EVADING';
+      drawOutlinedText(ctx, evadingLbl, w * 0.5, by + bh * 0.5 + 0.5, (flashPhase & 1) ? '#c8f2ff' : '#ffe28a', 'center', 'bold 9px "Courier New", monospace', 1);
+    }
+  }
+
   // A43: Flat primitive dirty-checking state per panel (zero per-frame string allocations)
   let lastMuted = null;
   let lastXray = null;
@@ -1030,6 +1148,10 @@ function buildPixelHUD(hudRoot, actions, track) {
   let lastBrDmg = -1;
   // On-foot primitives
   let footHpQ = -1, footStmQ = -1;
+  // F08: Wanted stars & mechanical pills primitives
+  let lastWantedVisible = null;
+  let lastWantedKey = -1;
+  let lastMechKey = -1;
 
   function zoneDamageHash(tel) {
     const z = tel && tel.zones;
@@ -1051,10 +1173,14 @@ function buildPixelHUD(hudRoot, actions, track) {
     void tSim;
     if (uiState && uiState.activeTrack) perfActiveTrack = uiState.activeTrack;
 
-    // A43: Perf overlay driven by main update loop (no duplicate rAF), throttled to <= 2 Hz
+    // A43 / D02: Perf overlay driven by main update loop (no duplicate rAF), throttled to <= 2 Hz
     if (perfVisible) {
       const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      if (perfLastTickMs > 0) {
+      const hasRealFrameMs = uiState && typeof uiState.frameMs === 'number' && Number.isFinite(uiState.frameMs) && uiState.frameMs > 0;
+      if (hasRealFrameMs) {
+        const dtMs = clamp(uiState.frameMs, 1, 250);
+        perfEmaMs = perfLastTickMs > 0 ? (perfEmaMs * 0.88 + dtMs * 0.12) : dtMs;
+      } else if (perfLastTickMs > 0) {
         const dtMs = clamp(now - perfLastTickMs, 1, 250);
         perfEmaMs = perfEmaMs * 0.88 + dtMs * 0.12;
       }
@@ -1117,7 +1243,7 @@ function buildPixelHUD(hudRoot, actions, track) {
       // B31: Read on-foot HP & stamina directly from uiState with safe defaults (no window.__PSX__ coupling)
       const rawHp = (uiState && uiState.playerHp !== undefined) ? uiState.playerHp : 1.0;
       const rawStm = (uiState && uiState.playerStamina !== undefined) ? uiState.playerStamina : 1.0;
-      const hpNorm = clamp(Number.isFinite(rawHp) ? rawHp : 1.0, 0, 1);
+      const hpNorm = clamp(Number.isFinite(rawHp) ? (rawHp > 1 ? rawHp / 100 : rawHp) : 1.0, 0, 1);
       const stmNorm = clamp(Number.isFinite(rawStm) ? rawStm : 1.0, 0, 1);
       const hQ = Math.round(hpNorm * 50);
       const sQ = Math.round(stmNorm * 50);
@@ -1189,6 +1315,72 @@ function buildPixelHUD(hudRoot, actions, track) {
       tileEls.sandbox.btn.classList.toggle('px-tile-active', !!uiState.sandboxOpen);
       drawPixelIcon32(tileEls.sandbox.ctx, 'sandbox', !!uiState.sandboxOpen);
     }
+
+    // F08: PSX Wanted Heat Stars (1-5) + Evading Flash / Busted Meter
+    const heatLevel = clamp(Math.round((uiState && uiState.heatLevel) || 0), 0, 5);
+    const heatEvading = Boolean(uiState && uiState.heatEvading);
+    const bustedProgress = clamp((uiState && uiState.bustedProgress) || 0, 0, 1);
+    const wantWanted = heatLevel > 0 || bustedProgress > 0.05;
+    if (lastWantedVisible !== wantWanted) {
+      lastWantedVisible = wantWanted;
+      wantedWrap.classList.toggle('wanted-active', wantWanted);
+      if (!wantWanted) lastWantedKey = -1;
+    }
+    if (wantWanted) {
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const flashPhase = (Math.floor(nowMs / 180)) & 3;
+      const bustedQ = Math.round(bustedProgress * 40);
+      const wKey = heatLevel | (heatEvading ? 8 : 0) | (flashPhase << 4) | (bustedQ << 7);
+      if (wKey !== lastWantedKey) {
+        lastWantedKey = wKey;
+        renderWantedHud(heatLevel, heatEvading, bustedProgress, flashPhase);
+      }
+    }
+
+    // F08: Compact PSX Mechanical Warning Pills near tachometer
+    let puncturedCount = 0;
+    if (tel && typeof tel.puncturedCount === 'number') {
+      puncturedCount = tel.puncturedCount;
+    } else if (uiState && typeof uiState.puncturedCount === 'number') {
+      puncturedCount = uiState.puncturedCount;
+    } else if (tel && Array.isArray(tel.tirePunctured)) {
+      for (let i = 0; i < tel.tirePunctured.length; i++) {
+        if (tel.tirePunctured[i]) puncturedCount++;
+      }
+    }
+    const fuelLeakRate = Math.max(
+      (tel && typeof tel.fuelLeakRate === 'number' ? tel.fuelLeakRate : 0),
+      (tel && typeof tel.fuelLeak === 'number' ? tel.fuelLeak : 0),
+      (uiState && typeof uiState.fuelLeakRate === 'number' ? uiState.fuelLeakRate : 0)
+    );
+    const fireIntensity = Math.max(
+      (tel && typeof tel.fireIntensity === 'number' ? tel.fireIntensity : 0),
+      (uiState && typeof uiState.fireIntensity === 'number' ? uiState.fireIntensity : 0)
+    );
+    const hasFlat = puncturedCount > 0;
+    const hasFuel = fuelLeakRate > 0.1;
+    const hasFire = fireIntensity > 0.05;
+    const mechOnFoot = Boolean(uiState && uiState.onFoot);
+    const mechKey =
+      (hasFlat ? 1 : 0) |
+      (hasFuel ? 2 : 0) |
+      (hasFire ? 4 : 0) |
+      (mechOnFoot ? 8 : 0) |
+      ((Math.min(4, puncturedCount) & 7) << 4);
+    if (mechKey !== lastMechKey) {
+      lastMechKey = mechKey;
+      const anyMech = !mechOnFoot && (hasFlat || hasFuel || hasFire);
+      mechPillsWrap.classList.toggle('mech-active', anyMech);
+      if (anyMech) {
+        const flatBase = (M && M.flatTire) || S.flatTire || 'FLAT TIRE';
+        mechTirePill.textContent = puncturedCount > 1 ? (flatBase + ' x' + puncturedCount) : flatBase;
+        mechTirePill.style.display = hasFlat ? 'block' : 'none';
+        mechFuelPill.textContent = (M && M.fuelLeak) || S.fuelLeak || 'FUEL LEAK';
+        mechFuelPill.style.display = hasFuel ? 'block' : 'none';
+        mechFirePill.textContent = (M && M.engineFire) || S.engineFire || 'ENGINE FIRE!';
+        mechFirePill.style.display = hasFire ? 'block' : 'none';
+      }
+    }
   }
 
   // B38 / B39: Invalidate dialCache on resize and refresh all HUD strings + dirty flags on language change
@@ -1202,6 +1394,8 @@ function buildPixelHUD(hudRoot, actions, track) {
     S = getStrings('hud');
     Z = getStrings('zones');
     AM = getStrings('aiModes');
+    P = getStrings('police');
+    M = getStrings('mechanical');
     menuMiniBtn.textContent = S.menuBtn;
     hudMiniBtn.textContent = S.hudBtn;
     for (let i = 0; i < tileDefs.length; i++) {
@@ -1229,6 +1423,8 @@ function buildPixelHUD(hudRoot, actions, track) {
     lastBlKey = -1;
     lastBrDmg = -1;
     footHpQ = -1;
+    lastWantedKey = -1;
+    lastMechKey = -1;
     perfLastPaintMs = 0;
   });
 
@@ -1242,6 +1438,8 @@ function buildPixelHUD(hudRoot, actions, track) {
       unsubLang();
       dialCache = null;
       perfPanel.remove();
+      wantedWrap.remove();
+      mechPillsWrap.remove();
     }
   };
 }

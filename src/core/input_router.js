@@ -24,6 +24,8 @@ export function attachInputRouter(deps) {
   const { keys, actions, getState, onStopDrag } = deps;
 
   function onKeyDown(e) {
+    // D07: Ignore browser/OS modifier chords (Ctrl/Meta/Alt)
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     // PROP-95: Immediate guard when typing in SEED or any input/textarea
     if (isTextInputTarget(e.target)) return;
 
@@ -74,7 +76,7 @@ export function attachInputRouter(deps) {
     }
     else if (code === 'Tab') actions.toggleSandbox();
     else if (code === 'Backquote') actions.toggleFullHUD();
-    else if (code === 'KeyH') {
+    else if (code === 'KeyH' && !e.shiftKey) {
       if (photoActive) st.survivalPhotoMgr.toggleHideHud();
       else if (replayActive && st.replaySys.toggleHideHud) st.replaySys.toggleHideHud();
       else actions.toggleFullHUD();
@@ -84,31 +86,33 @@ export function attachInputRouter(deps) {
         st.propsManager.spawnPropInFront('barrel_explosive', st.playerSim);
       }
     }
-    else if (code === 'KeyT') actions.cycleTargetMode();
+    else if (code === 'KeyT') { if (!modalCaptureActive) actions.cycleTargetMode(); }
     else if ((code === 'BracketRight' || code === 'PageUp') && st.playerSim && isManual) {
-      st.playerSim.shiftUp();
+      if (!modalCaptureActive) st.playerSim.shiftUp();
     }
     else if ((code === 'BracketLeft' || code === 'PageDown') && st.playerSim && isManual) {
-      st.playerSim.shiftDown();
+      if (!modalCaptureActive) st.playerSim.shiftDown();
     }
     else if (code === 'BracketRight' && st.people && st.advanceClock) {
-      st.advanceClock(60);
+      if (!modalCaptureActive) st.advanceClock(60);
     }
-    else if (code === 'KeyX') actions.toggleXRay();
-    else if (code === 'KeyC') actions.cycleCamera();
-    else if (code === 'KeyL') actions.toggleSlowMo();
-    else if (code === 'KeyR') actions.resetAll();
+    else if (code === 'KeyX') { if (!modalCaptureActive) actions.toggleXRay(); }
+    else if (code === 'KeyC') { if (!modalCaptureActive) actions.cycleCamera(); }
+    else if (code === 'KeyL') { if (!modalCaptureActive) actions.toggleSlowMo(); }
+    else if (code === 'KeyR') { if (!modalCaptureActive) actions.resetAll(); }
     else if (code === 'KeyM') actions.toggleMute();
-    else if (code === 'KeyV') actions.recenterCamera();
+    else if (code === 'KeyV') { if (!modalCaptureActive) actions.recenterCamera(); }
     else if (code === 'KeyF') {
       if (photoActive) st.survivalPhotoMgr.cyclePhotoFilter(st.canvas);
       else if (!replayActive) actions.toggleOnFoot();
     }
-    else if (code === 'KeyG') actions.toggleTransmission();
+    else if (code === 'KeyG') { if (!modalCaptureActive) actions.toggleTransmission(); }
     else if (code === 'KeyP') actions.toggleReplay();
-    else if (code === 'KeyK') actions.toggleCrashCam();
-    else if (code === 'KeyI') actions.toggleThermalVision();
-    else if (code === 'KeyY' && !(st.onFoot && st.onFoot.state.active)) actions.honk();
+    else if (code === 'KeyK') { if (!modalCaptureActive) actions.toggleCrashCam(); }
+    else if (code === 'KeyI') { if (!modalCaptureActive) actions.toggleThermalVision(); }
+    else if (code === 'KeyY' && !(st.onFoot && st.onFoot.state.active)) {
+      if (!modalCaptureActive) actions.honk();
+    }
     else if (code === 'Space' && replayActive) st.replaySys.togglePlay();
   }
 
@@ -121,9 +125,16 @@ export function attachInputRouter(deps) {
     if (onStopDrag) onStopDrag();
   }
 
+  function onVisibilityChange() {
+    if (typeof document !== 'undefined' && document.hidden) onBlur();
+  }
+
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onBlur, { passive: true });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
 
   return {
     onKeyDown,
@@ -133,6 +144,9 @@ export function attachInputRouter(deps) {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     }
   };
 }

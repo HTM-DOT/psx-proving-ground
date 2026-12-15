@@ -470,6 +470,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this._zoneDamageView = { FL: 0, FC: 0, FR: 0, ML: 0, MR: 0, RL: 0, RR: 0, RC: 0, ROOF: 0 };
       this.wheelDamage = [0, 0, 0, 0];
       this.tireBlown = [false, false, false, false];
+      this.wheels = [
+        { index: 0, punctured: false, rimSpark: false, burnoutHeat: 0 },
+        { index: 1, punctured: false, rimSpark: false, burnoutHeat: 0 },
+        { index: 2, punctured: false, rimSpark: false, burnoutHeat: 0 },
+        { index: 3, punctured: false, rimSpark: false, burnoutHeat: 0 }
+      ];
+      this.wheelSurface = ['concrete', 'concrete', 'concrete', 'concrete'];
+      this._anyRimSpark = false;
       this.wheelDetached = [false, false, false, false];
       this.springBroken = [false, false, false, false];
       this.rearAxleDetached = false;
@@ -506,6 +514,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         wheelStates: this.wheelVisualStates,
         steerAngle: 0,
         coolantTemp: 84,
+        fireIntensity: 0,
+        simTime: 0,
         hinges: this._hingePayload,
         lightStates: this._lightPayload
       };
@@ -521,6 +531,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         tireSlip: 0,
         suspensionImpulse: 0,
         engineTemp: 86,
+        engineTempC: 86,
         coolantTemp: 84,
         oilTemp: 90,
         brakeTemp: 35,
@@ -533,6 +544,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         zones: { FL: 0, FC: 0, FR: 0, ML: 0, MR: 0, RL: 0, RR: 0, ROOF: 0 },
         wheelDamage: [0, 0, 0, 0],
         tireBlown: [false, false, false, false],
+        puncturedCount: 0,
+        rimSpark: [false, false, false, false],
+        wheels: [
+          { punctured: false, rimSpark: false },
+          { punctured: false, rimSpark: false },
+          { punctured: false, rimSpark: false },
+          { punctured: false, rimSpark: false }
+        ],
         wheelDetached: [false, false, false, false],
         springBroken: [false, false, false, false],
         rearAxleDetached: false,
@@ -553,6 +572,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         ],
         wheelCompression: [0, 0, 0, 0],
         fuelLeak: 0,
+        fuelLeakRate: 0,
+        coolantLeakRate: 0,
+        fuelLevel: 1,
+        coolantLevel: 1,
         oilLeak: 0,
         fireIntensity: 0,
         exploded: false,
@@ -578,6 +601,13 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         hoodUnlatched: false,
         hinges: { hood: 0, doorL: 0, doorR: 0, trunk: 0 },
         lightStates: { hlL: 1, hlR: 1, tlL: 1, tlR: 1 },
+        tuning: {
+          engineStage: 0,
+          gripStage: 0,
+          armorStage: 0,
+          suspensionStage: 0,
+          paintHex: null
+        },
         lastEvents: [],
         realismEvents: []
       };
@@ -596,7 +626,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         bullbar: false,
         rollcage: false,
         spoiler: false,
-        weatherGripScale: 1.0
+        weatherGripScale: 1.0,
+        engineStage: 0,
+        gripStage: 0,
+        armorStage: 0,
+        suspensionStage: 0,
+        paintHex: null
       };
       this.detachedSet = new Set();
       this.lastEvents = [];
@@ -695,6 +730,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       // Systemic mechanical failure state
       this.fuelLeak = 0.0;
+      this.fuelLeakRate = 0.0;
+      this.coolantLeakRate = 0.0;
+      this.fuelLevel = 1.0;
+      this.coolantLevel = 1.0;
       this.oilLeak = 0.0;
       this.fireIntensity = 0.0;
       this.fireTimer = 0.0;
@@ -730,9 +769,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.steamRate = 0.0;
       this.smokeRate = 0.0;
 
+      this._anyRimSpark = false;
       for (let i = 0; i < 4; i++) {
         this.wheelDamage[i] = 0;
         this.tireBlown[i] = false;
+        this.wheels[i].punctured = false;
+        this.wheels[i].rimSpark = false;
+        this.wheels[i].burnoutHeat = 0;
+        this.wheelSurface[i] = 'concrete';
         this.wheelDetached[i] = false;
         this.springBroken[i] = false;
         this.wheelSkid[i] = 0;
@@ -773,6 +817,15 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
         if (typeof this.visuals.resetVisuals === 'function') {
           this.visuals.resetVisuals();
+        }
+        if (typeof this.visuals.setFireGlow === 'function') {
+          this.visuals.setFireGlow(0, 0);
+        }
+        if (this.tuning && this.tuning.paintHex !== null && this.tuning.paintHex !== undefined && typeof this.visuals.setBodyColor === 'function') {
+          this.visuals.setBodyColor(this.tuning.paintHex);
+        }
+        if (this.tuning && typeof this.visuals.setTuningVisuals === 'function') {
+          this.visuals.setTuningVisuals(this.tuning);
         }
         this._syncVisualTransform();
       }
@@ -826,14 +879,192 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       if (Number.isFinite(opts.weatherGripScale)) {
         this.tuning.weatherGripScale = clamp(opts.weatherGripScale, 0.35, 1.2);
       }
-      if (this.visuals && typeof this.visuals.setGarageParts === 'function') {
-        this.visuals.setGarageParts({
-          bullbar: this.tuning.bullbar && !this.bullbarDetached,
-          rollcage: this.tuning.rollcage,
-          spoiler: this.tuning.spoiler && !this.spoilerDetached
-        });
+      if (Number.isFinite(opts.engineStage)) {
+        this.tuning.engineStage = clamp(Math.round(opts.engineStage), 0, 3);
+      }
+      if (Number.isFinite(opts.gripStage)) {
+        this.tuning.gripStage = clamp(Math.round(opts.gripStage), 0, 3);
+      }
+      if (Number.isFinite(opts.armorStage)) {
+        this.tuning.armorStage = clamp(Math.round(opts.armorStage), 0, 3);
+      }
+      if (Number.isFinite(opts.suspensionStage)) {
+        this.tuning.suspensionStage = clamp(Math.round(opts.suspensionStage), 0, 2);
+      }
+      if (opts.paintHex !== undefined) {
+        if (opts.paintHex === null) {
+          this.tuning.paintHex = null;
+        } else if (typeof opts.paintHex === 'number' && Number.isFinite(opts.paintHex)) {
+          this.tuning.paintHex = opts.paintHex >>> 0;
+        } else if (typeof opts.paintHex === 'string') {
+          const parsed = parseInt(opts.paintHex.replace(/^#|^0x/i, ''), 16);
+          if (Number.isFinite(parsed)) this.tuning.paintHex = parsed >>> 0;
+        }
+      }
+      if (this.visuals) {
+        if (typeof this.visuals.setGarageParts === 'function') {
+          this.visuals.setGarageParts({
+            bullbar: this.tuning.bullbar && !this.bullbarDetached,
+            rollcage: this.tuning.rollcage,
+            spoiler: this.tuning.spoiler && !this.spoilerDetached
+          });
+        }
+        if (opts.paintHex !== undefined && this.tuning.paintHex !== null && typeof this.visuals.setBodyColor === 'function') {
+          this.visuals.setBodyColor(this.tuning.paintHex);
+        }
+        if (typeof this.visuals.setTuningVisuals === 'function') {
+          this.visuals.setTuningVisuals(this.tuning);
+        }
       }
       return this.tuning;
+    }
+
+    applyTuning(patch) {
+      return this.setTuning(patch);
+    }
+
+    repairFull() {
+      const s = this.spec;
+      for (let i = 0; i < ZONE_KEYS.length; i++) {
+        this.zones[ZONE_KEYS[i]] = 0;
+        this._contactCooldown[ZONE_KEYS[i]] = 0;
+        this._contactPeak[ZONE_KEYS[i]] = 0;
+      }
+      this._zoneDamageView.FL = 0;
+      this._zoneDamageView.FC = 0;
+      this._zoneDamageView.FR = 0;
+      this._zoneDamageView.ML = 0;
+      this._zoneDamageView.MR = 0;
+      this._zoneDamageView.RL = 0;
+      this._zoneDamageView.RR = 0;
+      this._zoneDamageView.RC = 0;
+      this._zoneDamageView.ROOF = 0;
+
+      this.radiatorHealth = 1.0;
+      this.engineHealth = 1.0;
+      this.exhaustHealth = 1.0;
+      this.engineSeized = false;
+
+      this.fuelLeak = 0.0;
+      this.fuelLeakRate = 0.0;
+      this.coolantLeakRate = 0.0;
+      this.fuelLevel = 1.0;
+      this.coolantLevel = 1.0;
+      this.oilLeak = 0.0;
+      this.fireIntensity = 0.0;
+      this.fireTimer = 0.0;
+      this.exploded = false;
+
+      this.driveshaftBroken = false;
+      this.exhaustDragging = false;
+      this.steeringBroken = false;
+      this.chassisBend = 0.0;
+      this.splitInHalf = false;
+      this.rearAxleDetached = false;
+      this.glassStage = 0;
+      this.engineEjected = false;
+      this.brakeFade = 1.0;
+      this.turboBoost = 0.0;
+      this.bullbarDetached = false;
+      this.spoilerDetached = false;
+      this.waterIntake = 0.0;
+      this.hydrolocked = false;
+      this.scrapeIntensity = 0.0;
+      this.rimGrindIntensity = 0.0;
+      this._anyRimSpark = false;
+      this._scrapeDmgCooldown = 0;
+
+      this.engineTemp = 86.0;
+      this.coolantTemp = 84.0;
+      this.oilTemp = 90.0;
+      this.brakeTemp = 35.0;
+      this.steamRate = 0.0;
+      this.smokeRate = 0.0;
+      this.nitroAmount = 1.0;
+      this.nitroActive = false;
+      this.rpm = Math.max(this.rpm, s.idleRpm);
+
+      this.hoodUnlatched = false;
+      this.hoodAngle = 0;
+      this.hoodVel = 0;
+      this.doorLUnlatched = false;
+      this.doorLAngle = 0;
+      this.doorLVel = 0;
+      this.doorRUnlatched = false;
+      this.doorRAngle = 0;
+      this.doorRVel = 0;
+      this.trunkUnlatched = false;
+      this.trunkAngle = 0;
+      this.trunkVel = 0;
+
+      this.lightHealth.hlL = 1.0;
+      this.lightHealth.hlR = 1.0;
+      this.lightHealth.tlL = 1.0;
+      this.lightHealth.tlR = 1.0;
+
+      for (let i = 0; i < 4; i++) {
+        this.wheelDamage[i] = 0;
+        this.tireBlown[i] = false;
+        this.wheels[i].punctured = false;
+        this.wheels[i].rimSpark = false;
+        this.wheels[i].burnoutHeat = 0;
+        this.wheelDetached[i] = false;
+        this.springBroken[i] = false;
+        this.wheelSkid[i] = 0;
+        this.wheelCompression[i] = this.eqComp;
+        this.prevWheelCompression[i] = this.eqComp;
+        this.wheelEffRest[i] = s.restLength;
+        this.wheelGrounded[i] = true;
+        this.wheelNormalLoad[i] = s.mass * GRAVITY * 0.25;
+        const wvs = this.wheelVisualStates[i];
+        wvs.compression = 0;
+        wvs.effRest = s.restLength;
+        wvs.camber = 0;
+        wvs.toe = 0;
+      }
+
+      this.pitch = 0;
+      this.roll = 0;
+      this.angVel.x = 0;
+      this.angVel.z = 0;
+      const minY = (Number.isFinite(this.groundHeight) ? this.groundHeight : 0) + s.halfHeight;
+      if (this.pos.y < minY) this.pos.y = minY;
+
+      this.detachedSet.clear();
+      this.lastEvents.length = 0;
+      this.realismEvents.length = 0;
+      if (this.debrisManager && typeof this.debrisManager.clearForVehicle === 'function') {
+        this.debrisManager.clearForVehicle(this);
+      }
+
+      if (this.visuals) {
+        if (typeof this.visuals.resetDeformation === 'function') {
+          this.visuals.resetDeformation();
+        } else if (typeof this.visuals.resetVisuals === 'function') {
+          this.visuals.resetVisuals();
+        }
+        if (typeof this.visuals.setExhaustDragging === 'function') {
+          this.visuals.setExhaustDragging(false);
+        }
+        if (typeof this.visuals.setFireGlow === 'function') {
+          this.visuals.setFireGlow(0, 0);
+        }
+        if (this.tuning && this.tuning.paintHex !== null && this.tuning.paintHex !== undefined && typeof this.visuals.setBodyColor === 'function') {
+          this.visuals.setBodyColor(this.tuning.paintHex);
+        }
+        if (this.tuning && typeof this.visuals.setTuningVisuals === 'function') {
+          this.visuals.setTuningVisuals(this.tuning);
+        }
+        if (this.tuning && typeof this.visuals.setGarageParts === 'function') {
+          this.visuals.setGarageParts({
+            bullbar: this.tuning.bullbar,
+            rollcage: this.tuning.rollcage,
+            spoiler: this.tuning.spoiler
+          });
+        }
+        this._syncVisualTransform();
+      }
+      return true;
     }
 
     shiftUp() {
@@ -1005,9 +1236,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       return this.zones[zoneKey] || 0;
     }
 
-    punctureTire(wheelIdx) {
+    punctureWheel(wheelIdx) {
       if (wheelIdx < 0 || wheelIdx > 3) return false;
-      if (this.tireBlown[wheelIdx] || this.wheelDetached[wheelIdx]) return false;
+      if ((this.wheels[wheelIdx].punctured && this.tireBlown[wheelIdx]) || this.wheelDetached[wheelIdx]) return false;
+      this.wheels[wheelIdx].punctured = true;
       this.tireBlown[wheelIdx] = true;
       this.wheelDamage[wheelIdx] = Math.max(this.wheelDamage[wheelIdx], 0.76);
       if (this.visuals && typeof this.visuals.setTireBlown === 'function') {
@@ -1020,6 +1252,25 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         worldPoint: { x: wp.x, y: wp.y + 0.15, z: wp.z }
       });
       return true;
+    }
+
+    punctureTire(wheelIdx) {
+      return this.punctureWheel(wheelIdx);
+    }
+
+    punctureFrontTires() {
+      let count = 0;
+      if (this.punctureWheel(0)) count++;
+      if (this.punctureWheel(1)) count++;
+      return count;
+    }
+
+    punctureAllTires() {
+      let count = 0;
+      for (let i = 0; i < 4; i++) {
+        if (this.punctureWheel(i)) count++;
+      }
+      return count;
     }
 
     applyImpact(localPoint, worldImpulse, impactSpeedMs, worldPoint, isCarToCar) {
@@ -1069,7 +1320,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const curved = normDv < 0.72
         ? (Math.pow(normDv / 0.72, 2.12) * 0.50)
         : (0.50 + Math.pow((normDv - 0.72) / 0.28, 1.15) * 0.50);
-      const severity = clamp(curved * dmgScale, 0.018 * Math.min(dmgScale, 1.0), 1.95);
+      const armorStage = this.tuning ? clamp(Math.round(this.tuning.armorStage || 0), 0, 3) : 0;
+      const armorStageMult = Math.max(0.25, 1.0 - armorStage * 0.20);
+      const severity = clamp(curved * dmgScale * armorStageMult, 0.018 * Math.min(dmgScale, 1.0) * armorStageMult, 1.95);
 
       // Compute raw unclamped energy per structural zone so repeated hits NEVER stop causing damage!
       const prevFC = this.zones.FC;
@@ -1167,6 +1420,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
         if (this.wheelDamage[i] >= 0.74 && !this.tireBlown[i]) {
           this.tireBlown[i] = true;
+          this.wheels[i].punctured = true;
           if (this.visuals && typeof this.visuals.setTireBlown === 'function') {
             this.visuals.setTireBlown(i, true);
           }
@@ -1180,6 +1434,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         if (this.wheelDamage[i] >= 0.92 && severity > 0.64 && !this.wheelDetached[i]) {
           this.wheelDetached[i] = true;
           this.tireBlown[i] = true;
+          this.wheels[i].punctured = true;
           this.realismEvents.push({
             type: 'wheel_detach',
             wheelIdx: i,
@@ -1238,6 +1493,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         this.wheelDetached[3] = true;
         this.tireBlown[2] = true;
         this.tireBlown[3] = true;
+        this.wheels[2].punctured = true;
+        this.wheels[3].punctured = true;
         this.realismEvents.push({
           type: 'axle_detach',
           worldPoint: { x: this.pos.x, y: this.pos.y - 0.2, z: this.pos.z }
@@ -1331,10 +1588,13 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         this.rearAxleDetached = true;
         this.driveshaftBroken = true;
         this.fuelLeak = 1.0;
+        this.fuelLeakRate = 1.0;
         this.wheelDetached[2] = true;
         this.wheelDetached[3] = true;
         this.tireBlown[2] = true;
         this.tireBlown[3] = true;
+        this.wheels[2].punctured = true;
+        this.wheels[3].punctured = true;
         this.detachedSet.add('bumperRear');
         this.detachedSet.add('trunk');
         this.realismEvents.push({
@@ -1364,15 +1624,20 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
       }
 
-      // Systemic failure 2: Fuel leak, oil leak & engine/fuel fire ignition
-      if (rearRaw > 0.42 || (this.zones.RL + this.zones.RR) > 1.25) {
-        this.fuelLeak = clamp(this.fuelLeak + Math.max(rearRaw * 0.80, 0.24 * severity), 0, 1);
+      // Systemic failure 2: Fuel leak, coolant leak, oil leak & engine/fuel fire ignition
+      const isUnderbodyHit = lp.y < -this.spec.halfHeight * 0.42 && severity > 0.45;
+      if (rearRaw > 0.35 || (this.zones.RL + this.zones.RR) > 1.15 || isUnderbodyHit) {
+        this.fuelLeakRate = clamp(this.fuelLeakRate + Math.max(rearRaw * 0.80, 0.24 * severity), 0, 1);
+        this.fuelLeak = this.fuelLeakRate;
+      }
+      if (frontRaw > 0.30 || this.radiatorHealth < 0.65 || isUnderbodyHit) {
+        this.coolantLeakRate = clamp(this.coolantLeakRate + Math.max(frontRaw * 0.68, (1.0 - this.radiatorHealth) * 0.42, isUnderbodyHit ? 0.22 * severity : 0), 0, 1);
       }
       if (this.engineHealth < 0.42) {
         this.oilLeak = clamp(this.oilLeak + (0.42 - this.engineHealth) * 0.75 + frontRaw * 0.30, 0, 1);
       }
-      if ((this.oilLeak > 0.44 && severity > 0.66) || (this.fuelLeak > 0.52 && severity > 0.66) || this.engineTemp > 138) {
-        this.fireIntensity = Math.max(this.fireIntensity, 0.28);
+      if ((this.oilLeak > 0.44 && severity > 0.66) || (this.fuelLeakRate > 0.52 && severity > 0.66) || (this.fuelLeakRate > 0.15 && this.engineTemp > 118) || this.engineTemp > 138) {
+        this.fireIntensity = Math.max(this.fireIntensity, 0.20);
       }
 
       // Systemic failure 4: Driveshaft snap, dragging exhaust & broken steering tie-rod
@@ -1780,10 +2045,20 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
 
       // Healthy radiator + electric fan + airflow easily hold engine around 88-100C even at full throttle
+      // Progressive fluid loss from ruptured fuel/coolant lines
+      if (this.fuelLeakRate > 0) {
+        this.fuelLevel = clamp(this.fuelLevel - this.fuelLeakRate * 0.035 * dt, 0, 1);
+      }
+      if (this.coolantLeakRate > 0) {
+        this.coolantLevel = clamp(this.coolantLevel - this.coolantLeakRate * 0.045 * dt, 0, 1);
+      }
+      this.fuelLeak = this.fuelLeakRate;
+
       const fanFactor = clamp((this.coolantTemp - 88.0) / 10.0, 0, 1);
       const ramAir = clamp(speedMs / 20.0, 0, 1.8);
       const thermostat = clamp((this.coolantTemp - 78.0) / 10.0, 0.08, 1.0);
-      const radCapacity = 0.014 + this.radiatorHealth * thermostat * (0.24 + ramAir * 0.16 + fanFactor * 0.18);
+      const coolantEff = clamp(this.coolantLevel * (1.0 - this.coolantLeakRate * 0.35), 0.12, 1.0);
+      const radCapacity = 0.014 + this.radiatorHealth * coolantEff * thermostat * (0.24 + ramAir * 0.16 + fanFactor * 0.18);
       const coolOut = Math.max(0, this.coolantTemp - AMBIENT_TEMP) * radCapacity;
 
       // Coupled engine <-> water-jacket coolant exchange (boils >108C, seizes at 142C)
@@ -1808,12 +2083,20 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         ? clamp((this.engineTemp - 125.0) / 20.0, 0, 1)
         : (this.engineHealth < 0.40 ? clamp((0.40 - this.engineHealth) * 1.4, 0, 0.8) : 0);
 
-      // Spreading engine/fuel fire & fuel tank explosion
+      // Sparks or high engine temp (>118C) while leaking fuel ignite progressive fire (0 -> 1 over ~7s)
+      const hasSparks = (this.scrapeIntensity > 0.18 || this.rimGrindIntensity > 0.18 || this._anyRimSpark);
+      if (this.fireIntensity <= 0 && !this.exploded && this.fuelLeakRate > 0.15 && (hasSparks || this.engineTemp > 118.0)) {
+        this.fireIntensity = 0.05;
+      }
+
+      // Spreading engine/fuel fire & single catastrophic fuel-tank detonation at fireIntensity >= 1.0
       if (this.fireIntensity > 0) {
-        this.fireIntensity = clamp(this.fireIntensity + dt * 0.11, 0, 1);
+        if (!this.exploded) {
+          this.fireIntensity = clamp(this.fireIntensity + dt * (1.0 / 7.0), 0, 1.0);
+        }
         this.engineTemp = clamp(this.engineTemp + 14.0 * this.fireIntensity * dt, AMBIENT_TEMP, 168);
         this.fireTimer += dt * this.fireIntensity;
-        if (this.fireTimer > 8.0 && this.fuelLeak > 0.25 && !this.exploded) {
+        if (this.fireIntensity >= 1.0 && !this.exploded) {
           this.exploded = true;
           this.engineSeized = true;
           this.engineHealth = 0;
@@ -1821,9 +2104,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
             type: 'fuel_explosion',
             worldPoint: { x: this.pos.x, y: this.pos.y + 0.4, z: this.pos.z }
           });
-          this.vel.y = clamp(this.vel.y + 6.5, -35, 35);
-          this.angVel.x = clamp(this.angVel.x + 2.2, -7, 7);
-          this.angVel.z = clamp(this.angVel.z + 1.8, -7, 7);
+          const radAng = (this.yaw || 0) + Math.sin(this._simTime * 17.3) * Math.PI;
+          this.vel.x = clamp(this.vel.x + Math.cos(radAng) * 3.8, -85, 85);
+          this.vel.y = clamp(this.vel.y + 7.2, -35, 35);
+          this.vel.z = clamp(this.vel.z + Math.sin(radAng) * 3.8, -85, 85);
+          this.angVel.x = clamp(this.angVel.x + 2.4, -7, 7);
+          this.angVel.z = clamp(this.angVel.z + 1.9, -7, 7);
         }
       }
 
@@ -1869,6 +2155,19 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const vRight = this.vel.x * rightX + this.vel.y * rightY + this.vel.z * rightZ;
       const absSpeed = Math.hypot(this.vel.x, this.vel.z);
 
+      // Tuning stage multipliers (zero allocation)
+      const engineStage = this.tuning ? clamp(Math.round(this.tuning.engineStage || 0), 0, 3) : 0;
+      const gripStage = this.tuning ? clamp(Math.round(this.tuning.gripStage || 0), 0, 3) : 0;
+      const suspStage = this.tuning ? clamp(Math.round(this.tuning.suspensionStage || 0), 0, 2) : 0;
+      const engineForceMult = 1.0 + engineStage * 0.14;
+      const topSpeedMult = 1.0 + engineStage * 0.10;
+      const effRedlineRpm = s.redlineRpm * topSpeedMult;
+      const gripStageMult = 1.0 + gripStage * 0.12;
+      const brakeStageMult = 1.0 + gripStage * 0.10;
+      const springStageMult = 1.0 + suspStage * 0.16;
+      const damperStageMult = 1.0 + suspStage * 0.20;
+      const arbStageMult = 1.0 + suspStage * 0.28;
+
       // Per-vehicle responsive speed-sensitive steering + non-intrusive drift counter-steer assist
       const baseMaxSteer = s.maxSteer || 0.64;
       const steerFade = s.steerSpeedFade || 0.011;
@@ -1879,7 +2178,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const erratic = Math.sin(this.pos.x * 1.9 + this.pos.z * 1.9 + this.rpm * 0.002) * 0.14;
         targetSteer = -steerIn * maxSteer * 0.15 + pullSign * 0.34 + erratic;
       } else {
-        const dmgPull = (this.wheelDamage[0] - this.wheelDamage[1]) * 0.20;
+        const puncFrontBias = ((this.wheels[0].punctured || this.tireBlown[0]) ? 1 : 0) - ((this.wheels[1].punctured || this.tireBlown[1]) ? 1 : 0);
+        const puncRearBias = ((this.wheels[2].punctured || this.tireBlown[2]) ? 1 : 0) - ((this.wheels[3].punctured || this.tireBlown[3]) ? 1 : 0);
+        const puncPull = absSpeed > 1.0 ? (puncFrontBias * 0.16 + puncRearBias * 0.06) : 0;
+        const dmgPull = (this.wheelDamage[0] - this.wheelDamage[1]) * 0.20 + puncPull;
         let assistSteer = 0;
         // Counter-steer only when tail kicks out opposite to turn or when player releases steering
         if (this.tuning.steerAssist && vFwd > 5.0 && Math.abs(vRight) > 2.4) {
@@ -1950,6 +2252,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         this.wheelWorldPos[i].x = wx;
         this.wheelWorldPos[i].y = gHeight;
         this.wheelWorldPos[i].z = wz;
+        this.wheelSurface[i] = gSurface;
 
         // Detached wheel provides zero spring load — corner drops onto asphalt
         if (this.wheelDetached[i]) {
@@ -1962,15 +2265,16 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           continue;
         }
 
-        // Damaged suspension collapses ride height & softens broken spring; blown tire shrinks effective radius
+        // Damaged suspension collapses ride height & softens broken spring; punctured tire reduces effective radius by 0.075 m
         const wDmgS = this.wheelDamage[i] || 0;
-        const effRadius = this.tireBlown[i] ? Math.max(0.12, s.wheelRadius - 0.07) : s.wheelRadius;
+        const isPuncSusp = Boolean(this.wheels[i].punctured || this.tireBlown[i]);
+        const effRadius = isPuncSusp ? Math.max(0.12, s.wheelRadius - 0.075) : s.wheelRadius;
         const rideScale = this.tuning ? (this.tuning.rideHeightScale || 1.0) : 1.0;
         const springCollapse = this.springBroken[i] ? 0.52 : 1.0;
         const effRest = s.restLength * rideScale * springCollapse * (1.0 - wDmgS * 0.42 - (this.zones.ROOF || 0) * 0.20);
         this.wheelEffRest[i] = effRest;
         const effMaxRay = Math.max(effRadius + 0.05, effRest + effRadius);
-        const effSpringK = s.springK * (this.springBroken[i] ? 0.40 : 1.0) * (1.0 - wDmgS * 0.30);
+        const effSpringK = s.springK * springStageMult * (this.springBroken[i] ? 0.40 : 1.0) * (1.0 - wDmgS * 0.30);
 
         const dist = wy - gHeight;
         const prevComp = this.wheelCompression[i];
@@ -1987,8 +2291,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           // Critical-damped automotive shocks: firm bump (zeta ~0.76) + heavy rebound (1.55x) kills rubbery bouncing
           const cornerMass = s.mass * 0.25;
           const critDamper = 2.0 * Math.sqrt(Math.max(1000, effSpringK * cornerMass));
-          const bumpC = Math.max(s.damperC, critDamper * 0.76);
-          const reboundC = Math.max(s.damperC * 1.55, critDamper * 1.15);
+          const bumpC = Math.max(s.damperC, critDamper * 0.76) * damperStageMult;
+          const reboundC = Math.max(s.damperC * 1.55, critDamper * 1.15) * damperStageMult;
           const effDamperC = compVel >= 0 ? bumpC : reboundC;
           let fn = effSpringK * comp + effDamperC * compVel;
 
@@ -2009,6 +2313,9 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
               _worldPt.y = gHeight + 0.1;
               _worldPt.z = wz;
               this._applyContactImpact(_localPt, landSpd * s.mass * 0.65, landSpd, _worldPt, false);
+              if (!isPuncSusp && compVel > 8.5 && over > 0.11) {
+                this.punctureWheel(i);
+              }
             }
           }
           this.wheelNormalLoad[i] = clamp(fn, 0, s.mass * GRAVITY * 2.2);
@@ -2023,7 +2330,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           if (this.tuning && this.tuning.spoiler && !this.spoilerDetached && !hp.isFront) {
             this.wheelNormalLoad[i] = clamp(this.wheelNormalLoad[i] + (vFwd * vFwd) * 1.45, 0, s.mass * GRAVITY * 2.5);
           }
-          this.wheelVisualStates[i].grip = gGrip * dirtMult * compMult * hazGrip * wGrip * this.tuning.gripScale;
+          this.wheelVisualStates[i].grip = gGrip * dirtMult * compMult * hazGrip * wGrip * this.tuning.gripScale * gripStageMult;
         } else {
           this.wheelGrounded[i] = false;
           this.wheelCompression[i] = 0;
@@ -2034,11 +2341,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       this.surface = primarySurface;
 
       // Anti-roll bar transfer across front (0,1) and rear (2,3) axles
-      const arbFront = s.antiRollK * (this.wheelCompression[0] - this.wheelCompression[1]);
+      const arbFront = s.antiRollK * arbStageMult * (this.wheelCompression[0] - this.wheelCompression[1]);
       if (this.wheelGrounded[0]) this.wheelNormalLoad[0] = Math.max(0, this.wheelNormalLoad[0] + arbFront);
       if (this.wheelGrounded[1]) this.wheelNormalLoad[1] = Math.max(0, this.wheelNormalLoad[1] - arbFront);
 
-      const arbRear = s.antiRollK * (this.wheelCompression[2] - this.wheelCompression[3]);
+      const arbRear = s.antiRollK * arbStageMult * (this.wheelCompression[2] - this.wheelCompression[3]);
       if (this.wheelGrounded[2]) this.wheelNormalLoad[2] = Math.max(0, this.wheelNormalLoad[2] + arbRear);
       if (this.wheelGrounded[3]) this.wheelNormalLoad[3] = Math.max(0, this.wheelNormalLoad[3] - arbRear);
 
@@ -2078,11 +2385,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         if (this.gear === -1 && throttle > 0.08 && vFwd > -0.8) {
           this.gear = 1;
         } else if (this.gear >= 1 && this.shiftTimer <= 0) {
-          if (this.rpm > s.redlineRpm * 0.88 && this.gear < 5) {
+          if (this.rpm > effRedlineRpm * 0.88 && this.gear < 5) {
             this.gear++;
             this.shiftTimer = 0.24;
             if (throttle > 0.75 && !this.engineSeized) this._triggerBackfire();
-          } else if (this.rpm < s.redlineRpm * 0.40 && this.gear > 1) {
+          } else if (this.rpm < effRedlineRpm * 0.40 && this.gear > 1) {
             this.gear--;
             this.shiftTimer = 0.24;
           }
@@ -2117,14 +2424,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const revDrive = invertReversePedals ? brake : throttle;
         if (this.driveshaftBroken) {
           // Snapped driveshaft disconnects load — engine revs freely to redline on throttle
-          const freeRpm = clamp(s.idleRpm + revDrive * (s.redlineRpm - s.idleRpm), s.idleRpm * 0.85, s.redlineRpm);
+          const freeRpm = clamp(s.idleRpm + revDrive * (effRedlineRpm - s.idleRpm), s.idleRpm * 0.85, effRedlineRpm);
           this.rpm += (freeRpm - this.rpm) * Math.min(1, dt * 11.0);
         } else {
           // Torque-converter stall floor during launch; allows high-RPM load when revving against handbrake/brakes
           const stallRev = (handbrake > 0.4 || brake > 0.25)
-            ? s.idleRpm + revDrive * (s.redlineRpm - s.idleRpm) * 0.82
+            ? s.idleRpm + revDrive * (effRedlineRpm - s.idleRpm) * 0.82
             : s.idleRpm + revDrive * 1650;
-          const targetRpm = clamp(Math.max(drivenRpm, stallRev), s.idleRpm * 0.85, s.redlineRpm);
+          const targetRpm = clamp(Math.max(drivenRpm, stallRev), s.idleRpm * 0.85, effRedlineRpm);
           this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 8.5);
         }
       }
@@ -2132,7 +2439,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       // Engine torque with thermal derating (>115°C -> down to 35%) and seizure cutoff
       let engineTorque = 0;
       if (!this.engineSeized) {
-        const rpmFrac = clamp(this.rpm / s.redlineRpm, 0.1, 1.0);
+        const rpmFrac = clamp(this.rpm / effRedlineRpm, 0.1, 1.0);
         const torqueCurve = 0.72 + 0.28 * Math.sin(rpmFrac * Math.PI);
         const thermalDerate = this.engineTemp > 115.0
           ? clamp(1.0 - ((this.engineTemp - 115.0) / 17.0) * 0.65, 0.35, 1.0)
@@ -2141,7 +2448,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const healthFactor = (0.08 + 0.92 * this.engineHealth) * sputter;
         const driveInput = invertReversePedals ? brake : Math.max(throttle, this.nitroActive ? 1.0 : 0);
         // Rev-limiter fuel cut in manual mode near redline
-        this._revLimiterCut = isManual && this.rpm >= s.redlineRpm * 0.985 && Math.sin(this._simTime * 58.0) > 0;
+        this._revLimiterCut = isManual && this.rpm >= effRedlineRpm * 0.985 && Math.sin(this._simTime * 58.0) > 0;
         const limiterMult = this._revLimiterCut ? 0.08 : 1.0;
         const swapMode = this.tuning ? this.tuning.engineSwap : 'stock';
         let swapMult = 1.0;
@@ -2161,7 +2468,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
         const nitroMult = this.nitroActive ? 1.68 : 1.0;
         const clutchEngage = this.shiftTimer > 0 ? 0.08 : 1.0;
-        engineTorque = s.maxTorque * this.tuning.powerScale * swapMult * torqueCurve * driveInput * thermalDerate * healthFactor * nitroMult * limiterMult * clutchEngage;
+        engineTorque = s.maxTorque * this.tuning.powerScale * engineForceMult * swapMult * torqueCurve * driveInput * thermalDerate * healthFactor * nitroMult * limiterMult * clutchEngage;
       }
 
       const frontOnlyAwd = this.rearAxleDetached && s.drive === 'AWD' && !this.splitInHalf;
@@ -2174,7 +2481,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         ? clamp(1.0 - 0.55 * ((this.brakeTemp - 340.0) / 300.0), 0.45, 1.0)
         : 1.0;
       this.brakeFade = brakeFade;
-      const effBrakeForce = s.brakeForce * brakeFade * (invertReversePedals ? throttle : brake);
+      const effBrakeForce = s.brakeForce * brakeStageMult * brakeFade * (invertReversePedals ? throttle : brake);
 
       // Count intact brake-capable wheels per axle so detaching a wheel/rear axle never drops remaining healthy wheels
       const intactFront = (this.wheelDetached[0] ? 0 : 1) + (this.wheelDetached[1] ? 0 : 1);
@@ -2250,21 +2557,17 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const vLong = vwx * wFwdX + vwz * wFwdZ;
         const vLat = vwx * wRightX + vwz * wRightZ;
 
-        let mu = (wvs.grip || 0.98) * (1.0 - wDmg * 0.48);
-        if (this.tireBlown[i]) {
-          mu *= 0.36;
-        }
+        const isPunctured = Boolean(this.wheels[i].punctured || this.tireBlown[i]);
+        const baseMu = (wvs.grip || 0.98) * (1.0 - wDmg * 0.48);
+        const muLong = isPunctured ? (baseMu * 0.55) : baseMu;
+        const muLat = isPunctured ? (baseMu * 0.38) : baseMu;
 
-        // Longitudinal force (AWD 45/55 or RWD rear drive + front/rear brake + handbrake + damaged-wheel drag)
-        let fLong = 0;
-        if (s.drive === 'AWD') {
-          fLong += driveForceTotal * (hp.isFront ? 0.225 : 0.275);
-        } else if (!hp.isFront) {
-          fLong += driveForceTotal * 0.5;
-        }
+        // Longitudinal force (C10: uses drivenShare so AWD rear-axle detach transfers 90% torque to front axle)
+        let fLong = isDrivenWheel ? (driveForceTotal * drivenShare) : 0;
         let brakeMag = effBrakeForce * wheelBrakeShare;
         const axleGripBonus = hp.isFront ? 1.48 : 1.38;
-        const maxGripF = fn * mu * axleGripBonus;
+        const maxGripF = fn * muLong * axleGripBonus;
+        const maxLatGripF = fn * muLat * axleGripBonus;
 
         // Progressive ABS: preserves front lateral steering authority under heavy braking (trail-braking)
         if (this.tuning.absEnabled && brakeMag > 0 && absSpeed > 2.5 && (!handbrake || hp.isFront)) {
@@ -2276,11 +2579,11 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           }
         }
         if (!hp.isFront && handbrake > 0.1) {
-          brakeMag += s.brakeForce * 0.45 * handbrake;
+          brakeMag += s.brakeForce * brakeStageMult * 0.45 * handbrake;
         }
-        // Damaged/jammed hub drag + blown-tire rim drag + rolling resistance
+        // Damaged/jammed hub drag + punctured-tire rim drag + rolling resistance
         const jamDrag = wDmg > 0.72 ? (2400 + (wDmg - 0.72) * 8500) : (wDmg * 1150);
-        const blownDrag = this.tireBlown[i] ? 650 : 0;
+        const blownDrag = isPunctured ? 780 : 0;
         const dragMag = (28 + jamDrag) * (fn / (s.mass * GRAVITY * 0.25)) + blownDrag;
         if (Math.abs(vLong) > 0.08) {
           const signL = vLong > 0 ? 1 : -1;
@@ -2293,16 +2596,18 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         const baseStiff = hp.isFront ? (s.frontCornerStiff || 9.8) : (s.rearCornerStiff || 8.6);
         const cornerStiff = (!hp.isFront && handbrake > 0.3) ? 1.65 : baseStiff;
         const latScale = Math.max(1.5, Math.abs(vLong) * 0.42 + 1.5);
-        let fLat = -fn * mu * axleGripBonus * Math.tanh((vLat * cornerStiff) / latScale);
+        let fLat = -maxLatGripF * Math.tanh((vLat * cornerStiff) / latScale);
 
-        // Friction circle clamp & per-wheel skid calculation
-        const fMag = Math.hypot(fLong, fLat);
+        // Friction ellipse clamp & per-wheel skid calculation
+        const normLong = maxGripF > 1e-5 ? (fLong / maxGripF) : 0;
+        const normLat = maxLatGripF > 1e-5 ? (fLat / maxLatGripF) : 0;
+        const ellipseMag = Math.hypot(normLong, normLat);
         let wSlip = 0;
-        if (fMag > maxGripF && fMag > 1e-5) {
-          const sc = maxGripF / fMag;
+        if (ellipseMag > 1.0 && ellipseMag > 1e-5) {
+          const sc = 1.0 / ellipseMag;
           fLong *= sc;
           fLat *= sc;
-          wSlip = clamp((fMag - maxGripF) / (maxGripF + 500) + Math.abs(vLat) * 0.08, 0, 1);
+          wSlip = clamp((ellipseMag - 1.0) + Math.abs(vLat) * 0.08, 0, 1);
         } else if (Math.abs(vLat) > 2.2) {
           wSlip = clamp((Math.abs(vLat) - 2.0) / 10.0, 0, 1);
         }
@@ -2317,6 +2622,16 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
         this.wheelSkid[i] = clamp(wSlip, 0, 1);
         if (wSlip > maxSlip) maxSlip = wSlip;
+
+        // Prolonged burnout overheat can puncture a spinning tire
+        if (!isPunctured && wSlip > 0.72 && Math.abs(wvs.angularVelocity || 0) > 32) {
+          this.wheels[i].burnoutHeat = clamp(this.wheels[i].burnoutHeat + dt * 0.10, 0, 1);
+          if (this.wheels[i].burnoutHeat >= 1.0) {
+            this.punctureWheel(i);
+          }
+        } else if (this.wheels[i].burnoutHeat > 0) {
+          this.wheels[i].burnoutHeat = Math.max(0, this.wheels[i].burnoutHeat - dt * 0.14);
+        }
 
         // B15: Integrate wheel angularVelocity with burnout torque & brake lockup
         if (wheelJammed || (handbrake > 0.5 && !hp.isFront)) {
@@ -2410,16 +2725,17 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
       }
 
-      // Aerodynamic drag (per vehicle spec)
-      const aeroK = s.aeroK || 0.40;
+      // Aerodynamic drag (scaled cleanly with engineStage so equilibrium top speed rises +10%/stage)
+      const aeroK = (s.aeroK || 0.40) * (engineForceMult / (topSpeedMult * topSpeedMult));
       sumFx -= this.vel.x * absSpeed * aeroK;
       sumFz -= this.vel.z * absSpeed * aeroK;
 
       // 4. Integrate Linear & Angular Velocities
       const invM = 1.0 / s.mass;
-      this.vel.x = clamp(this.vel.x + sumFx * invM * dt, -85, 85);
+      const maxSpdClamp = 85 * topSpeedMult;
+      this.vel.x = clamp(this.vel.x + sumFx * invM * dt, -maxSpdClamp, maxSpdClamp);
       this.vel.y = clamp(this.vel.y + sumFy * invM * dt, -35, 35);
-      this.vel.z = clamp(this.vel.z + sumFz * invM * dt, -85, 85);
+      this.vel.z = clamp(this.vel.z + sumFz * invM * dt, -maxSpdClamp, maxSpdClamp);
 
       // Real rollover-capable angular integration aligned to terrain slope normal on ramps/hills:
       let targetPitch = 0;
@@ -2455,13 +2771,15 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
       }
       const isUpright = Math.abs(this.roll - targetRoll) < 0.85 && Math.abs(this.pitch - targetPitch) < 0.85;
-      const pitchRestore = (isUpright && groundedCount >= 2) ? ((this.pitch - targetPitch) * 8.6) : 0;
-      const rollRestore = (isUpright && groundedCount >= 2) ? ((this.roll - targetRoll) * 9.8) : 0;
+      const rollStiffMult = 1.0 + suspStage * 0.24;
+      const rollDampMult = 1.0 + suspStage * 0.18;
+      const pitchRestore = (isUpright && groundedCount >= 2) ? ((this.pitch - targetPitch) * 8.6 * rollStiffMult) : 0;
+      const rollRestore = (isUpright && groundedCount >= 2) ? ((this.roll - targetRoll) * 9.8 * rollStiffMult) : 0;
       const yawDamp = groundedCount > 0 ? (s.yawDamp || 0.60) : 0.42;
 
-      this.angVel.x = clamp(this.angVel.x + (tauPitch / this.inertiaX - pitchRestore - this.angVel.x * (isUpright ? 7.4 : 2.1)) * dt, -6.5, 6.5);
+      this.angVel.x = clamp(this.angVel.x + (tauPitch / this.inertiaX - pitchRestore - this.angVel.x * (isUpright ? 7.4 * rollDampMult : 2.1)) * dt, -6.5, 6.5);
       this.angVel.y = clamp(this.angVel.y + (tauYaw / this.inertiaY - this.angVel.y * yawDamp) * dt, -6.2, 6.2);
-      this.angVel.z = clamp(this.angVel.z + (tauRoll / this.inertiaZ - rollRestore - this.angVel.z * (isUpright ? 7.8 : 2.0)) * dt, -6.5, 6.5);
+      this.angVel.z = clamp(this.angVel.z + (tauRoll / this.inertiaZ - rollRestore - this.angVel.z * (isUpright ? 7.8 * rollDampMult : 2.0)) * dt, -6.5, 6.5);
 
       const prevX = this.pos.x;
       const prevY = this.pos.y;
@@ -2573,15 +2891,24 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         }
       }
 
-      // Systemic failure 3: Chassis / roof / rim / exhaust metal scraping
+      // Systemic failure 3: Chassis / roof / rim / exhaust metal scraping + per-wheel rimSpark
       this.scrapeIntensity = 0;
       this.rimGrindIntensity = 0;
+      this._anyRimSpark = false;
+      for (let i = 0; i < 4; i++) {
+        const isPunc = Boolean(this.wheels[i].punctured || this.tireBlown[i]);
+        const wSurf = this.wheelSurface[i] || this.surface;
+        const isHard = (wSurf === 'concrete' || wSurf === 'asphalt' || wSurf === 'tarmac' || wSurf === 'road' || wSurf === 'metal');
+        const sparks = Boolean(isPunc && this.wheelGrounded[i] && !this.wheelDetached[i] && absSpeed > 4.5 && isHard);
+        this.wheels[i].rimSpark = sparks;
+        if (sparks) this._anyRimSpark = true;
+      }
       if (absSpeed > 1.2) {
         let detachedIdx = -1;
         let hasBlownGrounded = false;
         for (let i = 0; i < 4; i++) {
           if (this.wheelDetached[i] && detachedIdx < 0) detachedIdx = i;
-          if (this.wheelGrounded[i] && this.tireBlown[i] && !this.wheelDetached[i]) {
+          if (this.wheelGrounded[i] && (this.wheels[i].punctured || this.tireBlown[i]) && !this.wheelDetached[i]) {
             hasBlownGrounded = true;
           }
         }
@@ -2726,6 +3053,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           this._dynamicPayload.steerAngle = this.steerAngle;
           this._dynamicPayload.coolantTemp = this.coolantTemp;
           this._dynamicPayload.brakeTemp = this.brakeTemp;
+          this._dynamicPayload.fireIntensity = this.fireIntensity;
+          this._dynamicPayload.simTime = this._simTime;
           this.visuals.updateDynamicParts(clampedDt, this._dynamicPayload);
         }
         if (typeof this.visuals.updateThermalTint === 'function') {
@@ -2762,6 +3091,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       t.tireSlip = this.tireSlip;
       t.suspensionImpulse = this.suspensionImpulse;
       t.engineTemp = this.engineTemp;
+      t.engineTempC = this.engineTemp;
       t.coolantTemp = this.coolantTemp;
       t.oilTemp = this.oilTemp;
       t.brakeTemp = this.brakeTemp;
@@ -2782,9 +3112,15 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       tz.RR = this.zones.RR;
       tz.ROOF = this.zones.ROOF;
 
+      let puncturedCount = 0;
       for (let i = 0; i < 4; i++) {
+        const isPunc = Boolean(this.wheels[i].punctured || this.tireBlown[i]);
+        if (isPunc) puncturedCount++;
         t.wheelDamage[i] = this.wheelDamage[i];
         t.tireBlown[i] = this.tireBlown[i];
+        t.rimSpark[i] = this.wheels[i].rimSpark;
+        t.wheels[i].punctured = isPunc;
+        t.wheels[i].rimSpark = this.wheels[i].rimSpark;
         t.wheelDetached[i] = this.wheelDetached[i];
         t.springBroken[i] = this.springBroken[i];
         t.wheelSkid[i] = this.wheelSkid[i];
@@ -2806,7 +3142,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       t.rollcageActive = Boolean(this.tuning && this.tuning.rollcage);
       t.spoilerActive = Boolean(this.tuning && this.tuning.spoiler && !this.spoilerDetached);
 
-      t.fuelLeak = this.fuelLeak;
+      t.puncturedCount = puncturedCount;
+      t.fuelLeak = this.fuelLeakRate;
+      t.fuelLeakRate = this.fuelLeakRate;
+      t.coolantLeakRate = this.coolantLeakRate;
+      t.fuelLevel = this.fuelLevel;
+      t.coolantLevel = this.coolantLevel;
       t.oilLeak = this.oilLeak;
       t.fireIntensity = this.fireIntensity;
       t.exploded = this.exploded;
@@ -2848,6 +3189,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       t.lightStates.hlR = this.lightHealth.hlR;
       t.lightStates.tlL = this.lightHealth.tlL;
       t.lightStates.tlR = this.lightHealth.tlR;
+
+      t.tuning.engineStage = this.tuning.engineStage;
+      t.tuning.gripStage = this.tuning.gripStage;
+      t.tuning.armorStage = this.tuning.armorStage;
+      t.tuning.suspensionStage = this.tuning.suspensionStage;
+      t.tuning.paintHex = this.tuning.paintHex;
 
       t.lastEvents.length = 0;
       for (let i = 0; i < this.lastEvents.length; i++) {
