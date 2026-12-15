@@ -1,3 +1,4 @@
+import { hypot2 } from './math.js';
 /**
  * Unified camera collision & terrain clearance solver (PROP-94).
  * Zero per-frame heap allocations; mutates `desiredPos` ({ x, y, z }) in place.
@@ -45,7 +46,7 @@ export function findCeilingHeight(x, baseY, z, track) {
  * (`ceilingHeight - 0.25 m`, PROP-106). Mutates `cam` ({x, y, z}).
  */
 export function liftOverCar(px, py, pz, cam, keepOut, track) {
-  const hd = Math.hypot(cam.x - px, cam.z - pz);
+  const hd = hypot2(cam.x - px, cam.z - pz);
   if (hd < keepOut) {
     let targetY = Math.max(cam.y, py + (keepOut - hd) * 0.85 + 0.5);
     if (track) {

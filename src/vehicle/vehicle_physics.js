@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
+import { clamp, safeFinite, wrapAngle, hypot2 } from '../shared/math.js';
 
 /**
  * Hybrid Vehicle Physics, 4-Wheel Suspension, 8-Zone Plastic Crush Cage,
@@ -1818,7 +1818,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const hasPrev = Number.isFinite(prevX) && Number.isFinite(prevZ);
       const moveDx = hasPrev ? (this.pos.x - prevX) : 0;
       const moveDz = hasPrev ? (this.pos.z - prevZ) : 0;
-      const moveDist = hasPrev ? Math.hypot(moveDx, moveDz) : 0;
+      const moveDist = hasPrev ? hypot2(moveDx, moveDz) : 0;
       const doSweep = hasPrev && moveDist > 0.2;
       const midX = doSweep ? (prevX + moveDx * 0.5) : this.pos.x;
       const midZ = doSweep ? (prevZ + moveDz * 0.5) : this.pos.z;
@@ -1826,7 +1826,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       const midObbZ = midZ + fzCar * obbShift;
       const maxStaticPen = Math.max(s.halfWidth, activeHL) * 1.5;
 
-      const reach = Math.hypot(s.halfWidth, activeHL) + (doSweep ? moveDist * 0.5 : 0);
+      const reach = hypot2(s.halfWidth, activeHL) + (doSweep ? moveDist * 0.5 : 0);
       if (colliders) for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
         if (!c.solid) continue;
@@ -1941,7 +1941,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           }
 
           // Combine normal impact with grazing tangential energy if scraping hard
-          const effImpactSpd = Math.hypot(Math.abs(vRelN), absVTan * 0.28);
+          const effImpactSpd = hypot2(Math.abs(vRelN), absVTan * 0.28);
           this._applyContactImpact(_localPt, Math.max(j, effImpactSpd * s.mass * 0.75), effImpactSpd, _worldPt, false);
         }
 
@@ -2153,7 +2153,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       // Longitudinal forward speed (m/s along -Z) & lateral slip speed
       const vFwd = this.vel.x * fwdX + this.vel.y * fwdY + this.vel.z * fwdZ;
       const vRight = this.vel.x * rightX + this.vel.y * rightY + this.vel.z * rightZ;
-      const absSpeed = Math.hypot(this.vel.x, this.vel.z);
+      const absSpeed = hypot2(this.vel.x, this.vel.z);
 
       // Tuning stage multipliers (zero allocation)
       const engineStage = this.tuning ? clamp(Math.round(this.tuning.engineStage || 0), 0, 3) : 0;
@@ -2601,7 +2601,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         // Friction ellipse clamp & per-wheel skid calculation
         const normLong = maxGripF > 1e-5 ? (fLong / maxGripF) : 0;
         const normLat = maxLatGripF > 1e-5 ? (fLat / maxLatGripF) : 0;
-        const ellipseMag = Math.hypot(normLong, normLat);
+        const ellipseMag = hypot2(normLong, normLat);
         let wSlip = 0;
         if (ellipseMag > 1.0 && ellipseMag > 1e-5) {
           const sc = 1.0 / ellipseMag;
@@ -3011,12 +3011,12 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       let steps = 0;
       const safeHalf = Math.max(0.25, this.spec.halfWidth * 0.5);
       if (this.accumulator >= FIXED_DT && track) {
-        const frameSpeed = Math.hypot(this.vel.x, this.vel.z);
+        const frameSpeed = hypot2(this.vel.x, this.vel.z);
         this._filterNearbyColliders(track, frameSpeed * clampedDt + 8.0);
       }
       while (this.accumulator >= FIXED_DT && steps < MAX_SUBSTEPS) {
         // Adaptive substepping at high speeds (>35 m/s or displacement > halfWidth * 0.5) prevents CCD tunneling
-        const speedNow = Math.hypot(this.vel.x, this.vel.z);
+        const speedNow = hypot2(this.vel.x, this.vel.z);
         const travel = speedNow * FIXED_DT;
         const nSub = (speedNow > _CCD_SPEED_THRESHOLD || travel > safeHalf)
           ? clamp(Math.ceil(travel / safeHalf), 2, _MAX_ADAPTIVE_SUBSTEPS)
@@ -3036,7 +3036,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
       if (this.visuals) {
         this._syncVisualTransform();
-        const speedMs = Math.hypot(this.vel.x, this.vel.z);
+        const speedMs = hypot2(this.vel.x, this.vel.z);
         if (typeof this.visuals.updateDynamicParts === 'function') {
           this._hingePayload.hood = this.hoodAngle;
           this._hingePayload.doorL = this.doorLAngle;
@@ -3070,7 +3070,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
     }
 
     getTelemetry() {
-      const speedMs = Math.hypot(this.vel.x, this.vel.z);
+      const speedMs = hypot2(this.vel.x, this.vel.z);
       let zoneSum = 0;
       for (let i = 0; i < ZONE_KEYS.length; i++) {
         zoneSum += this.zones[ZONE_KEYS[i]];
@@ -3490,7 +3490,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           return _ctrlOut;
         }
 
-        const speedMs = Math.hypot(targetSim.vel.x, targetSim.vel.z);
+        const speedMs = hypot2(targetSim.vel.x, targetSim.vel.z);
 
         if (m === 'headon' && playerSim) {
           _ctrlOut.throttle = 1.0;
@@ -3502,7 +3502,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
 
         // 'patrol' mode: follow waypoints cyclically
         const wp = waypoints[wpIndex % waypoints.length];
-        const dist = Math.hypot(wp.x - targetSim.pos.x, wp.z - targetSim.pos.z);
+        const dist = hypot2(wp.x - targetSim.pos.x, wp.z - targetSim.pos.z);
         if (dist < 8.5) {
           wpIndex = (wpIndex + 1) % waypoints.length;
         }
