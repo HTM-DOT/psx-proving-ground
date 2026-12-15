@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp } from '../shared/math.js';
+import { clamp, hypot2 } from '../shared/math.js';
 import { getLaneOffset } from '../world/open/roads.js';
 
 (function () {
@@ -63,7 +63,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       // Quick endpoint proximity reject before full segment distance
       const p0 = e.pts[0], pN = e.pts[e.pts.length - 1];
       const mx = (p0.x + pN.x) * 0.5, mz = (p0.z + pN.z) * 0.5;
-      const span = Math.hypot(pN.x - p0.x, pN.z - p0.z) * 0.5 + 45;
+      const span = hypot2(pN.x - p0.x, pN.z - p0.z) * 0.5 + 45;
       if (Math.abs(x - mx) > span || Math.abs(z - mz) > span) continue;
       const d2 = pointToEdgeDistSq(e, x, z);
       if (d2 < bestD2) {
@@ -112,7 +112,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         const other = i === 0 ? rawPath[1] : rawPath[n - 2];
         const dx = i === 0 ? (other.x - wp.x) : (wp.x - other.x);
         const dz = i === 0 ? (other.z - wp.z) : (wp.z - other.z);
-        const L = Math.hypot(dx, dz) || 1;
+        const L = hypot2(dx, dz) || 1;
         const rOff = computeAdaptiveLaneOffset(entry, track, wp.x, wp.z);
         out.push({ x: wp.x - (dz / L) * rOff, z: wp.z + (dx / L) * rOff });
         continue;
@@ -122,8 +122,8 @@ import { getLaneOffset } from '../world/open/roads.js';
       const next = rawPath[i + 1];
       const inDx = wp.x - prev.x, inDz = wp.z - prev.z;
       const outDx = next.x - wp.x, outDz = next.z - wp.z;
-      const inL = Math.hypot(inDx, inDz) || 1;
-      const outL = Math.hypot(outDx, outDz) || 1;
+      const inL = hypot2(inDx, inDz) || 1;
+      const outL = hypot2(outDx, outDz) || 1;
       const t0x = inDx / inL, t0z = inDz / inL;
       const t1x = outDx / outL, t1z = outDz / outL;
       const dot = t0x * t1x + t0z * t1z;
@@ -150,7 +150,7 @@ import { getLaneOffset } from '../world/open/roads.js';
             p1z = p0z + t0z * alpha;
           }
         }
-        const d1 = Math.hypot(p1x - wp.x, p1z - wp.z);
+        const d1 = hypot2(p1x - wp.x, p1z - wp.z);
         if (d1 > 7.5) {
           const k = 7.5 / d1;
           p1x = wp.x + (p1x - wp.x) * k;
@@ -169,7 +169,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       } else {
         // Gentle bend or straight segment: averaged tangent offset
         const avgX = t0x + t1x, avgZ = t0z + t1z;
-        const avgL = Math.hypot(avgX, avgZ) || 1;
+        const avgL = hypot2(avgX, avgZ) || 1;
         const rOff = 0.5 * (rOffIn + rOffOut);
         out.push({ x: wp.x - (avgZ / avgL) * rOff, z: wp.z + (avgX / avgL) * rOff });
       }
@@ -222,6 +222,56 @@ import { getLaneOffset } from '../world/open/roads.js';
 
   const AI_MODES = ['IDLE', 'TRAFFIC', 'CHASE', 'POLICE', 'DERBY'];
 
+  /**
+   * Distance along a ray (origin ox,oz; unit direction dx,dz) to a collider's rotated box grown by
+   * `margin`, or -1 when it misses within maxT or the origin is already inside. Same local frame as
+   * the vehicle physics (lx = x*cos - z*sin, lz = x*sin + z*cos).
+   */
+  function rayHitsCollider(ox, oz, dx, dz, maxT, col, margin) {
+    const cy = col.cosYaw !== undefined ? col.cosYaw : Math.cos(col.yaw || 0);
+    const sy = col.sinYaw !== undefined ? col.sinYaw : Math.sin(col.yaw || 0);
+    const rx = ox - col.cx, rz = oz - col.cz;
+    const lox = rx * cy - rz * sy, loz = rx * sy + rz * cy;
+    const ldx = dx * cy - dz * sy, ldz = dx * sy + dz * cy;
+    const hx = (col.hx || 0.5) + margin, hz = (col.hz || 0.5) + margin;
+    if (Math.abs(lox) <= hx && Math.abs(loz) <= hz) return -1;
+    let t0 = 0, t1 = maxT;
+    if (Math.abs(ldx) < 1e-8) { if (Math.abs(lox) > hx) return -1; } else {
+      let a = (-hx - lox) / ldx, b = (hx - lox) / ldx;
+      if (a > b) { const t = a; a = b; b = t; }
+      if (a > t0) t0 = a;
+      if (b < t1) t1 = b;
+      if (t0 > t1) return -1;
+    }
+    if (Math.abs(ldz) < 1e-8) { if (Math.abs(loz) > hz) return -1; } else {
+      let a = (-hz - loz) / ldz, b = (hz - loz) / ldz;
+      if (a > b) { const t = a; a = b; b = t; }
+      if (a > t0) t0 = a;
+      if (b < t1) t1 = b;
+      if (t0 > t1) return -1;
+    }
+    return t0;
+  }
+
+  // Wanted rules, GTA-style. Every crime adds points; each 120 points is one more star.
+  //  - A 911 call from a witness is one star, and the police start from where the crime happened.
+  //  - Police only know where you are while a unit can see you; otherwise they search around the
+  //    last place you were seen. Leave that search area and stay unseen for the escape time to lose
+  //    every star at once. Inside the search area the timer runs at a third of the speed.
+  const HEAT_PER_STAR = 120;
+  function starsForPoints(pts) {
+    if (!(pts > 0)) return 0;
+    return Math.min(5, Math.floor(pts / HEAT_PER_STAR) + 1);
+  }
+  function evadeSecondsForStars(lvl) {
+    return lvl <= 0 ? 0 : 10 + lvl * 4; // 14 s at one star .. 30 s at five
+  }
+  function searchRadiusForStars(lvl) {
+    return lvl <= 0 ? 0 : 60 + lvl * 30; // 90 m .. 210 m around the last sighting
+  }
+  // Police drive police cars: cruisers, with interceptors from three stars up.
+  const POLICE_SPECS = ['sedan90', 'sedan90', 'coupeGT', 'sedan90', 'coupeGT'];
+
   // PROP-052: Pre-allocated scratch structs (zero allocations in 60 Hz AI hot path)
   const _routedScratch = { x: 0, z: 0 };
   const _navScratch = { steer: 0, err: 0, dist: 0, crossTrackErr: 0 };
@@ -258,7 +308,7 @@ import { getLaneOffset } from '../world/open/roads.js';
   function limitRoutedSpeed(entry, inp, speedMult) {
     if (!entry.routed) return inp;
     const sim = entry.sim;
-    const spd = Math.hypot(sim.vel.x, sim.vel.z);
+    const spd = hypot2(sim.vel.x, sim.vel.z);
     const turn = Math.abs(inp.steer || 0);
     const mult = speedMult || 1.0;
     const cap = (turn > 0.5 ? 13 : turn > 0.25 ? 18 : 24) * mult;
@@ -279,9 +329,9 @@ import { getLaneOffset } from '../world/open/roads.js';
     const res = out || _navScratch;
     const dx = tx - sim.pos.x;
     const dz = tz - sim.pos.z;
-    const dist = Math.hypot(dx, dz);
+    const dist = hypot2(dx, dz);
     const desiredYaw = Math.atan2(-dx, -dz);
-    const speed = sim.vel ? Math.hypot(sim.vel.x, sim.vel.z) : 0;
+    const speed = sim.vel ? hypot2(sim.vel.x, sim.vel.z) : 0;
     const angVelY = (sim.angVel && Number.isFinite(sim.angVel.y)) ? sim.angVel.y : 0;
 
     let headingErr = wrapAngle(desiredYaw - sim.yaw);
@@ -289,7 +339,7 @@ import { getLaneOffset } from '../world/open/roads.js';
 
     if (segPrevX !== undefined && segPrevZ !== undefined) {
       const sdx = tx - segPrevX, sdz = tz - segPrevZ;
-      const segL = Math.hypot(sdx, sdz);
+      const segL = hypot2(sdx, sdz);
       if (segL > 0.25) {
         const segFx = sdx / segL, segFz = sdz / segL;
         const segYaw = Math.atan2(-segFx, -segFz);
@@ -485,10 +535,14 @@ import { getLaneOffset } from '../world/open/roads.js';
     const _boostTuningScratch = { gravityScale: 1, powerScale: 1, damageScale: 1, gripScale: 1 };
 
     // F04 / F05: Tactical Police Heat (Levels 1-5) & Pooled Roadblock + Spike Strip state
-    const HEAT_MAX_POINTS = 500;
-    const EVADE_LOS_DIST = 55.0;
+    const HEAT_MAX_POINTS = HEAT_PER_STAR * 5;
+    const EVADE_LOS_DIST = 75.0;
     const BUSTED_SPEED_MAX = 1.6;
-    const BUSTED_PROX_DIST = 6.5;
+    const BUSTED_PROX_DIST = 8.0;
+    const POLICE_SPAWN_MIN = 95;     // never appear closer than this to the player
+    const DISPATCH_TRACK_SEC = 6.0; // after a crime they saw, dispatch tracks you this long
+    const POLICE_RECYCLE_DIST = 260; // a unit this far away that has lost you is brought back around
+    const RETIRE_DESPAWN_DIST = 130;
     const BUSTED_DURATION = 3.5;
     const SPIKE_STRIP_HALF_W = 3.0;
     const SPIKE_STRIP_HALF_D = 0.42;
@@ -511,6 +565,19 @@ import { getLaneOffset } from '../world/open/roads.js';
       _rbFlashPhase: 0,
       _rbCycle: 0,
       _boostApplied: false,
+      // where the police think you are (last sighting or the reported crime scene)
+      lkpX: 0,
+      lkpZ: 0,
+      seenAgo: 999,
+      trackT: 0,
+      searchRadius: 0,
+      _lostSightNotified: true,
+      _respawnCd: 0,
+      _priorMode: null,
+      _baseCount: 0,
+      _recycleBase: false,
+      _nearestIdx: -1,
+      retiring: false,
       roadblock: {
         active: false,
         x: 0,
@@ -534,21 +601,18 @@ import { getLaneOffset } from '../world/open/roads.js';
       activeUnits: 0,
       roadblockActive: false,
       roadblock: _heatRoadblockOut,
-      dispatchEvent: null
+      dispatchEvent: null,
+      lkpX: 0,
+      lkpZ: 0,
+      searchRadius: 0,
+      seen: false
     };
 
     const roadblockVis = scene ? buildRoadblockAndSpikeStrip() : null;
     if (roadblockVis && scene) scene.add(roadblockVis.root);
 
-    function evadeDurationForLevel(lvl) {
-      if (lvl <= 0) return 0;
-      return clamp(12 + (lvl - 1) * 2.5, 12, 22);
-    }
-
-    function heatLevelFromPoints(pts) {
-      if (pts <= 0) return 0;
-      return Math.min(5, Math.floor(pts / 100) + 1);
-    }
+    const evadeDurationForLevel = evadeSecondsForStars;
+    const heatLevelFromPoints = starsForPoints;
 
     function emitDispatchEvent(ev, fromStep) {
       heat.dispatchEvent = ev;
@@ -561,6 +625,33 @@ import { getLaneOffset } from '../world/open/roads.js';
       heat.roadblock.age = 0;
       heat.roadblockActive = false;
       if (roadblockVis) roadblockVis.root.visible = false;
+      for (let i = 0; i < vehicles.length; i++) vehicles[i].rbHold = false;
+    }
+
+    /** Park up to two cruisers that are out of the chase across the road behind the barricade. */
+    function staffRoadblock(playerSim, rbX, rbY, rbZ, rbYaw) {
+      const fx = -Math.sin(rbYaw), fz = -Math.cos(rbYaw); // along the road, away from the player
+      const rx = Math.cos(rbYaw), rz = -Math.sin(rbYaw);
+      let placed = 0;
+      for (let i = vehicles.length - 1; i >= 0 && placed < 2; i--) {
+        const e = vehicles[i];
+        const s = e.sim;
+        if (!s || !s.pos || s.engineSeized || e.rbHold) continue;
+        // only units the player is not watching right now, so nobody sees a car vanish
+        const d = hypot2(s.pos.x - playerSim.pos.x, s.pos.z - playerSim.pos.z);
+        if (d < 90 || !(e.lostT > 0.5)) continue;
+        const side = placed === 0 ? -1 : 1;
+        const x = rbX + rx * side * 3.2 + fx * 5.5;
+        const z = rbZ + rz * side * 3.2 + fz * 5.5;
+        const hh = (s.spec && s.spec.halfHeight) || 0.7;
+        // angled across the lanes, noses toward the oncoming suspect, so that when the block is lifted
+        // they can drive straight out at the player instead of being wedged nose to nose
+        s.reset({ x, y: sampleGroundY(currentTrack, x, z, rbY) + hh, z, yaw: rbYaw + Math.PI + side * 0.75 });
+        e.rbHold = true;
+        e.stallT = 0; e.lostT = 0; e.bestD = Infinity;
+        placed++;
+      }
+      return placed;
     }
 
     function syncPoliceSpeedBoost() {
@@ -633,13 +724,14 @@ import { getLaneOffset } from '../world/open/roads.js';
       return entry.path;
     }
 
-    function spawnOne(idx, track, customSpawn) {
+    function spawnOne(idx, track, customSpawn, specOverride) {
       const VM = registry.VehicleModels;
       const VP = registry.VehiclePhysics;
       if (!VM || !VP) return;
 
       const preset = AI_PRESETS[idx % AI_PRESETS.length];
-      const specKey = VM.VEHICLE_SPECS[preset.specKey] ? preset.specKey : 'coupeGT';
+      const wantSpec = specOverride || preset.specKey;
+      const specKey = VM.VEHICLE_SPECS[wantSpec] ? wantSpec : 'coupeGT';
       const sp = customSpawn || getSpawnForIndex(track, idx);
       const groundH = (track && track.sampleHeight) ? track.sampleHeight(sp.x, sp.z) : 0;
       const spawnPos = {
@@ -685,6 +777,15 @@ import { getLaneOffset } from '../world/open/roads.js';
         committedSig: 'none',
         committedSigTimer: 0,
         routed: false,
+        lostT: 0,     // seconds since this unit last saw the player
+        stallT: 0,    // seconds without getting closer to the player
+        bestD: Infinity,
+        seizedT: 0,   // seconds since the unit was wrecked
+        searchX: 0,
+        searchZ: 0,
+        searchT: 0,
+        searchSet: false,
+        _firstSearchDone: false,
       };
 
       let rawPath = null;
@@ -700,7 +801,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       let bestWp = 0;
       let bestD = Infinity;
       for (let i = 0; i < smoothPath.length; i++) {
-        const d = Math.hypot(smoothPath[i].x - spawnPos.x, smoothPath[i].z - spawnPos.z);
+        const d = hypot2(smoothPath[i].x - spawnPos.x, smoothPath[i].z - spawnPos.z);
         if (d < bestD) {
           bestD = d;
           bestWp = i;
@@ -719,38 +820,64 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
     }
 
+    let _spawnSalt = 0;
+    /**
+     * Where a police unit enters the world: on a paved road 95-170 m from the player, around the
+     * place the police think you are, and never in front of the player's view, so cars don't pop in.
+     */
+    function pickPoliceSpawn(playerSim, anchorX, anchorZ) {
+      const px = playerSim.pos.x, pz = playerSim.pos.z;
+      const pYaw = playerSim.yaw || 0;
+      const pFx = -Math.sin(pYaw), pFz = -Math.cos(pYaw);
+      const g = currentTrack && currentTrack.region && currentTrack.region.ground;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        _spawnSalt++;
+        // spread the tries around the anchor, starting behind the player
+        const ang = pYaw + Math.PI + ((_spawnSalt * 2.399) % (2 * Math.PI)) * (attempt < 5 ? 0.35 : 1.0) - (attempt < 5 ? 0.55 : Math.PI);
+        const dist = 115 + ((_spawnSalt * 37) % 55);
+        let sx = anchorX - Math.sin(ang) * dist;
+        let sz = anchorZ - Math.cos(ang) * dist;
+        let roadYaw = null;
+        if (g && typeof g.nearestRoadPoint === 'function') {
+          const snap = g.nearestRoadPoint(sx, sz, true);
+          if (!snap || !Number.isFinite(snap.x) || hypot2(snap.x - sx, snap.z - sz) > 60) continue;
+          sx = snap.x;
+          sz = snap.z;
+          roadYaw = snap.yaw;
+        }
+        const dpx = sx - px, dpz = sz - pz;
+        const dp = hypot2(dpx, dpz);
+        if (dp < POLICE_SPAWN_MIN) continue;
+        if (dp < 240 && (dpx * pFx + dpz * pFz) > dp * 0.35) continue; // in front of the player: visible
+        // face along the road, in the direction that heads toward the player
+        const toYaw = Math.atan2(dpx, dpz); // yaw that points from the spawn toward the player
+        let yaw = toYaw;
+        if (roadYaw != null && Number.isFinite(roadYaw)) {
+          const a = Math.abs(wrapAngle(roadYaw - toYaw));
+          yaw = a <= Math.PI / 2 ? roadYaw : wrapAngle(roadYaw + Math.PI);
+        }
+        return { x: sx, y: sampleGroundY(currentTrack, sx, sz, 0) + 0.75, z: sz, yaw };
+      }
+      // fallback: straight behind, far enough not to be seen appearing
+      const sx = px - pFx * 120, sz = pz - pFz * 120;
+      return { x: sx, y: sampleGroundY(currentTrack, sx, sz, 0) + 0.75, z: sz, yaw: pYaw };
+    }
+
+    let unitBuiltThisStep = false;
     function ensurePoliceUnitsForHeat(lvl, playerSim) {
       const targetUnits = clamp(lvl, 1, 5);
       if (currentTrack && vehicles.length < targetUnits) {
         desiredCount = Math.max(desiredCount, targetUnits);
-        while (vehicles.length < targetUnits) {
+        // one new cruiser per call: building a car's model takes tens of milliseconds, and a jump
+        // straight to three stars used to build all three in one frame (a visible hitch). The
+        // per-frame heat update calls this again, so the rest arrive over the next frames.
+        if (vehicles.length < targetUnits && !unitBuiltThisStep) {
+          unitBuiltThisStep = true;
           let customSp = null;
           if (playerSim && playerSim.pos) {
-            const idx = vehicles.length;
-            const pYaw = playerSim.yaw || 0;
-            const pFx = -Math.sin(pYaw), pFz = -Math.cos(pYaw);
-            const pRx = -pFz, pRz = pFx;
-            const backDist = 56 + (idx % 3) * 10;
-            const lat = (idx % 2 === 0 ? -1 : 1) * 3.5;
-            let sx = playerSim.pos.x - pFx * backDist + pRx * lat;
-            let sz = playerSim.pos.z - pFz * backDist + pRz * lat;
-            let syaw = pYaw;
-            const g = currentTrack.region && currentTrack.region.ground;
-            if (g && typeof g.nearestRoadPoint === 'function') {
-              const snap = g.nearestRoadPoint(sx, sz, true);
-              if (snap && Number.isFinite(snap.x) && Number.isFinite(snap.z)) {
-                const sd = Math.hypot(snap.x - sx, snap.z - sz);
-                if (sd < 32) {
-                  sx = snap.x;
-                  sz = snap.z;
-                  syaw = Math.atan2(-(playerSim.pos.x - sx), -(playerSim.pos.z - sz));
-                }
-              }
-            }
-            const sy = sampleGroundY(currentTrack, sx, sz, 0) + 0.75;
-            customSp = { x: sx, y: sy, z: sz, yaw: syaw };
+            customSp = pickPoliceSpawn(playerSim, heat.lkpX, heat.lkpZ);
           }
-          spawnOne(vehicles.length, currentTrack, customSp);
+          spawnOne(vehicles.length, currentTrack, customSp, POLICE_SPECS[vehicles.length % POLICE_SPECS.length]);
         }
       }
       for (let i = 0; i < vehicles.length; i++) {
@@ -773,9 +900,53 @@ import { getLaneOffset } from '../world/open/roads.js';
       heat._bustedNotified = false;
       heat.activeUnits = 0;
       heat._rbCooldown = 0;
+      heat.seenAgo = 999;
+      heat.trackT = 0;
+      heat.searchRadius = 0;
       deactivateRoadblock();
       syncPoliceSpeedBoost();
       if (hadHeat) emitDispatchEvent('heat_cleared', false);
+      if (hadHeat && mode === 'POLICE' && heat._priorMode != null) beginRetire();
+    }
+
+    // The chase is over: the units stop hunting, drive off like normal traffic and the extra ones
+    // are removed once they are out of the way, instead of tailing the player forever.
+    function beginRetire() {
+      heat.retiring = true;
+      mode = 'TRAFFIC';
+      for (let i = 0; i < vehicles.length; i++) {
+        const e = vehicles[i];
+        if (currentTrack && e.sim && e.sim.pos) assignNewPath(e, currentTrack, e.sim.pos.x, e.sim.pos.z, 11);
+      }
+    }
+
+    function finishRetire() {
+      heat.retiring = false;
+      const prior = heat._priorMode || 'IDLE';
+      heat._priorMode = null;
+      mode = prior;
+      for (let i = 0; i < vehicles.length; i++) {
+        if (vehicles[i].visuals && vehicles[i].visuals.setPoliceMode) vehicles[i].visuals.setPoliceMode(mode === 'POLICE');
+      }
+      syncPoliceSpeedBoost();
+    }
+
+    function updateRetire(playerSim) {
+      if (!heat.retiring) return;
+      const px = playerSim && playerSim.pos ? playerSim.pos.x : 0;
+      const pz = playerSim && playerSim.pos ? playerSim.pos.z : 0;
+      for (let i = vehicles.length - 1; i >= heat._baseCount; i--) {
+        const s = vehicles[i].sim;
+        if (!s || !s.pos || hypot2(s.pos.x - px, s.pos.z - pz) > RETIRE_DESPAWN_DIST || s.engineSeized) {
+          if (s && s.pos && s.engineSeized && hypot2(s.pos.x - px, s.pos.z - pz) < 60) continue; // wreck stays while in view
+          disposeVehicle(vehicles[i]);
+          vehicles.splice(i, 1);
+        }
+      }
+      if (vehicles.length <= heat._baseCount) {
+        desiredCount = heat._baseCount;
+        finishRetire();
+      }
     }
 
     function setHeatLevel(lvl, playerSim) {
@@ -786,7 +957,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
       const prevLvl = heat.heatLevel;
       heat.heatLevel = nextLvl;
-      const midPts = nextLvl === 1 ? 50 : (nextLvl - 1) * 100 + 50;
+      const midPts = (nextLvl - 1) * HEAT_PER_STAR + HEAT_PER_STAR / 2;
       heat.heatPoints = clamp(midPts, 1, HEAT_MAX_POINTS);
       heat.evading = false;
       heat.evadeMaxTime = evadeDurationForLevel(nextLvl);
@@ -806,10 +977,29 @@ import { getLaneOffset } from '../world/open/roads.js';
       return getHeatState();
     }
 
-    function addHeat(points, reason, playerSim) {
+    function addHeat(points, reason, playerSim, where) {
       const delta = Number(points);
       if (!Number.isFinite(delta) || delta === 0) return getHeatState();
       const prevLvl = heat.heatLevel;
+      if (delta > 0) {
+        if (heat.retiring) {
+          heat.retiring = false;
+          mode = 'POLICE';
+        } else if (mode !== 'POLICE' && heat._priorMode == null) {
+          heat._priorMode = mode;
+          heat._baseCount = vehicles.length;
+          heat._recycleBase = true;
+        }
+        // where the police will look: the reported scene, or where you are if they saw it
+        if (where && Number.isFinite(where.x) && Number.isFinite(where.z)) {
+          if (prevLvl <= 0 || heat.seenAgo > 2.0) { heat.lkpX = where.x; heat.lkpZ = where.z; }
+        } else if (playerSim && playerSim.pos && (prevLvl <= 0 || heat.seenAgo <= 2.0)) {
+          heat.lkpX = playerSim.pos.x; heat.lkpZ = playerSim.pos.z;
+          // a crime done in front of the police: dispatch knows where you are for a few seconds,
+          // so units converge on you (and roadblocks go up ahead) before the search phase starts
+          heat.trackT = DISPATCH_TRACK_SEC;
+        }
+      }
       heat.heatPoints = clamp(heat.heatPoints + delta, 0, HEAT_MAX_POINTS);
       const nextLvl = heatLevelFromPoints(heat.heatPoints);
       if (nextLvl <= 0) {
@@ -854,6 +1044,10 @@ import { getLaneOffset } from '../world/open/roads.js';
       _heatStateOut.activeUnits = heat.activeUnits;
       _heatStateOut.roadblockActive = heat.roadblockActive;
       _heatStateOut.dispatchEvent = heat.dispatchEvent;
+      _heatStateOut.lkpX = heat.lkpX;
+      _heatStateOut.lkpZ = heat.lkpZ;
+      _heatStateOut.searchRadius = heat.heatLevel > 0 ? searchRadiusForStars(heat.heatLevel) : 0;
+      _heatStateOut.seen = heat.heatLevel > 0 && heat.seenAgo < 2.0;
       return _heatStateOut;
     }
 
@@ -896,7 +1090,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       if (isPol) {
         if (heat.heatLevel <= 0) {
           heat.heatLevel = clamp(vehicles.length || 1, 1, 5);
-          heat.heatPoints = heat.heatLevel === 1 ? 50 : (heat.heatLevel - 1) * 100 + 50;
+          heat.heatPoints = (heat.heatLevel - 1) * HEAT_PER_STAR + HEAT_PER_STAR / 2;
           heat.evadeMaxTime = evadeDurationForLevel(heat.heatLevel);
           heat.evadeTimer = heat.evadeMaxTime;
           heat.evading = false;
@@ -1010,7 +1204,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         if (tCPA <= 0.04) return;
         const cpaX = dx + rvx * tCPA;
         const cpaZ = dz + rvz * tCPA;
-        const missD = Math.hypot(cpaX, cpaZ);
+        const missD = hypot2(cpaX, cpaZ);
         if (missD < myHL + oRad + 1.8) {
           // Priority check: yield if higher-priority road, on our right (right-hand rule), or already closer to conflict point
           const onMyRight = (dx * myRx + dz * myRz) > 0.4;
@@ -1097,7 +1291,7 @@ import { getLaneOffset } from '../world/open/roads.js';
             const col = nearCols[i];
             if (!col || !col.solid) continue;
             const dx = col.cx - sim.pos.x, dz = col.cz - sim.pos.z;
-            const colRad = Math.hypot(col.hx || 1.0, col.hz || 1.0);
+            const colRad = hypot2(col.hx || 1.0, col.hz || 1.0);
             const maxR = myHL + colRad + 4.5;
             if (dx * dx + dz * dz > maxR * maxR) continue;
             const along = dx * fxCar + dz * fzCar;
@@ -1114,12 +1308,41 @@ import { getLaneOffset } from '../world/open/roads.js';
     const WHISKER_WEIGHTS = [-0.65, -1.0, 1.25, 1.0, 0.65]; // C02: hit on left whisker -> steer right (-), right -> steer left (+)
     const _pursuitAvoidScratch = { steerDelta: 0, brakeFactor: 0 };
 
+    // scratch for computePursuitAvoidance (no per-call closures or arrays)
+    const _avoidCols = { list: new Array(256), n: 0 };
+    const _rvo = { px: 0, pz: 0, vx: 0, vz: 0, fx: 0, fz: 0, rx: 0, rz: 0, hw: 0, steer: 0, block: 0 };
+
+    function rvoAgainst(ox, oz, ovx, ovz, oRad, weight) {
+      const S = _rvo;
+      const dx = ox - S.px, dz = oz - S.pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 22 * 22 || d2 < 0.25) return;
+      const along = dx * S.fx + dz * S.fz;
+      if (along < -2.0) return;
+      const rvx = S.vx - ovx, rvz = S.vz - ovz;
+      const rvSq = rvx * rvx + rvz * rvz;
+      const combinedR = S.hw + oRad + 1.15;
+      const tCPA = rvSq > 0.25 ? clamp((dx * rvx + dz * rvz) / rvSq, 0, 2.2) : 0;
+      const missX = dx - rvx * tCPA;
+      const missZ = dz - rvz * tCPA;
+      const missSq = missX * missX + missZ * missZ;
+      if (missSq >= combinedR * combinedR) return;
+      const missD = Math.sqrt(missSq);
+      const latSigned = dx * S.rx + dz * S.rz; // >0 on right, <0 on left
+      const urg = (1.0 - missD / combinedR) * (1.0 - tCPA / 2.4) * weight;
+      // Push laterally away from the colliding neighbor
+      S.steer += (latSigned >= 0 ? -1 : 1) * urg * 0.85;
+      if (along > 0 && Math.abs(latSigned) < combinedR * 0.7 && tCPA < 1.0) {
+        S.block = Math.max(S.block, urg * 0.75);
+      }
+    }
+
     function computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, out) {
       const res = out || _pursuitAvoidScratch;
       res.steerDelta = 0;
       res.brakeFactor = 0;
 
-      const spd = sim.vel ? Math.hypot(sim.vel.x, sim.vel.z) : 0;
+      const spd = sim.vel ? hypot2(sim.vel.x, sim.vel.z) : 0;
       const feelerLen = clamp(9.0 + spd * 0.55, 9.0, 22.0);
       const myHW = (sim.spec && sim.spec.halfWidth) ? sim.spec.halfWidth : 0.95;
       const myHL = (sim.spec && sim.spec.halfLength) ? sim.spec.halfLength : 2.3;
@@ -1129,88 +1352,76 @@ import { getLaneOffset } from '../world/open/roads.js';
       let steerBias = 0;
       let centerBlocked = 0;
 
-      // 1. 5-whisker static collider feelers
+      // 1. 5-whisker static collider feelers. Colliders in reach of the longest whisker are gathered
+      // once (with their radius) instead of being re-tested for each whisker.
       if (track && typeof track.collidersNear === 'function') {
         const cols = track.collidersNear(sim.pos.x + fx * (feelerLen * 0.45), sim.pos.z + fz * (feelerLen * 0.45));
+        const C = _avoidCols;
+        C.n = 0;
         if (cols && cols.length) {
-          for (let wi = 0; wi < 5; wi++) {
-            const ang = (sim.yaw || 0) + WHISKER_ANGLES[wi];
-            const wfx = -Math.sin(ang), wfz = -Math.cos(ang);
-            const wLen = wi === 2 ? feelerLen : (wi === 1 || wi === 3 ? feelerLen * 0.82 : feelerLen * 0.58);
-            let minHit = wLen;
-            for (let ci = 0; ci < cols.length; ci++) {
-              const col = cols[ci];
-              if (!col || !col.solid) continue;
-              const dx = col.cx - sim.pos.x, dz = col.cz - sim.pos.z;
-              const colRad = Math.hypot(col.hx || 1.0, col.hz || 1.0);
-              const maxD = wLen + colRad + 1.0;
-              if (dx * dx + dz * dz > maxD * maxD) continue;
-              const along = dx * wfx + dz * wfz;
-              if (along <= 0 || along > wLen + colRad) continue;
-              const lat = Math.abs(dx * wfz - dz * wfx);
-              if (lat < myHW + colRad + 0.35) {
-                const hitD = Math.max(0.5, along - colRad - myHL);
-                if (hitD < minHit) minHit = hitD;
-              }
-            }
-            if (minHit < wLen) {
-              const urg = 1.0 - minHit / wLen;
-              if (wi === 2) {
-                centerBlocked = Math.max(centerBlocked, urg);
-              } else {
-                steerBias += WHISKER_WEIGHTS[wi] * urg * 0.65;
-              }
+          for (let ci = 0; ci < cols.length && C.n < 256; ci++) {
+            const col = cols[ci];
+            if (!col || !col.solid) continue;
+            const dx = col.cx - sim.pos.x, dz = col.cz - sim.pos.z;
+            const chx = col.hx || 1.0, chz = col.hz || 1.0;
+            const colRad = Math.sqrt(chx * chx + chz * chz);
+            const maxD = feelerLen + colRad + 1.0;
+            if (dx * dx + dz * dz > maxD * maxD) continue;
+            if (dx * fx + dz * fz < -colRad) continue; // behind: no whisker points there
+            C.list[C.n++] = col;
+          }
+        }
+        for (let wi = 0; wi < 5 && C.n > 0; wi++) {
+          const ang = (sim.yaw || 0) + WHISKER_ANGLES[wi];
+          const wfx = -Math.sin(ang), wfz = -Math.cos(ang);
+          const wLen = wi === 2 ? feelerLen : (wi === 1 || wi === 3 ? feelerLen * 0.82 : feelerLen * 0.58);
+          let minHit = wLen;
+          // exact ray against each rotated box (a long building beside the road no longer reads as a
+          // wall across it, which is what made units brake for nothing)
+          for (let ci = 0; ci < C.n; ci++) {
+            const t = rayHitsCollider(sim.pos.x, sim.pos.z, wfx, wfz, wLen + myHL, C.list[ci], myHW + 0.35);
+            if (t < 0) continue;
+            const hitD = Math.max(0.5, t - myHL);
+            if (hitD < minHit) minHit = hitD;
+          }
+          if (minHit < wLen) {
+            const urg = 1.0 - minHit / wLen;
+            if (wi === 2) {
+              centerBlocked = Math.max(centerBlocked, urg);
+            } else {
+              steerBias += WHISKER_WEIGHTS[wi] * urg * 0.65;
             }
           }
         }
       }
 
       // 2. RVO (Reciprocal Velocity Obstacle) separation from other pursuit AI units & ambient traffic
-      const myVx = sim.vel ? sim.vel.x : 0;
-      const myVz = sim.vel ? sim.vel.z : 0;
-      const evalRVO = (ox, oz, ovx, ovz, oRad, weight) => {
-        const dx = ox - sim.pos.x, dz = oz - sim.pos.z;
-        const d2 = dx * dx + dz * dz;
-        if (d2 > 22 * 22 || d2 < 0.25) return;
-        const along = dx * fx + dz * fz;
-        if (along < -2.0) return;
-        const rvx = myVx - ovx, rvz = myVz - ovz;
-        const rvSq = rvx * rvx + rvz * rvz;
-        const combinedR = myHW + oRad + 1.15;
-        let tCPA = 0;
-        if (rvSq > 0.25) {
-          tCPA = clamp((dx * rvx + dz * rvz) / rvSq, 0, 2.2);
-        }
-        const missX = dx - rvx * tCPA;
-        const missZ = dz - rvz * tCPA;
-        const missD = Math.hypot(missX, missZ);
-        if (missD < combinedR) {
-          const latSigned = dx * rx + dz * rz; // >0 on right, <0 on left
-          const urg = (1.0 - missD / combinedR) * (1.0 - tCPA / 2.4) * weight;
-          // Push laterally away from the colliding neighbor
-          steerBias += (latSigned >= 0 ? -1 : 1) * urg * 0.85;
-          if (along > 0 && Math.abs(latSigned) < combinedR * 0.7 && tCPA < 1.0) {
-            centerBlocked = Math.max(centerBlocked, urg * 0.75);
-          }
-        }
-      };
+      const S = _rvo;
+      S.px = sim.pos.x; S.pz = sim.pos.z;
+      S.vx = sim.vel ? sim.vel.x : 0; S.vz = sim.vel ? sim.vel.z : 0;
+      S.fx = fx; S.fz = fz; S.rx = rx; S.rz = rz; S.hw = myHW;
+      S.steer = steerBias; S.block = centerBlocked;
 
       for (let i = 0; i < allSims.length; i++) {
         const o = allSims[i];
         if (!o || o === sim || o === playerSim || !o.pos) continue;
         const oRad = (o.spec && o.spec.halfWidth) ? o.spec.halfWidth : 0.95;
-        evalRVO(o.pos.x, o.pos.z, o.vel ? o.vel.x : 0, o.vel ? o.vel.z : 0, oRad, 1.0);
+        rvoAgainst(o.pos.x, o.pos.z, o.vel ? o.vel.x : 0, o.vel ? o.vel.z : 0, oRad, 1.0);
       }
 
       if (ambientTraffic && ambientTraffic.length) {
         for (let i = 0; i < ambientTraffic.length; i++) {
           const tc = ambientTraffic[i];
           if (!tc) continue;
+          const ddx = tc.x - S.px, ddz = tc.z - S.pz;
+          if (ddx * ddx + ddz * ddz > 22 * 22) continue;
           const oFx = -Math.sin(tc.yaw || 0), oFz = -Math.cos(tc.yaw || 0);
           const oSpd = tc.speed || 0;
-          evalRVO(tc.x, tc.z, oFx * oSpd, oFz * oSpd, tc.hx || 0.95, 0.85);
+          rvoAgainst(tc.x, tc.z, oFx * oSpd, oFz * oSpd, tc.hx || 0.95, 0.85);
         }
       }
+      steerBias = S.steer;
+      centerBlocked = S.block;
 
       if (centerBlocked > 0.35 && Math.abs(steerBias) < 0.15) {
         steerBias = (sim._simId & 1 ? 1 : -1) * centerBlocked * 0.75;
@@ -1238,12 +1449,8 @@ import { getLaneOffset } from '../world/open/roads.js';
           for (let i = 0; i < cols.length; i++) {
             const c = cols[i];
             if (!c || !c.solid || (c.hy || 0) < 2.4) continue;
-            const cx = c.cx - sim.pos.x, cz = c.cz - sim.pos.z;
-            const along = cx * dirX + cz * dirZ;
-            if (along <= 1.5 || along >= dist - 1.5) continue;
-            const lat = Math.abs(cx * dirZ - cz * dirX);
-            const rad = Math.max(c.hx || 1.0, c.hz || 1.0);
-            if (lat < rad * 0.85) return false;
+            const t = rayHitsCollider(sim.pos.x, sim.pos.z, dirX, dirZ, dist - 1.5, c, -0.2);
+            if (t > 1.5) return false;
           }
         }
       }
@@ -1254,7 +1461,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       if (!playerSim || !playerSim.pos) return false;
       const pvx = playerSim.vel ? playerSim.vel.x : 0;
       const pvz = playerSim.vel ? playerSim.vel.z : 0;
-      const pSpd = Math.hypot(pvx, pvz);
+      const pSpd = hypot2(pvx, pvz);
       let dirX, dirZ;
       if (pSpd > 2.0) {
         dirX = pvx / pSpd;
@@ -1265,7 +1472,10 @@ import { getLaneOffset } from '../world/open/roads.js';
         dirZ = -Math.cos(pyaw);
       }
 
-      // 75-95 m ahead along velocity/road direction
+      // 75-95 m ahead, following the road the player is on: march along it in short steps and
+      // re-snap each step, so the block lands across this street (not on a side street at the next
+      // corner) and faces along it. nearestRoadPoint gives the segment yaw, not a tangent, so the old
+      // code never turned the barricade to the road at all.
       const aheadDist = 75 + ((heat._rbCycle % 5) * 5);
       heat._rbCycle++;
       let rbX = playerSim.pos.x + dirX * aheadDist;
@@ -1274,19 +1484,24 @@ import { getLaneOffset } from '../world/open/roads.js';
 
       const g = track && track.region && track.region.ground;
       if (g && typeof g.nearestRoadPoint === 'function') {
-        const snap = g.nearestRoadPoint(rbX, rbZ, true);
-        if (snap && Number.isFinite(snap.x) && Number.isFinite(snap.z)) {
-          const snapDist = Math.hypot(snap.x - rbX, snap.z - rbZ);
-          if (snapDist < 26.0) {
-            rbX = snap.x;
-            rbZ = snap.z;
-            if (Number.isFinite(snap.tx) && Number.isFinite(snap.tz)) {
-              const tl = Math.hypot(snap.tx, snap.tz);
-              if (tl > 1e-4) {
-                rbYaw = Math.atan2(-(snap.tx / tl), -(snap.tz / tl));
-              }
-            }
-          }
+        let cx = playerSim.pos.x, cz = playerSim.pos.z, hx = dirX, hz = dirZ;
+        let ok = true;
+        const STEP = 12;
+        for (let walked = 0; walked < aheadDist && ok; walked += STEP) {
+          const snap = g.nearestRoadPoint(cx + hx * STEP, cz + hz * STEP, true);
+          if (!snap || !Number.isFinite(snap.x) || hypot2(snap.x - (cx + hx * STEP), snap.z - (cz + hz * STEP)) > 14) { ok = false; break; }
+          let tx = -Math.sin(snap.yaw || 0), tz = -Math.cos(snap.yaw || 0);
+          if (tx * hx + tz * hz < 0) { tx = -tx; tz = -tz; }
+          // keep going straight through junctions: only follow the road if it bends gently
+          if (tx * hx + tz * hz > 0.7) { hx = tx; hz = tz; }
+          cx = snap.x; cz = snap.z;
+        }
+        if (ok) {
+          rbX = cx; rbZ = cz;
+          rbYaw = Math.atan2(-hx, -hz);
+        } else {
+          // the road ends or turns sharply ahead: no believable spot for a block this time
+          return false;
         }
       }
 
@@ -1305,6 +1520,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         roadblockVis.root.rotation.set(0, rbYaw, 0);
         roadblockVis.root.visible = true;
       }
+      staffRoadblock(playerSim, rbX, rbY, rbZ, rbYaw);
       emitDispatchEvent('roadblock_ahead', true);
       return true;
     }
@@ -1337,6 +1553,20 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
     }
 
+    function recycleUnit(e, playerSim) {
+      if (!currentTrack || !playerSim || !playerSim.pos || !e.sim) return;
+      const sp = pickPoliceSpawn(playerSim, heat.lkpX, heat.lkpZ);
+      e.sim.reset({ x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw });
+      e.lostT = 0;
+      e.stallT = 0;
+      e.bestD = Infinity;
+      e.seizedT = 0;
+      e.searchSet = false;
+      e.reverseTimer = 0;
+      e.stuckTimer = 0;
+      heat._respawnCd = 1.2;
+    }
+
     function updateHeatAndRoadblock(dt, playerSim, track) {
       if (heat._dispatchClearNextStep) {
         heat.dispatchEvent = null;
@@ -1360,56 +1590,109 @@ import { getLaneOffset } from '../world/open/roads.js';
       if (vehicles.length < targetUnits && currentTrack) {
         ensurePoliceUnitsForHeat(heat.heatLevel, playerSim);
       }
+      if (heat._recycleBase) {
+        // cars that were already in the world (parked rivals) join the chase from a believable place
+        heat._recycleBase = false;
+        for (let i = 0; i < heat._baseCount && i < vehicles.length; i++) {
+          const bs = vehicles[i].sim;
+          if (bs && bs.pos && hypot2(bs.pos.x - playerSim.pos.x, bs.pos.z - playerSim.pos.z) > 150) recycleUnit(vehicles[i], playerSim);
+        }
+        heat._respawnCd = 0;
+      }
 
       let activeCount = 0;
       let anySpotted = false;
       let anyWithinBust = false;
       const bustD2 = BUSTED_PROX_DIST * BUSTED_PROX_DIST;
+      heat._respawnCd = Math.max(0, heat._respawnCd - dt);
 
       for (let i = 0; i < vehicles.length; i++) {
-        const s = vehicles[i].sim;
-        if (!s || s.engineSeized || !s.pos) continue;
-        activeCount++;
+        const e = vehicles[i];
+        const s = e.sim;
+        if (!s || !s.pos) continue;
         const dx = playerSim.pos.x - s.pos.x;
         const dz = playerSim.pos.z - s.pos.z;
         const d2 = dx * dx + dz * dz;
+        if (s.engineSeized) {
+          // a wrecked cruiser is replaced by a fresh unit once it is out of the way
+          e.seizedT += dt;
+          if (e.seizedT > 8 && d2 > 70 * 70 && heat._respawnCd <= 0) recycleUnit(e, playerSim);
+          continue;
+        }
+        e.seizedT = 0;
+        activeCount++;
+        let sees = false;
         if (d2 <= bustD2) {
           anyWithinBust = true;
-          anySpotted = true;
-        } else if (!anySpotted && hasPoliceLOS(s, playerSim, track)) {
-          anySpotted = true;
+          sees = true;
+        } else if (hasPoliceLOS(s, playerSim, track)) {
+          sees = true;
+        }
+        if (sees) { anySpotted = true; e.lostT = 0; } else { e.lostT += dt; }
+        // "stalled" while chasing = not getting any closer to the player for a while (stuck on a
+        // wall, lost in a dead end, circling), measured by distance progress rather than speed.
+        // While searching, units legitimately sweep around the last known position, so there it
+        // only means sitting still; and "too far" is measured from the search area, not from the
+        // live player position they don't know (otherwise they were recycled every few seconds).
+        let recycle;
+        if (heat.seenAgo > 2) {
+          e.bestD = Infinity;
+          const spdU = s.vel ? hypot2(s.vel.x, s.vel.z) : 0;
+          e.stallT = spdU < 2 ? e.stallT + dt : Math.max(0, e.stallT - dt * 2);
+          const lx = s.pos.x - heat.lkpX, lz = s.pos.z - heat.lkpZ;
+          const farR = heat.searchRadius + 150;
+          recycle = (lx * lx + lz * lz > farR * farR && e.lostT > 6) || (e.stallT > 6 && e.lostT > 4);
+        } else {
+          const dNow = Math.sqrt(d2);
+          if (!(e.bestD < Infinity) || dNow < e.bestD - 8) { e.bestD = dNow; e.stallT = 0; }
+          else if (d2 > 20 * 20) e.stallT += dt;
+          recycle = (d2 > POLICE_RECYCLE_DIST * POLICE_RECYCLE_DIST && e.lostT > 6) || (e.stallT > 7 && e.lostT > 4);
+        }
+        // units that fell far behind or got stuck re-enter near the search area, out of view
+        if (heat._respawnCd <= 0 && recycle && !e.rbHold) {
+          recycleUnit(e, playerSim);
         }
       }
       heat.activeUnits = activeCount;
+      let nearestD2 = Infinity;
+      heat._nearestIdx = -1;
+      for (let i = 0; i < vehicles.length; i++) {
+        const s = vehicles[i].sim;
+        if (!s || !s.pos || s.engineSeized) continue;
+        const ddx = playerSim.pos.x - s.pos.x, ddz = playerSim.pos.z - s.pos.z;
+        if (ddx * ddx + ddz * ddz < nearestD2) { nearestD2 = ddx * ddx + ddz * ddz; heat._nearestIdx = i; }
+      }
 
-      // Evade state & countdown (12-22 s)
-      heat.evading = !anySpotted;
+      heat.trackT = Math.max(0, (heat.trackT || 0) - dt);
+      if (anySpotted || heat.trackT > 0) {
+        if (anySpotted && heat.seenAgo > 2.0 && heat.heatLevel > 0 && heat._lostSightNotified) emitDispatchEvent('spotted', true);
+        heat.seenAgo = 0;
+        heat._lostSightNotified = false;
+        heat.lkpX = playerSim.pos.x;
+        heat.lkpZ = playerSim.pos.z;
+      } else {
+        heat.seenAgo += dt;
+        if (!heat._lostSightNotified && heat.seenAgo > 2.0) {
+          heat._lostSightNotified = true;
+          emitDispatchEvent('heat_cooled', true);
+        }
+      }
+      heat.searchRadius = searchRadiusForStars(heat.heatLevel);
+
+      // Escape: stay unseen for the escape time. Inside the search area the clock runs slowly, so
+      // hiding right where you were last seen rarely works; getting out of the area does.
+      heat.evading = heat.seenAgo > 2.0;
       if (heat.evading) {
-        heat.evadeTimer = Math.max(0, heat.evadeTimer - dt);
+        const ldx = playerSim.pos.x - heat.lkpX, ldz = playerSim.pos.z - heat.lkpZ;
+        const outside = ldx * ldx + ldz * ldz > heat.searchRadius * heat.searchRadius;
+        heat.evadeTimer = Math.max(0, heat.evadeTimer - dt * (outside ? 1.0 : 0.35));
         if (heat.evadeTimer <= 0) {
-          if (heat.heatLevel > 1) {
-            heat.heatLevel -= 1;
-            heat.heatPoints = Math.min(heat.heatPoints, heat.heatLevel * 100 - 25);
-            heat.evadeMaxTime = evadeDurationForLevel(heat.heatLevel);
-            heat.evadeTimer = heat.evadeMaxTime;
-            if (heat.heatLevel < 3 && heat.roadblock.active) deactivateRoadblock();
-            syncPoliceSpeedBoost();
-            emitDispatchEvent('heat_cooled', true);
-          } else {
-            heat.heatLevel = 0;
-            heat.heatPoints = 0;
-            heat.evading = false;
-            heat.evadeTimer = 0;
-            heat.evadeMaxTime = 0;
-            heat.bustedProgress = 0;
-            heat.busted = false;
-            heat._bustedNotified = false;
-            heat.activeUnits = 0;
-            deactivateRoadblock();
-            syncPoliceSpeedBoost();
-            emitDispatchEvent('evaded', true);
-            return;
-          }
+          emitDispatchEvent('evaded', true);
+          const ev = heat.dispatchEvent;
+          clearHeat();
+          heat.dispatchEvent = ev; // keep "evaded" rather than the generic "heat cleared"
+          heat._dispatchClearNextStep = true;
+          return;
         }
       } else {
         heat.evadeMaxTime = evadeDurationForLevel(heat.heatLevel);
@@ -1417,7 +1700,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
 
       // Busted meter (3.5 s while pinned < 1.6 m/s with cruiser within 6.5 m)
-      const pSpd = playerSim.vel ? Math.hypot(playerSim.vel.x, playerSim.vel.z) : 0;
+      const pSpd = playerSim.vel ? hypot2(playerSim.vel.x, playerSim.vel.z) : 0;
       if (anyWithinBust && pSpd < BUSTED_SPEED_MAX) {
         heat.bustedProgress = clamp(heat.bustedProgress + dt / BUSTED_DURATION, 0, 1);
         if (heat.bustedProgress >= 1) {
@@ -1467,7 +1750,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         } else {
           heat._rbCooldown = Math.max(0, heat._rbCooldown - dt);
           if (heat._rbCooldown <= 0 && !heat.evading && pSpd > 4.0) {
-            deployRoadblockAhead(playerSim, track);
+            if (!deployRoadblockAhead(playerSim, track)) heat._rbCooldown = 2.0;
           }
         }
       } else if (heat.roadblock.active) {
@@ -1481,7 +1764,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         return setInput(0, 0.45, 0, 1);
       }
 
-      const spd = Math.hypot(sim.vel.x, sim.vel.z);
+      const spd = hypot2(sim.vel.x, sim.vel.z);
       if (entry.reverseTimer > 0) {
         entry.reverseTimer -= dt;
         return setInput(0, 0.9, 0.85 * (entry.reverseSign || 1), 0);
@@ -1728,7 +2011,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
 
       if (mode === 'CHASE') {
-        const distP = Math.hypot(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
+        const distP = hypot2(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
         const leadT = clamp(distP / 30, 0.08, 1.1);
         const tx = playerSim.pos.x + playerSim.vel.x * leadT;
         const tz = playerSim.pos.z + playerSim.vel.z * leadT;
@@ -1745,15 +2028,88 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
 
       if (mode === 'POLICE') {
+        // cruisers parked across the road at a roadblock stay put until it is lifted
+        if (entry.rbHold) {
+          // ...unless the suspect stopped right at the block: then they get out of position to arrest
+          const pS = playerSim.vel ? hypot2(playerSim.vel.x, playerSim.vel.z) : 0;
+          const dP = hypot2(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
+          // a driver who stops in front of the barricade gets the officers coming for them, not a standoff
+          // (the barricade is between them and the suspect, so the block is lifted and they drive up)
+          if (pS < 3.5 && dP < 70) { if (heat.roadblock.active) deactivateRoadblock(); entry.rbHold = false; }
+          else return setInput(0, 1, 0, 1);
+        }
         // F04: Escalating tactical pursuit by heatLevel (1..5)
         const hl = heat.heatLevel || 1;
         const uIdx = unitIndex || 0;
-        const distP = Math.hypot(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
+        const distP = hypot2(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
         const pFwdX = -Math.sin(playerSim.yaw || 0);
         const pFwdZ = -Math.cos(playerSim.yaw || 0);
         const pRightX = Math.cos(playerSim.yaw || 0);
         const pRightZ = -Math.sin(playerSim.yaw || 0);
         const sideSign = (uIdx % 2 === 0 ? -1 : 1);
+
+        // Nobody has eyes on the player (radio included): drive to the last sighting and sweep the
+        // streets around it instead of homing in on a position the police can't know.
+        if (heat.heatLevel > 0 && heat.seenAgo > 2.0) {
+          entry.searchT -= dt;
+          const sdx = entry.searchX - sim.pos.x, sdz = entry.searchZ - sim.pos.z;
+          if (!entry.searchSet || entry.searchT <= 0 || sdx * sdx + sdz * sdz < 18 * 18) {
+            entry.searchSet = true;
+            entry.searchT = 14;
+            let gx = heat.lkpX, gz = heat.lkpZ;
+            if (entry._firstSearchDone) {
+              const r = heat.searchRadius * (0.35 + ((uIdx * 0.37 + heat.seenAgo * 0.13) % 0.6));
+              const a = (uIdx * 2.4) + heat.seenAgo * 0.21;
+              gx += Math.cos(a) * r;
+              gz += Math.sin(a) * r;
+            }
+            entry._firstSearchDone = true;
+            // search points sit on the street, so units sweep roads instead of nosing into buildings
+            const g = track && track.region && track.region.ground;
+            if (g && typeof g.nearestRoadPoint === 'function') {
+              const rp = g.nearestRoadPoint(gx, gz, true);
+              if (rp && Number.isFinite(rp.x)) { gx = rp.x; gz = rp.z; }
+            }
+            entry.searchX = gx;
+            entry.searchZ = gz;
+          }
+          const goalS = routeTarget(entry, track, entry.searchX, entry.searchZ);
+          const navS = computeSteerToward(sim, goalS.x, goalS.z, _navScratch);
+          const avoidS = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
+          const sharpS = Math.abs(navS.err) > 1.0;
+          const cruise = spd > 15 ? 0 : (sharpS ? 0.4 : 0.66);
+          return setInput(
+            avoidS.brakeFactor > 0.3 ? 0.15 : cruise,
+            Math.max(avoidS.brakeFactor, spd > 17 ? 0.3 : 0, sharpS && spd > 11 ? 0.35 : 0),
+            clamp(navS.steer + avoidS.steerDelta, -1, 1),
+            0
+          );
+        }
+        entry._firstSearchDone = false;
+
+        // The player has stopped (or is crawling): pull up beside them and hold, which is what lets
+        // an arrest happen, instead of ramming a parked car at full throttle.
+        const pSpdNow = playerSim.vel ? hypot2(playerSim.vel.x, playerSim.vel.z) : 0;
+        if (pSpdNow < 3.5 && distP < 45) {
+          // the closest unit pulls up right beside the player; the others park behind it
+          const rank = uIdx === heat._nearestIdx ? 0 : 1 + (uIdx % 3);
+          const back = 1.0 + rank * 5.0;
+          const sx = playerSim.pos.x + pRightX * sideSign * 3.4 - pFwdX * back;
+          const sz = playerSim.pos.z + pRightZ * sideSign * 3.4 - pFwdZ * back;
+          const navA = computeSteerToward(sim, sx, sz, _navScratch);
+          const dStop = hypot2(sx - sim.pos.x, sz - sim.pos.z);
+          if (distP < BUSTED_PROX_DIST - 1.0 || dStop < 2.5) {
+            return setInput(0, 1, navA.steer, spd < 1 ? 1 : 0);
+          }
+          const wantSpd = clamp(dStop * 0.55, 2.5, 13);
+          const avoidA = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
+          return setInput(
+            spd < wantSpd ? clamp((wantSpd - spd) * 0.15 + 0.2, 0.2, 0.75) : 0,
+            Math.max(avoidA.brakeFactor, spd > wantSpd + 1 ? clamp((spd - wantSpd) * 0.12, 0.2, 1) : 0),
+            clamp(navA.steer + avoidA.steerDelta * 0.6, -1, 1),
+            0
+          );
+        }
         let tx, tz;
         let throttleCap = 1.0;
 
@@ -1822,7 +2178,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       for (let i = 0; i < allSims.length; i++) {
         const cand = allSims[i];
         if (!cand || cand === sim || cand.engineSeized) continue;
-        const d = Math.hypot(cand.pos.x - sim.pos.x, cand.pos.z - sim.pos.z);
+        const d = hypot2(cand.pos.x - sim.pos.x, cand.pos.z - sim.pos.z);
         if (d < bestDist) {
           bestDist = d;
           bestTarget = cand;
@@ -1847,6 +2203,7 @@ import { getLaneOffset } from '../world/open/roads.js';
     }
 
     function stepAll(dt, playerSim, track, extraSims, walkers, ambientTraffic, opts) {
+      unitBuiltThisStep = false;
       allSimsScratch.length = 0;
       if (playerSim) allSimsScratch.push(playerSim);
       for (let i = 0; i < vehicles.length; i++) {
@@ -1859,6 +2216,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
 
       updateHeatAndRoadblock(dt, playerSim, track);
+      updateRetire(playerSim);
 
       const focusX = playerSim && playerSim.pos ? playerSim.pos.x : 0;
       const focusZ = playerSim && playerSim.pos ? playerSim.pos.z : 0;
@@ -1870,7 +2228,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         const inp = limitRoutedSpeed(entry, computeInputForAI(entry, dt, playerSim, allSimsScratch, track, walkers, ambientTraffic, i), policeSpeedMult);
         if (mode !== 'IDLE' && mode !== 'TRAFFIC' && walkers && walkers.length) {
           const s = entry.sim;
-          const vSpd = Math.hypot(s.vel.x, s.vel.z);
+          const vSpd = hypot2(s.vel.x, s.vel.z);
           if (vSpd > 2.5) {
             let nearestWalker = null;
             let nearestAlong = Infinity;
@@ -1941,6 +2299,24 @@ import { getLaneOffset } from '../world/open/roads.js';
           if (typeof entry.visuals.setCastShadow === 'function') entry.visuals.setCastShadow(d2F <= 55 * 55);
           if (typeof entry.visuals.setLodLevel === 'function') entry.visuals.setLodLevel(d2F > 28 * 28 ? 'mid' : 'high');
         }
+        // A suspect who has stopped gets boxed in, not rammed: if a unit closing on them could not
+        // stop in the room left, it brakes now (a moving suspect can still be rammed and PIT'd).
+        if (mode === 'POLICE' && playerSim && playerSim.vel && entry.sim.vel) {
+          const ps = entry.sim, pv = playerSim.vel;
+          if (hypot2(pv.x, pv.z) < 3.5) {
+            const ddx = playerSim.pos.x - ps.pos.x, ddz = playerSim.pos.z - ps.pos.z;
+            const dd = hypot2(ddx, ddz);
+            if (dd > 1e-3 && dd < 40) {
+              const closing = (ps.vel.x * ddx + ps.vel.z * ddz) / dd;
+              const room = dd - 5.0;
+              if (closing > 1.5 && closing * closing / (2 * 6.5) > room) {
+                inp.throttle = 0;
+                inp.brake = 1;
+              }
+            }
+          }
+        }
+        entry.lastThrottle = inp.throttle; entry.lastBrake = inp.brake; entry.lastSteer = inp.steer;
         entry.sim.step(dt, inp, track, null, _stepNoCarColOpts);
       }
       const skipPairResolution = Boolean(opts && opts.skipPairResolution);
@@ -1985,6 +2361,15 @@ import { getLaneOffset } from '../world/open/roads.js';
       getAllSims: getAllSims,
       getHeatState: getHeatState,
       addHeat: addHeat,
+      /** True when a police unit currently has the player in sight (crimes in front of a cop count). */
+      policeCanSee: function (playerSim, track) {
+        if (mode !== 'POLICE' && !heat.retiring) return false;
+        for (let i = 0; i < vehicles.length; i++) {
+          const s = vehicles[i].sim;
+          if (s && !s.engineSeized && hasPoliceLOS(s, playerSim, track || currentTrack)) return true;
+        }
+        return false;
+      },
       setHeatLevel: setHeatLevel,
       clearHeat: clearHeat,
       consumeDispatchEvent: consumeDispatchEvent,
@@ -2003,7 +2388,12 @@ import { getLaneOffset } from '../world/open/roads.js';
     ROAD_PRIORITY: ROAD_PRIORITY,
     createAIFleetManager: createAIFleetManager,
     getSpawnForIndex: getSpawnForIndex,
-    computePedestrianSwerveSteer: computePedestrianSwerveSteer
+    computePedestrianSwerveSteer: computePedestrianSwerveSteer,
+    starsForPoints: starsForPoints,
+    evadeSecondsForStars: evadeSecondsForStars,
+    searchRadiusForStars: searchRadiusForStars,
+    HEAT_PER_STAR: HEAT_PER_STAR,
+    rayHitsCollider: rayHitsCollider
   };
 })();
 

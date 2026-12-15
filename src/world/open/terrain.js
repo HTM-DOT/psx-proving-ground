@@ -1,4 +1,5 @@
 import { fbm2, valueNoise2 } from './rng.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Terrain heightfield for the open world: 9 x 9 km (±4500 m) sampled on a grid.
 // Fixed layout so the region always reads the same way: flat basin for the city at the
@@ -12,7 +13,7 @@ function rawHeight(x, z, seed) {
   // farmland hills, always above sea level inland
   let h = 6 + 34 * fbm2(x / 900, z / 900, seed, 4);
   // city basin: near-flat within 1300 m, blending out by 1700 m
-  const r = Math.hypot(x, z);
+  const r = hypot2(x, z);
   const basin = 8 + 1.2 * (valueNoise2(x / 400, z / 400, seed + 7) - 0.5);
   h = basin + (h - basin) * smooth(1300, 1700, r);
   // ridge on the west and north
