@@ -269,6 +269,17 @@ import { getLaneOffset } from '../world/open/roads.js';
   function searchRadiusForStars(lvl) {
     return lvl <= 0 ? 0 : 60 + lvl * 30; // 90 m .. 210 m around the last sighting
   }
+  // What an officer on patrol notices: anything right next to the car, and further out only what
+  // happens ahead of the windscreen (a 140 degree view, 60 m). Walls are checked separately.
+  const PATROL_NEAR_SEE = 14, PATROL_FAR_SEE = 60, PATROL_HALF_FOV = 70 * Math.PI / 180;
+  function patrolViewCovers(copX, copZ, copYaw, tx, tz) {
+    const dx = tx - copX, dz = tz - copZ;
+    const d = Math.sqrt(dx * dx + dz * dz);
+    if (d <= PATROL_NEAR_SEE) return true;
+    if (d > PATROL_FAR_SEE) return false;
+    const fx = -Math.sin(copYaw || 0), fz = -Math.cos(copYaw || 0);
+    return (dx * fx + dz * fz) / d >= Math.cos(PATROL_HALF_FOV);
+  }
   // Police drive police cars: cruisers, with interceptors from three stars up.
   const POLICE_SPECS = ['sedan90', 'sedan90', 'coupeGT', 'sedan90', 'coupeGT'];
 
@@ -608,6 +619,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       seen: false
     };
 
+    const _patrolEye = { pos: { x: 0, y: 0, z: 0 } };
     const roadblockVis = scene ? buildRoadblockAndSpikeStrip() : null;
     if (roadblockVis && scene) scene.add(roadblockVis.root);
 
@@ -2362,6 +2374,28 @@ import { getLaneOffset } from '../world/open/roads.js';
       getHeatState: getHeatState,
       addHeat: addHeat,
       /** True when a police unit currently has the player in sight (crimes in front of a cop count). */
+      /** Can an officer in a car at (x, z) facing yaw see the player? View cone plus walls in between. */
+      patrolCanSee: function (x, z, yaw, playerSim, track) {
+        if (!playerSim || !playerSim.pos || !patrolViewCovers(x, z, yaw, playerSim.pos.x, playerSim.pos.z)) return false;
+        _patrolEye.pos.x = x; _patrolEye.pos.z = z;
+        return hasPoliceLOS(_patrolEye, playerSim, track || currentTrack);
+      },
+      /**
+       * A patrol car from ambient traffic joins the chase where it is: the unit that saw the crime
+       * is already on the scene instead of a new one arriving from 100+ m away.
+       */
+      addPoliceUnitAt: function (sp) {
+        if (!currentTrack || !sp || !Number.isFinite(sp.x)) return null;
+        const n = vehicles.length;
+        spawnOne(n, currentTrack, { x: sp.x, y: sp.y, z: sp.z, yaw: sp.yaw }, POLICE_SPECS[0]);
+        const e = vehicles[n];
+        if (!e) return null;
+        const v = Math.max(0, sp.speed || 0);
+        if (e.sim && e.sim.vel) { e.sim.vel.x = -Math.sin(sp.yaw) * v; e.sim.vel.z = -Math.cos(sp.yaw) * v; }
+        desiredCount = Math.max(desiredCount, vehicles.length);
+        if (e.visuals && e.visuals.setPoliceMode) e.visuals.setPoliceMode(mode === 'POLICE');
+        return e.sim;
+      },
       policeCanSee: function (playerSim, track) {
         if (mode !== 'POLICE' && !heat.retiring) return false;
         for (let i = 0; i < vehicles.length; i++) {
@@ -2393,7 +2427,8 @@ import { getLaneOffset } from '../world/open/roads.js';
     evadeSecondsForStars: evadeSecondsForStars,
     searchRadiusForStars: searchRadiusForStars,
     HEAT_PER_STAR: HEAT_PER_STAR,
-    rayHitsCollider: rayHitsCollider
+    rayHitsCollider: rayHitsCollider,
+    patrolViewCovers: patrolViewCovers
   };
 })();
 

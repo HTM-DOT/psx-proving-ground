@@ -3029,9 +3029,19 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
       return customBodyColor;
     }
 
-    function setPoliceMode(enabled) {
+    // quiet: a patrol car on its rounds, in police colours with the lightbar dark
+    let policeQuiet = false;
+    function setPoliceMode(enabled, quiet) {
+      const nextQuiet = Boolean(enabled) && Boolean(quiet);
+      if (policeMode === Boolean(enabled) && policeQuiet === nextQuiet) return;
       policeMode = Boolean(enabled);
+      policeQuiet = nextQuiet;
       policeBarGroup.visible = policeMode;
+      if (policeQuiet) {
+        pBarRedMat.emissiveIntensity = 0.12;
+        pBarBlueMat.emissiveIntensity = 0.12;
+        pBarWhiteMat.emissiveIntensity = 0.12;
+      }
       applyCurrentPaint();
     }
 
@@ -3798,7 +3808,7 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
       }
 
       // Police roof lightbar strobe animation
-      if (policeMode && policeBarGroup.visible) {
+      if (policeMode && !policeQuiet && policeBarGroup.visible) {
         policeFlashT += Math.min(0.05, dt || 0.016);
         const phase = (policeFlashT * 3.8) % 1.0;
         const redOn = (phase < 0.22) || (phase >= 0.30 && phase < 0.46);

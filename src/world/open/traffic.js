@@ -22,6 +22,10 @@ const SHAPES = [
 const HIT_DAMAGE_COOLDOWN = 0.35;
 const SHAPE_WEIGHTS = [0.42, 0.26, 0.16, 0.16];
 const DEADLOCK_TIMEOUT = 6.0;
+// GTA-style patrol: a few police cruisers drive around in ordinary traffic. They stop at lights like
+// everyone else, and main.js hands one to the police fleet when its officers see a crime.
+const MAX_PATROL_CARS = 2;
+const POLICE_PAINT = 0xe8edf2;
 const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a8f96, 0x6b2d5c];
 // Cars appear at least SPAWN_MIN m away in front of the camera, but as close as SPAWN_BEHIND
 // behind it (out of view), and SPAWN_FILL out of view while the pool is refilling after a
@@ -1496,6 +1500,13 @@ export function createTraffic(region, scene, opts) {
         plannedNextEdgeId: -1, plannedNextDir: 1, plannedNextLane: 0,
         _cellKey: -1, _laneKey: -1, _prevLaneKey: -1,
       };
+      // about one new car in four becomes a patrol cruiser while fewer than two are about
+      // (a hash of the id, so the traffic random sequence stays the same)
+      if (e.kind !== 'dirt' && ((Math.imul(nextId, 2654435761) >>> 0) % 4) === 1) {
+        let nPol = 0;
+        for (let i = 0; i < cars.length; i++) if (cars[i].police) nPol++;
+        if (nPol < MAX_PATROL_CARS) { c.police = true; c.shape = 0; c.color = POLICE_PAINT; }
+      }
       sampleSlope(c, _slopeRes);
       c.gy = _slopeRes.gy;
       c.pitch = _slopeRes.pitch;
@@ -2765,6 +2776,7 @@ export function createTraffic(region, scene, opts) {
         }
         p.car = c;
         if (p.vis.setPaintColor) p.vis.setPaintColor(c.color);
+        if (p.vis.setPoliceMode) p.vis.setPoliceMode(!!c.police, true);
         if (p.vis.setHeadlights) p.vis.setHeadlights(headlightsOn);
         if (typeof p.vis.setThermalVision === 'function') p.vis.setThermalVision(_thermalOn);
       }
@@ -3194,7 +3206,7 @@ export function createTraffic(region, scene, opts) {
           x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
           speed: c.speed, specKey: resolveNearSpecKey(c.shape), color: c.color,
           shape: c.shape, archetype: SHAPES[c.shape].name,
-          postCrashState: suggestedPostState, impactSeverity,
+          postCrashState: suggestedPostState, impactSeverity, police: !!c.police,
         });
         if (ok) {
           notifyCrash(c.x, c.z);
@@ -3403,6 +3415,7 @@ export function createTraffic(region, scene, opts) {
       archetype: SHAPES[c.shape].name,
       shape: c.shape,
       color: c.color,
+      police: !!c.police,
       x: c.x,
       y: Number.isFinite(c.gy) ? c.gy : 0,
       z: c.z,
@@ -3455,13 +3468,13 @@ export function createTraffic(region, scene, opts) {
         const sh = SHAPES[c.shape];
         let o = carsOutPool[i];
         if (!o) {
-          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL', turning: false };
+          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL', turning: false, police: false };
           carsOutPool[i] = o;
         }
         o.id = c.id; o.x = c.x; o.z = c.z; o.yaw = c.yaw; o.pitch = c.pitch; o.roll = c.roll;
         o.speed = c.speed; o.edgeId = c.edgeId; o.dir = c.dir; o.laneIndex = c.laneIndex;
         o.s = c.s; o.hx = sh.hx; o.hz = sh.hz;
-        o.specKey = resolveNearSpecKey(c.shape); o.archetype = sh.name; o.color = c.color;
+        o.specKey = resolveNearSpecKey(c.shape); o.archetype = sh.name; o.color = c.color; o.police = !!c.police;
         o.hazardOn = !!c.hazardOn; o.postCrashState = c.postCrashState;
         o.turning = !!c.turning;
         carsOutScratch[i] = o;

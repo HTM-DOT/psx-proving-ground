@@ -42,3 +42,25 @@ describe('ray against a rotated box', () => {
     expect(AIFleet.rayHitsCollider(0, 0, 0, 1, 10, box, 0)).toBe(-1);
   });
 });
+
+describe('what a patrol officer sees', () => {
+  // yaw 0 faces -z in this game
+  it('sees anything right beside the car, even behind it', () => {
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 0, 10)).toBe(true);
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 9, 0)).toBe(true);
+  });
+  it('sees ahead through the windscreen out to 60 m', () => {
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 0, -55)).toBe(true);
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 30, -30)).toBe(true);
+  });
+  it('misses what happens behind it or too far away', () => {
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 0, 30)).toBe(false);
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 40, 5)).toBe(false);
+    expect(AIFleet.patrolViewCovers(0, 0, 0, 0, -70)).toBe(false);
+  });
+  it('turns with the car', () => {
+    // facing +x (yaw -90 degrees): a point 40 m to +x is ahead, 40 m to -x is behind
+    expect(AIFleet.patrolViewCovers(0, 0, -Math.PI / 2, 40, 0)).toBe(true);
+    expect(AIFleet.patrolViewCovers(0, 0, -Math.PI / 2, -40, 0)).toBe(false);
+  });
+});

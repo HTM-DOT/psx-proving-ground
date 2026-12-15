@@ -878,7 +878,9 @@ import './game/survival_and_photomode.js';
     // police start from the scene of the crime).
     // A police car that drives into the player is not a new crime by the player.
     function rammedByPolice(p) {
-      if (!aiFleet || !p || !playerSim || !aiFleet.getMode || aiFleet.getMode() !== 'POLICE') return false;
+      if (!aiFleet || !p || !playerSim || !aiFleet.getMode) return false;
+      const onPatrol = typeof aiFleet.isPatrolling === 'function' && aiFleet.isPatrolling();
+      if (aiFleet.getMode() !== 'POLICE' && !onPatrol) return false;
       const sims = aiFleet.getAISims();
       const pSpd = hypot2(playerSim.vel.x, playerSim.vel.z);
       for (let i = 0; i < sims.length; i++) {
@@ -889,6 +891,26 @@ import './game/survival_and_photomode.js';
       return false;
     }
 
+    // A patrol cruiser in ordinary traffic whose officers can see the player right now, or null.
+    function trafficPatrolWitness() {
+      if (!traffic || typeof traffic.cars !== 'function' || !aiFleet || typeof aiFleet.patrolCanSee !== 'function' || !playerSim) return null;
+      const list = traffic.cars();
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c.police && aiFleet.patrolCanSee(c.x, c.z, c.yaw, playerSim, track)) return c;
+      }
+      return null;
+    }
+
+    // The patrol car leaves traffic and becomes a pursuit unit right where it is.
+    function trafficPatrolJoinsChase(id) {
+      if (!traffic || typeof traffic.consumeCarById !== 'function' || !aiFleet || typeof aiFleet.addPoliceUnitAt !== 'function') return false;
+      const got = traffic.consumeCarById(id);
+      if (!got || !got.ok) return false;
+      const y = track && track.sampleHeight ? track.sampleHeight(got.x, got.z) + 0.75 : (got.y || 0) + 0.75;
+      return !!aiFleet.addPoliceUnitAt({ x: got.x, y: y, z: got.z, yaw: got.yaw, speed: got.speed });
+    }
+
     function escalateIfWitnessedByPolice(points, reason) {
       if (!aiFleet || !playerSim) return;
       const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
@@ -896,7 +918,29 @@ import './game/survival_and_photomode.js';
       // things while hiding no longer resets the escape timer or adds stars out of nowhere
       const inSightNow = hs && hs.heatLevel > 0 && hs.seen;
       const seen = inSightNow || (typeof aiFleet.policeCanSee === 'function' && aiFleet.policeCanSee(playerSim, track));
-      if (seen) escalateHeat(points, reason);
+      if (seen) { escalateHeat(points, reason); return; }
+      // GTA-style: a patrol car driving by saw it. Its officers call it in and come after you.
+      const witness = trafficPatrolWitness();
+      if (witness) {
+        const id = witness.id;
+        escalateHeat(points, reason);
+        trafficPatrolJoinsChase(id);
+      }
+    }
+
+    // While you are wanted, patrol cars in traffic close by join the chase (one per frame, and not
+    // more than the wanted level calls for plus two).
+    function pullNearbyPatrolsIntoChase() {
+      if (!aiFleet || !traffic || !playerSim || typeof traffic.cars !== 'function') return;
+      const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
+      if (!hs || hs.heatLevel <= 0 || aiFleet.getCount() >= hs.heatLevel + 2) return;
+      const list = traffic.cars();
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c.police || hypot2(c.x - playerSim.pos.x, c.z - playerSim.pos.z) > 140) continue;
+        trafficPatrolJoinsChase(c.id);
+        return;
+      }
     }
 
     function handlePoliceDispatchEvent(rawEv) {
@@ -1604,6 +1648,13 @@ import './game/survival_and_photomode.js';
       const dist = hypot2(car.x - focusX, car.z - focusZ);
       const impactSpeed = typeof car.impactSeverity === 'number' ? car.impactSeverity * 18.0 : (car.speed || 0);
       if (impactSpeed < 6.5 && dist > 45) return false;
+      // ramming a patrol car is a crime the officers inside saw: they come straight after you
+      if (car.police && dist < 16 && impactSpeed >= 3.0 && aiFleet && typeof aiFleet.addPoliceUnitAt === 'function') {
+        _lastImpactHeatSec = simClockSec;
+        escalateHeat(70, 'assault_officer');
+        const y0 = track.sampleHeight(car.x, car.z) + 0.75;
+        if (aiFleet.addPoliceUnitAt({ x: car.x, y: y0, z: car.z, yaw: car.yaw, speed: car.speed })) return true;
+      }
       if (impactSpeed >= 10.0 && dist < 14 && (simClockSec - _lastImpactHeatSec) > 2.5) {
         _lastImpactHeatSec = simClockSec;
         escalateIfWitnessedByPolice(55, 'traffic_impact');
@@ -1624,6 +1675,7 @@ import './game/survival_and_photomode.js';
       }
       const vis = VM.buildVehicleVisuals(specKey, texFactory, {});
       if (vis.setPaintColor) vis.setPaintColor(car.color);
+      if (car.police && vis.setPoliceMode) vis.setPoliceMode(true, true);
       if (vis.setXRay) vis.setXRay(xrayEnabled);
       if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
       const isFlirActive = Boolean(thermalVisionEnabled || (crashCamThermal && crashCamThermal.isThermalActive && crashCamThermal.isThermalActive()));
@@ -3572,6 +3624,7 @@ import './game/survival_and_photomode.js';
       const aiSims = _aiSimsScratch;
       // A16/C04: Step player & AI without duplicate pair collision pass; resolveVehiclePairs runs once symmetrically below
       playerSim.step(simDt, controls, track, null);
+      if (aiFleet && !interior) pullNearbyPatrolsIntoChase();
       if (aiFleet && !interior) aiFleet.stepAll(simDt, playerSim, track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
       if (aiFleet && typeof aiFleet.consumeDispatchEvent === 'function') {
         const dispatchEv = aiFleet.consumeDispatchEvent();
@@ -4374,7 +4427,7 @@ import './game/survival_and_photomode.js';
         _minimapExtra.doors = _frameDoorsNear;
         _minimapExtra.interior = interior || interiorCtrl.getActiveWorldInterior() || null;
         _minimapExtra.traffic = (traffic && typeof traffic.cars === 'function') ? traffic.cars() : null;
-        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleet.getAISims) ? aiFleet.getAISims() : null;
+        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getAISims && (aiFleet.getMode() === 'POLICE' || (aiFleet.isPatrolling && aiFleet.isPatrolling()))) ? aiFleet.getAISims() : null;
         if (emsCol) { _emsMiniArr[0] = emsCol; _minimapExtra.ems = _emsMiniArr; }
         else { _minimapExtra.ems = _emptyArr; }
         if (activeCtrFrame) {
@@ -4835,6 +4888,8 @@ import './game/survival_and_photomode.js';
       get interior() { return interior; },
       get onFoot() { return onFoot; },
       get traffic() { return traffic; },
+      /** Test hook: a crime that counts only if police (a chasing unit or a patrol car) can see it. */
+      reportCrimeIfSeen: function (points, reason) { escalateIfWitnessedByPolice(points, reason); },
       get pedestrians() { return people; },
       get roofAccess() { return activeRoofAccess; },
       getClock: function () { return gameMinute; },
