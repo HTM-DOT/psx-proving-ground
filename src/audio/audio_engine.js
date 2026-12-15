@@ -219,11 +219,15 @@ import { clamp } from '../shared/math.js';
       this.ambNightGain = null;
       this.ambNightFilter = null;
 
-      // Interior jukebox state
+      // Interior jukebox state (G03: dedicated reused StereoPannerNode + world pose)
       this._jukeboxTimer = 0;
       this._jukeboxStopTimeout = 0;
       this._jukeboxGain = null;
       this._jukeboxLp = null;
+      this._jukeboxPanner = null;
+      this._jukeboxPos = null;
+      this._jukeboxPanner = null;
+      this._jukeboxPos = null;
       this._jukeboxTrackIdx = -1;
       this._jukeboxStep = 0;
       this._noiseLoopIdx = 0;
@@ -1527,10 +1531,71 @@ import { clamp } from '../shared/math.js';
         try { this._jukeboxLp.disconnect(); } catch (_) {}
         this._jukeboxLp = null;
       }
+      if (this._jukeboxPanner) {
+        try { this._jukeboxPanner.disconnect(); } catch (_) {}
+        this._jukeboxPanner = null;
+      }
     }
 
-    playJukeboxTrack(idx, active) {
-      const wantActive = active !== undefined ? Boolean(active) : true;
+    /**
+     * G03: Per-frame 3D spatial attenuation, stereo panning, and indoor/outdoor LPF
+     * for the active interior jukebox (zero per-frame allocations).
+     * @param {{ x: number, y?: number, z: number } | null} jukeboxPos
+     * @param {number} [indoorBlend=1.0]
+     */
+    updateJukeboxSpatial(jukeboxPos, indoorBlend = 1.0) {
+      if (!this.unlocked || !this.ctx || !this._jukeboxGain || !this._jukeboxLp || this._jukeboxTrackIdx < 0) return;
+      const pos = jukeboxPos || this._jukeboxPos;
+      if (!pos || typeof pos.x !== 'number') return;
+
+      const dx = pos.x - this._listener.x;
+      const dy = (typeof pos.y === 'number' ? pos.y : this._listener.y) - this._listener.y;
+      const dz = (pos.z || 0) - this._listener.z;
+      const dist = Math.hypot(dx, dy, dz);
+
+      const yaw = this._listener.yaw || 0;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const pan = dist > 0.05 ? clamp((dx * rightX + dz * rightZ) / dist, -1, 1) : 0;
+
+      // Audible up to 26 m, loudest inside < 8 m, smooth quadratic rolloff beyond 8 m
+      let distAtten = 0;
+      if (dist <= 8.0) {
+        distAtten = 1.0;
+      } else if (dist < 26.0) {
+        const u = (dist - 8.0) / 18.0;
+        distAtten = (1.0 - u) * (1.0 - u);
+      }
+
+      // Smooth S-curve across indoorBlend: ~750 Hz muffled outdoors (< 0.5), ~4800 Hz crisp indoors (>= 0.5)
+      const b = clamp(Number.isFinite(indoorBlend) ? indoorBlend : 1.0, 0, 1);
+      const s = b * b * (3 - 2 * b);
+      const s2 = s * s * (3 - 2 * s);
+      const lpHz = 750 + (4800 - 750) * s2;
+      const wallAtten = 0.45 + 0.55 * s2;
+
+      const targetGain = this.muted ? 0.0001 : Math.max(0.0001, 0.11 * distAtten * wallAtten);
+      const t = this.ctx.currentTime;
+      this._jukeboxGain.gain.setTargetAtTime(targetGain, t, 0.05);
+      this._jukeboxLp.frequency.setTargetAtTime(lpHz, t, 0.05);
+      if (this._jukeboxPanner) {
+        this._jukeboxPanner.pan.setTargetAtTime(pan, t, 0.04);
+      }
+    }
+
+    playJukeboxTrack(idx, posOrActive, posArg) {
+      let wantActive = true;
+      let pos = null;
+      if (typeof posOrActive === 'boolean') {
+        wantActive = posOrActive;
+        if (posArg && typeof posArg === 'object' && typeof posArg.x === 'number') pos = posArg;
+      } else if (posOrActive && typeof posOrActive === 'object' && typeof posOrActive.x === 'number') {
+        wantActive = true;
+        pos = posOrActive;
+      } else if (posOrActive === null || idx === null || (typeof idx === 'number' && idx < 0)) {
+        wantActive = false;
+      }
+
       if (wantActive && this.paused) return;
       if (!wantActive) {
         if (this._jukeboxTimer) {
@@ -1538,6 +1603,7 @@ import { clamp } from '../shared/math.js';
           this._jukeboxTimer = 0;
         }
         this._jukeboxTrackIdx = -1;
+        this._jukeboxPos = null;
         if (this._jukeboxStopTimeout) {
           clearTimeout(this._jukeboxStopTimeout);
           this._jukeboxStopTimeout = 0;
@@ -1555,9 +1621,19 @@ import { clamp } from '../shared/math.js';
         return;
       }
 
+      if (pos) {
+        if (!this._jukeboxPos) this._jukeboxPos = { x: 0, y: 0, z: 0 };
+        this._jukeboxPos.x = pos.x || 0;
+        this._jukeboxPos.y = typeof pos.y === 'number' ? pos.y : 0;
+        this._jukeboxPos.z = pos.z || 0;
+      }
+
       if (!this.unlocked || !this.ctx) return;
       const trackIdx = Math.abs(idx | 0) % JUKEBOX_TRACKS.length;
-      if (this._jukeboxTimer && this._jukeboxTrackIdx === trackIdx) return;
+      if (this._jukeboxTimer && this._jukeboxTrackIdx === trackIdx) {
+        if (this._jukeboxPos) this.updateJukeboxSpatial(this._jukeboxPos, this.indoorBlend);
+        return;
+      }
 
       if (this._jukeboxStopTimeout) {
         clearTimeout(this._jukeboxStopTimeout);
@@ -1568,17 +1644,28 @@ import { clamp } from '../shared/math.js';
         this._jukeboxTimer = 0;
       }
 
-      // B40: Disconnect & clear previous _jukeboxLp when switching tracks
+      // B40 / G03: Disconnect & clear previous jukebox nodes when switching tracks
       this._disconnectJukeboxNodes();
 
       this._jukeboxGain = this.ctx.createGain();
       this._jukeboxGain.gain.value = 0.09;
       const warmLp = this.ctx.createBiquadFilter();
       warmLp.type = 'lowpass';
-      warmLp.frequency.value = 2400;
+      warmLp.frequency.value = this.indoorBlend >= 0.5 ? 4800 : 750;
+      warmLp.Q.value = 0.8;
       this._jukeboxLp = warmLp;
       this._jukeboxGain.connect(warmLp);
-      warmLp.connect(this.indoorBus || this.compressor);
+
+      const dest = this.indoorBus || this.compressor;
+      if (typeof this.ctx.createStereoPanner === 'function') {
+        const panner = this.ctx.createStereoPanner();
+        panner.pan.value = 0;
+        this._jukeboxPanner = panner;
+        warmLp.connect(panner);
+        panner.connect(dest);
+      } else {
+        warmLp.connect(dest);
+      }
 
       this._jukeboxTrackIdx = trackIdx;
       this._jukeboxStep = 0;
@@ -1622,6 +1709,9 @@ import { clamp } from '../shared/math.js';
         }
       };
 
+      if (this._jukeboxPos) {
+        this.updateJukeboxSpatial(this._jukeboxPos, this.indoorBlend);
+      }
       playStep();
       this._jukeboxTimer = setInterval(playStep, tr.stepMs);
     }
@@ -2101,7 +2191,7 @@ import { clamp } from '../shared/math.js';
         this.indoorBus, this.indoorDryGain, this.indoorReverbSend,
         this.indoorReverbBus, this.indoorReverbReturn,
         this.engPanner, this.firePanner, this.tornadoPanner,
-        this.compressor, this.master, this._jukeboxGain, this._jukeboxLp, this.sirenPanner
+        this.compressor, this.master, this._jukeboxGain, this._jukeboxLp, this._jukeboxPanner, this.sirenPanner
       ];
       for (let i = 0; i < nodes.length; i++) {
         if (nodes[i]) {

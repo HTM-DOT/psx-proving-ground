@@ -311,6 +311,17 @@ export function generateNoticeContracts(seed = 1, count = 3) {
   return out;
 }
 
+const RETRO_PAINT_PALETTE = [
+  0xc42b2b, // Crimson Red
+  0x1e4a8c, // Midnight Cobalt
+  0xe6b822, // Canary Rally Yellow
+  0x22683b, // Racing Emerald
+  0x9aa4b0, // Gunmetal Silver
+  0x1e2228, // Jet Obsidian
+  0xd95f1e, // Sunset Orange
+  0xe6e4dc, // Pearl White
+];
+
 export class PlayerEconomy {
   constructor(initial = {}) {
     this.cash = typeof initial.cash === 'number' && Number.isFinite(initial.cash) ? initial.cash : 150;
@@ -319,6 +330,9 @@ export class PlayerEconomy {
     this.atmWithdrawn = typeof initial.atmWithdrawn === 'number' && Number.isFinite(initial.atmWithdrawn) ? Math.max(0, initial.atmWithdrawn) : 0;
     this.items = Array.isArray(initial.items) ? initial.items.slice(0, this.maxSlots) : [];
     this.contracts = Array.isArray(initial.contracts) ? initial.contracts.slice() : [];
+    this.completedContracts = typeof initial.completedContracts === 'number' && Number.isFinite(initial.completedContracts)
+      ? Math.max(0, Math.floor(initial.completedContracts))
+      : 0;
   }
 
   addCash(amount) {
@@ -371,14 +385,119 @@ export class PlayerEconomy {
     return { ok: true, item: entry, slot: this.items.length - 1, cash: this.cash };
   }
 
-  useItem(slotIndex, ctx = {}) {
+  useItem(slotOrId, ctx = {}) {
+    let slotIndex = -1;
+    if (typeof slotOrId === 'number') {
+      slotIndex = slotOrId;
+    } else if (typeof slotOrId === 'string') {
+      slotIndex = this.items.findIndex((it) => it && it.id === slotOrId);
+    }
     if (slotIndex < 0 || slotIndex >= this.items.length) {
-      return { ok: false, reason: 'EMPTY_SLOT' };
+      return {
+        ok: false,
+        reason: 'EMPTY_SLOT',
+        itemId: typeof slotOrId === 'string' ? slotOrId : null,
+        name: '',
+        effect: null,
+        message: 'EMPTY SLOT',
+      };
     }
     const item = this.items[slotIndex];
-    if (!item) return { ok: false, reason: 'EMPTY_SLOT' };
+    if (!item) {
+      return { ok: false, reason: 'EMPTY_SLOT', itemId: null, name: '', effect: null, message: 'EMPTY SLOT' };
+    }
+
+    const onFoot = ctx && ctx.onFoot ? ctx.onFoot : null;
+    const onFootState = onFoot && onFoot.state ? onFoot.state : null;
+    const playerSim = ctx && ctx.playerSim ? ctx.playerSim : null;
+    const heatCtrl = ctx && ctx.heatCtrl ? ctx.heatCtrl : null;
+    const audio = ctx && ctx.audio ? ctx.audio : null;
+
     let applied = false;
-    if (item.effect === 'heal' && typeof ctx.onHeal === 'function') {
+    let message = `USED ${item.name}`;
+
+    if (item.id === 'coffee') {
+      if (onFootState) {
+        onFootState.stamina = 1.0;
+        onFootState.sprintBoostTimer = 15;
+        applied = true;
+        message = `${item.name} — STAMINA FULL & 15S SPRINT BOOST`;
+      } else if (typeof ctx.onStamina === 'function') {
+        applied = ctx.onStamina(item.amount) !== false;
+      }
+    } else if (item.id === 'snack') {
+      if (onFootState) {
+        const maxHp = typeof onFootState.maxHp === 'number' ? onFootState.maxHp : 100;
+        const hp = typeof onFootState.hp === 'number' ? onFootState.hp : maxHp;
+        onFootState.hp = Math.min(maxHp, hp + 35);
+        applied = true;
+        message = `${item.name} — +35 HP`;
+      } else if (typeof ctx.onHeal === 'function') {
+        applied = ctx.onHeal(item.amount) !== false;
+      }
+    } else if (item.id === 'energy') {
+      if (onFootState) {
+        onFootState.stamina = 1.0;
+        onFootState.sprintBoostTimer = 20;
+        applied = true;
+        message = `${item.name} — STAMINA FULL & 20S SPRINT BOOST`;
+      } else if (typeof ctx.onStamina === 'function') {
+        applied = ctx.onStamina(item.amount) !== false;
+      }
+    } else if (item.id === 'medkit') {
+      if (onFootState) {
+        const maxHp = typeof onFootState.maxHp === 'number' ? onFootState.maxHp : 100;
+        onFootState.hp = maxHp;
+        applied = true;
+        message = `${item.name} — FULL HEALTH RESTORED`;
+      } else if (typeof ctx.onHeal === 'function') {
+        applied = ctx.onHeal(item.amount) !== false;
+      }
+    } else if (item.id === 'repair_kit') {
+      if (playerSim && typeof playerSim.repairFull === 'function') {
+        playerSim.repairFull();
+        applied = true;
+        message = `${item.name} — VEHICLE FULLY REPAIRED`;
+      } else if (typeof ctx.onRepair === 'function') {
+        applied = ctx.onRepair(item.amount) !== false;
+      }
+    } else if (item.id === 'paint_can') {
+      if (playerSim) {
+        const upgrades = playerSim.garageUpgrades || (playerSim.garageUpgrades = { engine: 0, grip: 0, armor: 0, paintIdx: 0 });
+        const nextIdx = ((upgrades.paintIdx || 0) + 1) % RETRO_PAINT_PALETTE.length;
+        upgrades.paintIdx = nextIdx;
+        const paintHex = RETRO_PAINT_PALETTE[nextIdx];
+        playerSim.paintHex = paintHex;
+        if (typeof playerSim.applyTuning === 'function') {
+          playerSim.applyTuning({ paintHex });
+        }
+        if (playerSim.vis && typeof playerSim.vis.setBodyColor === 'function') {
+          playerSim.vis.setBodyColor(paintHex);
+        } else if (playerSim.vis && typeof playerSim.vis.setPaintColor === 'function') {
+          playerSim.vis.setPaintColor(paintHex);
+        }
+        let heatReduced = false;
+        if (heatCtrl) {
+          const curLvl = typeof heatCtrl.getHeatState === 'function'
+            ? ((heatCtrl.getHeatState() && heatCtrl.getHeatState().heatLevel) || 0)
+            : (typeof heatCtrl.heatLevel === 'number' ? heatCtrl.heatLevel : 0);
+          const nextLvl = Math.max(0, curLvl - 1);
+          if (typeof heatCtrl.setHeatLevel === 'function') {
+            heatCtrl.setHeatLevel(nextLvl, playerSim);
+            heatReduced = curLvl > 0;
+          } else if ('heatLevel' in heatCtrl) {
+            heatCtrl.heatLevel = nextLvl;
+            heatReduced = curLvl > 0;
+          }
+        }
+        applied = true;
+        message = heatReduced
+          ? `${item.name} — FRESH PAINT & HEAT -1`
+          : `${item.name} — FRESH RETRO PAINT APPLIED`;
+      } else if (typeof ctx.onPaint === 'function') {
+        applied = ctx.onPaint(item.amount) !== false;
+      }
+    } else if (item.effect === 'heal' && typeof ctx.onHeal === 'function') {
       applied = ctx.onHeal(item.amount) !== false;
     } else if ((item.effect === 'stamina' || item.effect === 'stamina_boost') && typeof ctx.onStamina === 'function') {
       applied = ctx.onStamina(item.amount) !== false;
@@ -387,33 +506,117 @@ export class PlayerEconomy {
     } else if (item.effect === 'paint' && typeof ctx.onPaint === 'function') {
       applied = ctx.onPaint(item.amount) !== false;
     }
+
     if (!applied) {
-      return { ok: false, reason: 'CANNOT_USE', effect: item.effect, item, message: `CANNOT USE ${item.name} RIGHT NOW` };
+      return {
+        ok: false,
+        reason: 'CANNOT_USE',
+        itemId: item.id,
+        name: item.name,
+        effect: item.effect,
+        item,
+        message: `CANNOT USE ${item.name} RIGHT NOW`,
+      };
+    }
+
+    if (audio) {
+      if ((item.id === 'repair_kit' || item.id === 'paint_can') && typeof audio.playGarageService === 'function') {
+        audio.playGarageService(item.id === 'repair_kit' ? 'repair' : 'respray');
+      } else if (typeof audio.playAlertCue === 'function') {
+        audio.playAlertCue('ui_click');
+      } else if (typeof audio.playDoorFoley === 'function') {
+        audio.playDoorFoley('shop_door');
+      }
     }
 
     item.qty = (item.qty || 1) - 1;
     if (item.qty <= 0) this.items.splice(slotIndex, 1);
-    return { ok: true, effect: item.effect, amount: item.amount, item, message: `USED ${item.name}` };
+    return {
+      ok: true,
+      itemId: item.id,
+      name: item.name,
+      effect: item.effect,
+      amount: item.amount,
+      item,
+      message,
+    };
   }
 
-  acceptContract(contract) {
-    if (!contract || !contract.id) return { ok: false, reason: 'INVALID_CONTRACT' };
-    if (this.contracts.some((c) => c.id === contract.id && c.status === 'active')) {
-      return { ok: false, reason: 'ALREADY_ACTIVE' };
+  getActiveContract() {
+    for (let i = 0; i < this.contracts.length; i++) {
+      if (this.contracts[i] && this.contracts[i].status === 'active') {
+        return this.contracts[i];
+      }
     }
-    const activeCount = this.contracts.filter((c) => c.status === 'active').length;
-    if (activeCount >= 3) return { ok: false, reason: 'MAX_CONTRACTS' };
-    const copy = { ...contract, status: 'active' };
+    return null;
+  }
+
+  acceptContract(contract, targetInfo = {}) {
+    if (!contract || !contract.id) return { ok: false, reason: 'INVALID_CONTRACT' };
+    const existing = this.getActiveContract();
+    if (existing && existing.id === contract.id) {
+      return { ok: false, reason: 'ALREADY_ACTIVE', contract: existing };
+    }
+    // Keep at most 1 active tracked contract
+    for (let i = 0; i < this.contracts.length; i++) {
+      if (this.contracts[i] && this.contracts[i].status === 'active') {
+        this.contracts[i].status = 'abandoned';
+      }
+    }
+    const tInfo = targetInfo && typeof targetInfo === 'object' ? targetInfo : {};
+    const targetX = typeof tInfo.targetX === 'number'
+      ? tInfo.targetX
+      : (typeof tInfo.x === 'number' ? tInfo.x : (typeof contract.targetX === 'number' ? contract.targetX : 0));
+    const targetZ = typeof tInfo.targetZ === 'number'
+      ? tInfo.targetZ
+      : (typeof tInfo.z === 'number' ? tInfo.z : (typeof contract.targetZ === 'number' ? contract.targetZ : 0));
+    const targetLabel = tInfo.targetLabel || tInfo.label || contract.targetLabel || 'DROP ZONE';
+    const startedAt = typeof tInfo.startedAt === 'number' ? tInfo.startedAt : Date.now();
+    const timeLimitSec = typeof tInfo.timeLimitSec === 'number' && tInfo.timeLimitSec > 0
+      ? tInfo.timeLimitSec
+      : (typeof contract.timeLimitSec === 'number' && contract.timeLimitSec > 0 ? contract.timeLimitSec : 150);
+
+    const copy = {
+      ...contract,
+      status: 'active',
+      targetX,
+      targetZ,
+      targetLabel,
+      startedAt,
+      timeLimitSec,
+      elapsedSec: 0,
+    };
     this.contracts.push(copy);
     return { ok: true, contract: copy };
+  }
+
+  completeActiveContract() {
+    const c = this.getActiveContract();
+    if (!c) {
+      return { ok: false, reason: 'NO_ACTIVE_CONTRACT', title: '', reward: 0, cash: this.cash };
+    }
+    c.status = 'completed';
+    const reward = c.reward || 0;
+    this.addCash(reward);
+    this.completedContracts = (this.completedContracts || 0) + 1;
+    return {
+      ok: true,
+      title: c.title || 'CONTRACT',
+      reward,
+      cash: this.cash,
+      contract: c,
+      completedContracts: this.completedContracts,
+    };
   }
 
   completeContract(contractId) {
     const c = this.contracts.find((it) => it.id === contractId && it.status === 'active');
     if (!c) return { ok: false, reason: 'NOT_FOUND' };
     c.status = 'completed';
-    this.addCash(c.reward || 0);
-    return { ok: true, contract: c, reward: c.reward || 0, cash: this.cash };
+    const reward = c.reward || 0;
+    this.addCash(reward);
+    this.completedContracts = (this.completedContracts || 0) + 1;
+    return { ok: true, title: c.title || 'CONTRACT', contract: c, reward, cash: this.cash, completedContracts: this.completedContracts };
   }
 
   abandonContract(contractId) {
@@ -424,7 +627,12 @@ export class PlayerEconomy {
   }
 
   serialize() {
-    return { cash: this.cash, items: this.items.map((i) => ({ ...i })), contracts: this.contracts.map((c) => ({ ...c })) };
+    return {
+      cash: this.cash,
+      items: this.items.map((i) => ({ ...i })),
+      contracts: this.contracts.map((c) => ({ ...c })),
+      completedContracts: this.completedContracts,
+    };
   }
 }
 

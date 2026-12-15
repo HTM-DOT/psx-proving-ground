@@ -281,6 +281,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     onFoot: false, carX: 0, carZ: 0, hasCar: false,
     doors: null, interior: null,
     traffic: null, police: null, ems: null, entities: null,
+    contractTarget: null,
   };
   const _ptScratch = { u: 0, v: 0 };
   let lastStaticMs = -1;
@@ -294,6 +295,10 @@ export function createMinimap(region, hudRoot, opts = {}) {
   const _currEntCoords = new Float32Array(MAX_TRACKED_ENTS * 2);
   let _prevEntCount = -1;
   let _prevFlashBit = -1;
+  let _prevContractActive = false;
+  let _prevContractX = NaN;
+  let _prevContractZ = NaN;
+  let _prevContractPulse = -1;
 
   function resolveInterior(extra) {
     if (extra && extra.interior !== undefined) return extra.interior;
@@ -635,16 +640,168 @@ export function createMinimap(region, hudRoot, opts = {}) {
     }
   }
 
+  /** G06: Pulsing golden/cyan PSX contract target diamond + ring. */
+  function drawContractDiamond(ctx, x, y, r, nowMs) {
+    const pulse = 0.5 + 0.5 * Math.sin((nowMs || 0) * 0.0085);
+    const ringR = r * (1.35 + pulse * 0.7);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, ringR, 0, Math.PI * 2);
+    ctx.lineWidth = Math.max(2.5, r * 0.45);
+    ctx.strokeStyle = 'rgba(9, 11, 13, 0.78)';
+    ctx.stroke();
+    ctx.lineWidth = Math.max(1.4, r * 0.24);
+    ctx.strokeStyle = pulse > 0.5 ? '#58f0ff' : '#ffd23f';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.lineTo(x + r, y);
+    ctx.lineTo(x, y + r);
+    ctx.lineTo(x - r, y);
+    ctx.closePath();
+    ctx.fillStyle = '#ffd23f';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.8, r * 0.28);
+    ctx.strokeStyle = '#090b0d';
+    ctx.stroke();
+
+    const ir = r * 0.42;
+    ctx.beginPath();
+    ctx.moveTo(x, y - ir);
+    ctx.lineTo(x + ir, y);
+    ctx.lineTo(x, y + ir);
+    ctx.lineTo(x - ir, y);
+    ctx.closePath();
+    ctx.fillStyle = pulse > 0.45 ? '#58f0ff' : '#fff5c0';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** G06: Crisp directional chevron clamped to the circular minimap rim. */
+  function drawContractEdgeChevron(ctx, R, ang, W, nowMs) {
+    const pulse = 0.5 + 0.5 * Math.sin((nowMs || 0) * 0.0085);
+    const edgeR = R - Math.max(9, Math.round(W * 0.068));
+    const ex = R + Math.cos(ang) * edgeR;
+    const ey = R + Math.sin(ang) * edgeR;
+    const s = Math.max(6, Math.round(W * 0.052)) * (0.94 + pulse * 0.14);
+
+    ctx.save();
+    ctx.translate(ex, ey);
+    ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(s, 0);
+    ctx.lineTo(-s * 0.75, -s * 0.78);
+    ctx.lineTo(-s * 0.26, 0);
+    ctx.lineTo(-s * 0.75, s * 0.78);
+    ctx.closePath();
+    ctx.fillStyle = pulse > 0.5 ? '#ffd23f' : '#58f0ff';
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, W * 0.012);
+    ctx.lineJoin = 'miter';
+    ctx.strokeStyle = '#090b0d';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(s * 0.55, 0);
+    ctx.lineTo(-s * 0.22, -s * 0.34);
+    ctx.lineTo(-s * 0.02, 0);
+    ctx.lineTo(-s * 0.22, s * 0.34);
+    ctx.closePath();
+    ctx.fillStyle = pulse > 0.5 ? '#58f0ff' : '#fff5c0';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  /** G06: Draw contract target inside circular minimap or directional rim chevron when out of view. */
+  function drawContractOverlayOnMinimap(ctx, W, yaw, nowMs) {
+    const ct = last.contractTarget;
+    if (!ct) return;
+    const R = Math.round(W / 2);
+    const k = W / view;
+    worldToMapInto(ct.x, ct.z, MAP_PX, _ptScratch);
+    const dx = (_ptScratch.u - tilePu) * (k / artPerM);
+    const dz = (_ptScratch.v - tilePv) * (k / artPerM);
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const rx = dx * cosY - dz * sinY;
+    const ry = dx * sinY + dz * cosY;
+    const distPx = Math.hypot(rx, ry);
+    const rimR = R - Math.max(12, Math.round(W * 0.095));
+
+    if (distPx <= rimR) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(R, R, R - 2, 0, Math.PI * 2);
+      ctx.clip();
+      drawContractDiamond(ctx, R + rx, R + ry, Math.max(5, Math.round(W * 0.042)), nowMs);
+      ctx.restore();
+    } else {
+      drawContractEdgeChevron(ctx, R, Math.atan2(ry, rx), W, nowMs);
+    }
+  }
+
   function drawFull(nowMs) {
     if (last.interior) {
       drawInteriorFloorplan(fctx, MAP_PX, last.interior, last.x, last.z, last.yaw, false);
       return;
     }
+    const ts = nowMs || (typeof performance !== 'undefined' ? performance.now() : Date.now());
     fctx.drawImage(fullArt, 0, 0);
-    drawDynamicEntities(fctx, 1.0, nowMs || (typeof performance !== 'undefined' ? performance.now() : Date.now()), false);
+    drawDynamicEntities(fctx, 1.0, ts, false);
+
     worldToMapInto(last.x, last.z, MAP_PX, _ptScratch);
+    const pu = _ptScratch.u;
+    const pv = _ptScratch.v;
+
+    // G06: Subtle dashed GPS guide line + pulsing waypoint on full-screen map
+    if (last.contractTarget) {
+      const ct = last.contractTarget;
+      worldToMapInto(ct.x, ct.z, MAP_PX, _ptScratch);
+      const tu = _ptScratch.u;
+      const tv = _ptScratch.v;
+
+      fctx.save();
+      fctx.setLineDash([7, 5]);
+      fctx.lineDashOffset = -(ts * 0.02);
+      fctx.lineCap = 'round';
+      fctx.lineWidth = 3.2;
+      fctx.strokeStyle = 'rgba(9, 11, 13, 0.72)';
+      fctx.beginPath();
+      fctx.moveTo(pu, pv);
+      fctx.lineTo(tu, tv);
+      fctx.stroke();
+
+      fctx.lineWidth = 1.8;
+      fctx.strokeStyle = 'rgba(88, 240, 255, 0.88)';
+      fctx.beginPath();
+      fctx.moveTo(pu, pv);
+      fctx.lineTo(tu, tv);
+      fctx.stroke();
+      fctx.restore();
+
+      drawContractDiamond(fctx, tu, tv, 7.5, ts);
+
+      if (ct.label) {
+        const lbl = String(ct.label).toUpperCase().slice(0, 22);
+        const lx = Math.max(36, Math.min(MAP_PX - 36, Math.round(tu)));
+        const ly = tv > 26 ? Math.round(tv - 18) : Math.round(tv + 18);
+        fctx.save();
+        fctx.font = 'bold 10px "Courier New", monospace';
+        fctx.textAlign = 'center';
+        fctx.textBaseline = 'middle';
+        fctx.lineWidth = 3;
+        fctx.lineJoin = 'round';
+        fctx.strokeStyle = '#090b0d';
+        fctx.strokeText(lbl, lx, ly);
+        fctx.fillStyle = '#ffd23f';
+        fctx.fillText(lbl, lx, ly);
+        fctx.restore();
+      }
+    }
+
     fctx.save();
-    fctx.translate(_ptScratch.u, _ptScratch.v);
+    fctx.translate(pu, pv);
     fctx.rotate(-last.yaw);
     arrow(fctx, 0, 0, 10);
     fctx.restore();
@@ -707,6 +864,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     mctx.beginPath();
     mctx.arc(R, R, R - 2, 0, Math.PI * 2);
     mctx.stroke();
+    drawContractOverlayOnMinimap(mctx, W, yaw, nowMs);
   }
 
   function isHudHidden() {
@@ -717,7 +875,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
 
   /**
    * @param {number} x @param {number} z @param {number} yaw
-   * @param {{ onFoot?: boolean, carX?: number, carZ?: number, hasCar?: boolean, doors?: any[], interior?: any, traffic?: any[], cars?: any[], police?: any[], ems?: any[], entities?: any[] }} [extra]
+   * @param {{ onFoot?: boolean, carX?: number, carZ?: number, hasCar?: boolean, doors?: any[], interior?: any, traffic?: any[], cars?: any[], police?: any[], ems?: any[], entities?: any[], contractTarget?: { x: number, z: number, label?: string } | null }} [extra]
    */
   function update(x, z, yaw, extra) {
     last.x = x; last.z = z; last.yaw = yaw;
@@ -733,6 +891,8 @@ export function createMinimap(region, hudRoot, opts = {}) {
     last.police = extra ? (extra.police || null) : null;
     last.ems = extra ? (extra.ems || extra.ambulance || null) : null;
     last.entities = extra ? (extra.entities || extra.targets || extra.ai || null) : null;
+    const rawCt = extra && extra.contractTarget;
+    last.contractTarget = (rawCt && Number.isFinite(rawCt.x) && Number.isFinite(rawCt.z)) ? rawCt : null;
 
     const fullOpen = !full.classList.contains('fm-hidden');
     if (isHudHidden() && !fullOpen) return;
@@ -814,7 +974,16 @@ export function createMinimap(region, hudRoot, opts = {}) {
       collectList(last.entities, false);
 
       const flashBit = hasFlashing ? (((now / 220) | 0) & 1) : 0;
-      let entitiesMoved = staticUpdated || currCount !== _prevEntCount || (hasFlashing && flashBit !== _prevFlashBit);
+      const hasContract = !!last.contractTarget;
+      const contractPulse = hasContract ? (((now / 120) | 0) & 15) : -1;
+      const contractChanged =
+        hasContract !== _prevContractActive ||
+        (hasContract && (
+          last.contractTarget.x !== _prevContractX ||
+          last.contractTarget.z !== _prevContractZ ||
+          contractPulse !== _prevContractPulse
+        ));
+      let entitiesMoved = staticUpdated || currCount !== _prevEntCount || (hasFlashing && flashBit !== _prevFlashBit) || contractChanged;
       if (!entitiesMoved) {
         for (let i = 0; i < currCount; i++) {
           const dx = _currEntCoords[i * 2] - _prevEntCoords[i * 2];
@@ -830,6 +999,10 @@ export function createMinimap(region, hudRoot, opts = {}) {
         lastEntityMs = now;
         _prevEntCount = currCount;
         _prevFlashBit = flashBit;
+        _prevContractActive = hasContract;
+        _prevContractX = hasContract ? last.contractTarget.x : NaN;
+        _prevContractZ = hasContract ? last.contractTarget.z : NaN;
+        _prevContractPulse = contractPulse;
         for (let i = 0; i < currCount * 2; i++) _prevEntCoords[i] = _currEntCoords[i];
         compositeMinimap(lastDrawnYaw, W, now);
         if (fullOpen) drawFull(now);

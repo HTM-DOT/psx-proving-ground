@@ -16,10 +16,17 @@ const CANVAS_H = 44;
 
 export const BUBBLE_PRIORITY = {
   chat: 0,
+  time_morning: 0,
+  time_midday: 0,
+  time_evening: 0,
+  time_night: 0,
   rain: 0,
   rain_heavy: 1,
   greeting: 1,
   shop: 1,
+  encounter_busker: 1,
+  encounter_phone: 1,
+  encounter_breakdown: 1,
   player_burnout_cheer: 1,
   player_burnout_cough: 1,
   player_smoking: 2,
@@ -93,6 +100,9 @@ const LINES = {
     player_smoking: ['TÁ FUMANDO!', 'SEU CARRO TÁ FUMANDO!', 'OLHA A FUMAÇA!!'],
     driver_blocked: ['ANDA LOGO!!', 'SAI DA FRENTE!!', 'EI! LIBERA A VIA!'],
     driver_rearend: ['BATEU ATRÁS!!', 'OLHA O PARA-CHOQUE!', 'EI! OLHA ONDE VAI!'],
+    encounter_busker: ['SOM AO VIVO NA PRAÇA!', 'MÚSICA DE RUA!', 'TOCA MAIS UMA!', 'CURTE ESSE RITMO!'],
+    encounter_phone: ['TÔ CHEGANDO JÁ!', 'ALÔ? TÁ ME OUVINDO?', 'REUNIÃO EM 5 MIN!', 'JÁ TÔ NA ESQUINA!'],
+    encounter_breakdown: ['CADÊ O GUINCHO?!', 'MEU CARRO QUEBROU!', 'ESPERANDO O SOCORRO!', 'QUE AZAR HOJE...'],
   },
   en: {
     near_miss: ['HEY! WATCH IT!', 'LOOK OUT!!', 'WHOA! CLOSE CALL!', 'WATCH THE ROAD!'],
@@ -114,6 +124,9 @@ const LINES = {
     player_smoking: ["YOUR CAR'S SMOKING!", 'ENGINE IS SMOKING!', 'PULL OVER! SMOKE!'],
     driver_blocked: ['MOVE IT ALREADY!', 'GET OUT OF THE WAY!', 'HEY! GREEN LIGHT!'],
     driver_rearend: ['HEY! MY BUMPER!!', 'YOU HIT ME!!', 'WATCH WHERE YOU GO!'],
+    encounter_busker: ['LIVE MUSIC HERE!', 'STREET JAM SESSION!', 'PLAY ANOTHER ONE!', 'FEEL THE RHYTHM!'],
+    encounter_phone: ['ALMOST THERE NOW!', 'HELLO? CAN YOU HEAR?', 'MEETING IN 5 MIN!', 'RIGHT ON THE CORNER!'],
+    encounter_breakdown: ["WHERE'S THE TOW?!", 'CAR BROKE DOWN!', 'WAITING ON ROADSIDE!', 'WHAT LUCK TODAY...'],
   },
 };
 
@@ -158,6 +171,43 @@ export function pickConversationPair(seed = 0, topic = null) {
   ];
 }
 
+// G04: 4-period time-of-day bilingual phrase pools (each line <= 28 chars)
+export const TIME_BUBBLES = {
+  pt: {
+    morning: ['CAFÉ PRIMEIRO!', 'ATRASADO PRO TRAMPO!', 'BOM DIA, CIDADE!', 'CEDINHO NA RUA!', 'PÃO QUENTINHO!'],
+    midday: ['HORA DO ALMOÇO!', 'QUE SOL FORTE!', 'RUA MOVIMENTADA!', 'BORA PRO CAFÉ?', 'CALOR DO MEIO-DIA!'],
+    evening: ['BORA PRO BAR?', 'FIM DE EXPEDIENTE!', 'PÔR DO SOL LINDO!', 'HORA DO HAPPY HOUR!', 'QUE DIA LONGO!'],
+    night: ['RUA VAZIA HOJE...', 'ÚLTIMA RODADA!', 'FRIO DA MADRUGADA...', 'VOLTANDO PRA CASA.', 'SILÊNCIO NA RUA...'],
+  },
+  en: {
+    morning: ['COFFEE FIRST!', 'LATE FOR WORK!', 'FRESH MORNING!', 'EARLY START TODAY!', 'MORNING RUSH!'],
+    midday: ['LUNCH TIME!', 'BUSY SIDEWALK!', 'SUN IS BRIGHT!', 'GRAB SOME LUNCH?', 'MIDDAY CROWD!'],
+    evening: ['DRINKS TONIGHT?', 'CLOCKED OUT!', 'NICE SUNSET OUT!', 'HAPPY HOUR TIME!', 'LONG DAY DONE!'],
+    night: ['QUIET STREETS...', 'LAST CALL!', 'CHILLY NIGHT AIR...', 'HEADING HOME LATE.', 'CITY NEVER SLEEPS.'],
+  },
+};
+
+/** G04: Classify gameMinute (0..1440) into one of 4 urban routine periods. */
+export function getTimePeriod(gameMinute) {
+  const m = Number.isFinite(gameMinute) ? (((gameMinute % 1440) + 1440) % 1440) : 720;
+  if (m >= 360 && m < 630) return 'morning';
+  if (m >= 630 && m < 1020) return 'midday';
+  if (m >= 1020 && m < 1320) return 'evening';
+  return 'night';
+}
+
+/** G04: Pick a bilingual (pt/en) time-of-day bubble line (<= 28 chars). */
+export function pickTimeBubble(period, lang, seed = 0) {
+  const l = (typeof lang === 'string' && lang.length > 0)
+    ? (lang.toLowerCase().startsWith('pt') ? 'pt' : 'en')
+    : currentLangCode();
+  const dict = TIME_BUBBLES[l] || TIME_BUBBLES.en;
+  const pool = dict[period] || dict.midday;
+  const idx = Math.abs(Math.floor(seed)) % pool.length;
+  const line = pool[idx];
+  return line.length > MAX_CHARS ? line.slice(0, MAX_CHARS) : line;
+}
+
 function currentLangCode() {
   try {
     const l = typeof getLang === 'function' ? getLang() : 'en';
@@ -169,6 +219,9 @@ function currentLangCode() {
 
 export function pickBubbleLine(category, seed = 0) {
   const lang = currentLangCode();
+  if (typeof category === 'string' && category.startsWith('time_')) {
+    return pickTimeBubble(category.slice(5), lang, seed);
+  }
   const dict = LINES[lang] || LINES.en;
   const pool = dict[category] || dict.chat;
   const idx = Math.abs(Math.floor(seed)) % pool.length;
@@ -177,9 +230,13 @@ export function pickBubbleLine(category, seed = 0) {
 }
 
 function moodForCategory(category) {
-  if (category === 'call') return 'call';
+  if (category === 'call' || category === 'encounter_phone' || category === 'encounter_breakdown') return 'call';
   if (category === 'hurt') return 'hurt';
-  if (category === 'greeting' || category === 'shop_enter' || category === 'shop_exit' || category === 'player_burnout_cheer') return 'greeting';
+  if (
+    category === 'greeting' || category === 'shop_enter' || category === 'shop_exit' ||
+    category === 'player_burnout_cheer' || category === 'encounter_busker' ||
+    category === 'time_morning' || category === 'time_evening'
+  ) return 'greeting';
   if (
     category === 'panic' || category === 'near_miss' || category === 'crash' || category === 'witness' ||
     category === 'flee' || category === 'player_horn' || category === 'player_smoking' ||

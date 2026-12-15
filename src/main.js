@@ -207,8 +207,11 @@ import './game/survival_and_photomode.js';
       muted: false, sandboxOpen: false, hudFull: false, onFoot: false, gamepadConnected: false,
       rendererInfo: null, playerHp: 1.0, playerStamina: 1.0, frameMs: 16.67,
       heatLevel: 0, heatEvading: false, bustedProgress: 0,
-      puncturedCount: 0, fuelLeakRate: 0, fireIntensity: 0
+      puncturedCount: 0, fuelLeakRate: 0, fireIntensity: 0,
+      activeContract: null, quickItemLabel: '', quickItemCount: 0
     };
+    const _contractTargetScratch = { x: 0, z: 0, label: '' };
+    const _hudActiveContractScratch = { active: false, kind: '', title: '', distanceM: 0, reward: 0, timeLeftSec: 0 };
     let proofShotActive = false;
     let pendingProofShot = null;
     // A44 / P84 / P90: Modular HUD bridge (zero conflicting inline cssText on #psx-live-banner)
@@ -728,12 +731,12 @@ import './game/survival_and_photomode.js';
       rain: false, rainIntensity: 0, horn: null, crash: null, signalTime: null,
       openDoors: null, onPedDoorPass: null, playerHorn: false, playerBurnout: false,
       playerSmoking: false, playerPos: null,
-      heatLevel: 0, policeSirenActive: false
+      heatLevel: 0, policeSirenActive: false, gameMinute: 465
     };
     const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0 };
     const _walkerRagdollMod = { ragdoll: 0, ragdollTime: 0, airborne: false, idleTime: 0, faceExpr: 2 };
     const _patronPoseMod = { counterIdle: true, sit: 0, idleTime: 0, headYaw: 0 };
-    const _minimapExtra = { onFoot: false, hasCar: false, carX: 0, carZ: 0, doors: null, interior: null, traffic: null, police: null, ems: _emptyArr };
+    const _minimapExtra = { onFoot: false, hasCar: false, carX: 0, carZ: 0, doors: null, interior: null, traffic: null, police: null, ems: _emptyArr, contractTarget: null };
     let hornTimer = 0;
     let crashTimer = 0;
 
@@ -1058,6 +1061,372 @@ import './game/survival_and_photomode.js';
     let playerVis = null;
     let playerSim = null;
     refreshGarageMenu('', false);
+
+    // Parte 4: Shop & Consumable Inventory Overlay (#psx-shop-menu) + Quick-Use [Q]
+    let shopMenuOpen = false;
+    let _lastShopCashShown = -1;
+    let _lastShopInvCount = -1;
+    const shopMenuEl = document.createElement('div');
+    shopMenuEl.id = 'psx-shop-menu';
+    shopMenuEl.setAttribute('role', 'dialog');
+    shopMenuEl.setAttribute('aria-modal', 'false');
+
+    const smHeader = document.createElement('div');
+    smHeader.className = 'sm-header';
+    const smTitleEl = document.createElement('div');
+    smTitleEl.className = 'sm-title';
+    const smCashEl = document.createElement('div');
+    smCashEl.className = 'sm-cash';
+    const smCloseBtn = document.createElement('button');
+    smCloseBtn.type = 'button';
+    smCloseBtn.className = 'sm-close';
+    smCloseBtn.addEventListener('click', function () { closeShopMenu(); });
+    smHeader.appendChild(smTitleEl);
+    smHeader.appendChild(smCashEl);
+    smHeader.appendChild(smCloseBtn);
+
+    const smBody = document.createElement('div');
+    smBody.className = 'sm-body';
+
+    const smBuySection = document.createElement('div');
+    smBuySection.className = 'sm-section';
+    const smBuyTitleEl = document.createElement('div');
+    smBuyTitleEl.className = 'sm-sec-title';
+    const smBuyListEl = document.createElement('div');
+    smBuyListEl.className = 'sm-list';
+    const smBuyButtons = [];
+    for (let si = 0; si < SHOP_CATALOG.length; si++) {
+      const item = SHOP_CATALOG[si];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sm-btn';
+      btn.dataset.itemId = item.id;
+
+      const keySpan = document.createElement('span');
+      keySpan.className = 'sm-key';
+      keySpan.textContent = '[' + (si + 1) + ']';
+
+      const mainSpan = document.createElement('span');
+      mainSpan.className = 'sm-main';
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'sm-label';
+      const descSpan = document.createElement('span');
+      descSpan.className = 'sm-desc';
+      mainSpan.appendChild(labelSpan);
+      mainSpan.appendChild(descSpan);
+
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'sm-meta';
+      const costSpan = document.createElement('span');
+      costSpan.className = 'sm-cost';
+      const qtySpan = document.createElement('span');
+      qtySpan.className = 'sm-qty';
+      metaSpan.appendChild(costSpan);
+      metaSpan.appendChild(qtySpan);
+
+      btn.appendChild(keySpan);
+      btn.appendChild(mainSpan);
+      btn.appendChild(metaSpan);
+      btn.addEventListener('click', function () {
+        buyShopItem(item.id);
+      });
+      smBuyListEl.appendChild(btn);
+      smBuyButtons.push({ item: item, btn: btn, labelEl: labelSpan, descEl: descSpan, costEl: costSpan, qtyEl: qtySpan });
+    }
+    smBuySection.appendChild(smBuyTitleEl);
+    smBuySection.appendChild(smBuyListEl);
+
+    const smInvSection = document.createElement('div');
+    smInvSection.className = 'sm-section';
+    const smInvTitleEl = document.createElement('div');
+    smInvTitleEl.className = 'sm-sec-title';
+    const smInvListEl = document.createElement('div');
+    smInvListEl.className = 'sm-list';
+    smInvSection.appendChild(smInvTitleEl);
+    smInvSection.appendChild(smInvListEl);
+
+    smBody.appendChild(smBuySection);
+    smBody.appendChild(smInvSection);
+
+    const smStatusEl = document.createElement('div');
+    smStatusEl.className = 'sm-status';
+    const smFooterEl = document.createElement('div');
+    smFooterEl.className = 'sm-footer';
+
+    shopMenuEl.appendChild(smHeader);
+    shopMenuEl.appendChild(smBody);
+    shopMenuEl.appendChild(smStatusEl);
+    shopMenuEl.appendChild(smFooterEl);
+    hudRoot.appendChild(shopMenuEl);
+
+    function getOwnedQty(itemId) {
+      if (!playerEconomy || !Array.isArray(playerEconomy.items)) return 0;
+      for (let i = 0; i < playerEconomy.items.length; i++) {
+        if (playerEconomy.items[i] && playerEconomy.items[i].id === itemId) {
+          return playerEconomy.items[i].qty || 1;
+        }
+      }
+      return 0;
+    }
+
+    function refreshShopMenu(statusMsg, isErr) {
+      const cashVal = playerEconomy && typeof playerEconomy.cash === 'number' ? Math.round(playerEconomy.cash) : 0;
+      const items = (playerEconomy && Array.isArray(playerEconomy.items)) ? playerEconomy.items : [];
+      _lastShopCashShown = cashVal;
+      _lastShopInvCount = items.length;
+
+      smTitleEl.textContent = t('shop.title') || 'CORNER SHOP & INVENTORY';
+      smCashEl.textContent = (t('shop.cash') || 'CASH') + ' $' + cashVal;
+      smCloseBtn.textContent = t('shop.closeBtn') || '[ESC] CLOSE';
+      smBuyTitleEl.textContent = t('shop.buyHeader') || 'BUY ITEMS';
+      smInvTitleEl.textContent = t('shop.inventoryHeader') || 'MY INVENTORY';
+      smFooterEl.textContent = t('shop.closeHint') || '[1-6] BUY  |  [Q] USE  |  [ESC] CLOSE';
+
+      for (let i = 0; i < smBuyButtons.length; i++) {
+        const entry = smBuyButtons[i];
+        const it = entry.item;
+        const owned = getOwnedQty(it.id);
+        const cantAfford = cashVal < (it.price || 0);
+        entry.labelEl.textContent = t('shop.' + it.id) || it.name || it.id.toUpperCase();
+        entry.descEl.textContent = t('shop.' + it.id + 'Desc') || (it.effect ? String(it.effect).toUpperCase() : '');
+        entry.costEl.textContent = '$' + (it.price || 0);
+        entry.qtyEl.textContent = owned > 0 ? ('x' + owned) : '';
+        entry.btn.classList.toggle('sm-cant-afford', cantAfford);
+      }
+
+      smInvListEl.textContent = '';
+      if (items.length === 0) {
+        const emptyEl = document.createElement('div');
+        emptyEl.className = 'sm-empty';
+        emptyEl.textContent = t('shop.empty') || 'INVENTORY EMPTY';
+        smInvListEl.appendChild(emptyEl);
+      } else {
+        const useLbl = t('shop.quickUse') || '[Q] USE';
+        for (let i = 0; i < items.length; i++) {
+          const ownedItem = items[i];
+          if (!ownedItem) continue;
+          const slotIdx = i;
+          const rowBtn = document.createElement('button');
+          rowBtn.type = 'button';
+          rowBtn.className = 'sm-item';
+
+          const mainSpan = document.createElement('span');
+          mainSpan.className = 'sm-main';
+          const lblSpan = document.createElement('span');
+          lblSpan.className = 'sm-label';
+          lblSpan.textContent = t('shop.' + ownedItem.id) || ownedItem.name || ownedItem.id.toUpperCase();
+          const descSpan = document.createElement('span');
+          descSpan.className = 'sm-desc';
+          descSpan.textContent = t('shop.' + ownedItem.id + 'Desc') || '';
+          mainSpan.appendChild(lblSpan);
+          mainSpan.appendChild(descSpan);
+
+          const metaSpan = document.createElement('span');
+          metaSpan.className = 'sm-meta';
+          const cntSpan = document.createElement('span');
+          cntSpan.className = 'sm-count';
+          cntSpan.textContent = 'x' + (ownedItem.qty || 1);
+          const useTag = document.createElement('span');
+          useTag.className = 'sm-use-btn';
+          useTag.textContent = slotIdx === 0 ? useLbl : (useLbl.replace('[Q] ', '') || 'USE');
+          metaSpan.appendChild(cntSpan);
+          metaSpan.appendChild(useTag);
+
+          rowBtn.appendChild(mainSpan);
+          rowBtn.appendChild(metaSpan);
+          rowBtn.addEventListener('click', function () {
+            useInventorySlot(slotIdx);
+          });
+          smInvListEl.appendChild(rowBtn);
+        }
+      }
+
+      if (typeof statusMsg === 'string') {
+        smStatusEl.textContent = statusMsg;
+        smStatusEl.classList.toggle('sm-err', Boolean(isErr));
+      }
+    }
+
+    function openShopMenu(shopKind) {
+      if (garageMenuOpen) closeGarageMenu();
+      shopMenuOpen = true;
+      shopMenuEl.classList.add('sm-open');
+      refreshShopMenu('', false);
+    }
+
+    function closeShopMenu() {
+      if (!shopMenuOpen) return;
+      shopMenuOpen = false;
+      shopMenuEl.classList.remove('sm-open');
+    }
+
+    function buyShopItem(itemId) {
+      unlockAudio();
+      const res = playerEconomy.buyItem(itemId);
+      let msg = '';
+      let isErr = false;
+      if (res && res.ok) {
+        const localizedName = t('shop.' + itemId) || (res.item && res.item.name) || itemId.toUpperCase();
+        msg = (t('shop.bought') || 'ITEM PURCHASED') + ': ' + localizedName;
+        if (audio && typeof audio.playAlertCue === 'function') audio.playAlertCue('ui_click');
+        else if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
+      } else {
+        isErr = true;
+        if (res && res.reason === 'INSUFFICIENT_FUNDS') {
+          msg = (t('shop.noCash') || 'INSUFFICIENT FUNDS') + (res.needed ? (' ($' + res.needed + ')') : '');
+        } else if (res && res.reason === 'INVENTORY_FULL') {
+          msg = 'INVENTORY FULL (' + playerEconomy.items.length + '/' + playerEconomy.maxSlots + ')';
+        } else {
+          msg = t('shop.noCash') || 'CANNOT BUY ITEM';
+        }
+      }
+      refreshShopMenu(msg, isErr);
+      if (msg) showSubtitle(msg, 2.5, isErr);
+      return res;
+    }
+
+    function useInventorySlot(slotIdx) {
+      unlockAudio();
+      const res = playerEconomy.useItem(slotIdx, { onFoot: onFoot, playerSim: playerSim, heatCtrl: aiFleet, audio: audio });
+      let msg = '';
+      let isErr = false;
+      if (res && res.ok) {
+        if (res.itemId === 'paint_can' && playerSim && playerSim.paintHex != null) {
+          playerPaintHex = playerSim.paintHex;
+          if (playerVis && typeof playerVis.setPaintColor === 'function') {
+            playerVis.setPaintColor(playerSim.paintHex);
+          }
+        }
+        if (res.itemId === 'repair_kit' && playerVis && typeof playerVis.resetDeformation === 'function') {
+          playerVis.resetDeformation();
+        }
+        const locName = t('shop.' + res.itemId) || res.name || 'ITEM';
+        msg = (t('shop.used') || 'ITEM USED') + ': ' + locName;
+      } else {
+        isErr = true;
+        msg = (res && res.reason === 'EMPTY_SLOT')
+          ? (t('shop.empty') || 'INVENTORY EMPTY')
+          : ((res && res.message) || t('shop.empty') || 'INVENTORY EMPTY');
+      }
+      if (shopMenuOpen) refreshShopMenu(msg, isErr);
+      if (msg) showSubtitle(msg, 2.6, isErr);
+      return res;
+    }
+
+    function useQuickItem() {
+      return useInventorySlot(0);
+    }
+
+    onLangChange(function () {
+      refreshShopMenu();
+    });
+    refreshShopMenu('', false);
+
+    // Parte 4: Single Reused 3D PSX Checkpoint Beacon Pillar (zero per-frame alloc)
+    const contractBeaconGroup = new THREE.Group();
+    contractBeaconGroup.visible = false;
+    const contractBeaconOuterGeo = new THREE.CylinderGeometry(1.15, 1.85, 42, 12, 1, true);
+    const contractBeaconOuterMat = new THREE.MeshBasicMaterial({
+      color: 0x48f0ff,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const contractBeaconOuterMesh = new THREE.Mesh(contractBeaconOuterGeo, contractBeaconOuterMat);
+    contractBeaconOuterMesh.position.y = 21;
+    contractBeaconGroup.add(contractBeaconOuterMesh);
+
+    const contractBeaconInnerGeo = new THREE.CylinderGeometry(0.45, 0.75, 40, 10, 1, true);
+    const contractBeaconInnerMat = new THREE.MeshBasicMaterial({
+      color: 0xf5b832,
+      transparent: true,
+      opacity: 0.36,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending
+    });
+    const contractBeaconInnerMesh = new THREE.Mesh(contractBeaconInnerGeo, contractBeaconInnerMat);
+    contractBeaconInnerMesh.position.y = 20;
+    contractBeaconGroup.add(contractBeaconInnerMesh);
+
+    const contractBeaconRingGeo = new THREE.RingGeometry(2.6, 3.8, 20);
+    const contractBeaconRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf5b832,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const contractBeaconRing = new THREE.Mesh(contractBeaconRingGeo, contractBeaconRingMat);
+    contractBeaconRing.rotation.x = -Math.PI * 0.5;
+    contractBeaconRing.position.y = 0.18;
+    contractBeaconGroup.add(contractBeaconRing);
+    pipe.scene.add(contractBeaconGroup);
+
+    function disposeContractBeacon() {
+      if (pipe && pipe.scene) pipe.scene.remove(contractBeaconGroup);
+      contractBeaconOuterGeo.dispose();
+      contractBeaconOuterMat.dispose();
+      contractBeaconInnerGeo.dispose();
+      contractBeaconInnerMat.dispose();
+      contractBeaconRingGeo.dispose();
+      contractBeaconRingMat.dispose();
+    }
+
+    function startContractWithDestination(contract) {
+      if (!contract) return { ok: false, reason: 'INVALID_CONTRACT' };
+      const fx = (onFoot && onFoot.state.active) ? onFoot.state.pos.x : (playerSim && playerSim.pos ? playerSim.pos.x : 0);
+      const fz = (onFoot && onFoot.state.active) ? onFoot.state.pos.z : (playerSim && playerSim.pos ? playerSim.pos.z : 0);
+      const fyaw = (onFoot && onFoot.state.active) ? onFoot.state.yaw : (playerSim ? playerSim.yaw : 0);
+      const desiredDist = (typeof contract.targetDist === 'number' && contract.targetDist >= 110) ? contract.targetDist : 260;
+
+      let bestDoor = null;
+      let bestErr = Infinity;
+      let bestDist = desiredDist;
+      if (track && typeof track.doorsNear === 'function') {
+        const candidates = track.doorsNear(fx, fz, 550);
+        if (candidates && candidates.length) {
+          for (let i = 0; i < candidates.length; i++) {
+            const d = candidates[i];
+            if (!d || typeof d.x !== 'number' || typeof d.z !== 'number') continue;
+            const dist = Math.hypot(d.x - fx, d.z - fz);
+            if (dist < 110) continue;
+            const err = Math.abs(dist - desiredDist);
+            if (err < bestErr) {
+              bestErr = err;
+              bestDoor = d;
+              bestDist = dist;
+            }
+          }
+        }
+      }
+
+      let targetX, targetZ, targetLabel;
+      if (bestDoor) {
+        targetX = bestDoor.x;
+        targetZ = bestDoor.z;
+        targetLabel = (bestDoor.shop && bestDoor.shop.name) || bestDoor.label || (bestDoor.use ? String(bestDoor.use).toUpperCase() : 'DROP ZONE');
+      } else {
+        const ang = fyaw || 0;
+        targetX = fx - Math.sin(ang) * desiredDist;
+        targetZ = fz - Math.cos(ang) * desiredDist;
+        targetLabel = 'DROP ZONE';
+      }
+      const timeLimitSec = Math.max(75, Math.min(240, Math.round(bestDist * 0.45 + 45)));
+      const res = playerEconomy.acceptContract(contract, {
+        targetX: targetX,
+        targetZ: targetZ,
+        targetLabel: targetLabel,
+        timeLimitSec: timeLimitSec
+      });
+      if (res && res.ok && res.contract) {
+        const cTitle = (res.contract.kind && t('contract.' + res.contract.kind)) || res.contract.title || 'CONTRACT';
+        showSubtitle((t('contract.accepted') || 'CONTRACT ACCEPTED') + ': ' + cTitle + ' (+$' + (res.contract.reward || 0) + ')', 3.4, false);
+      }
+      return res;
+    }
     let sandboxDrawer = null;
 
     function applyAllTuning() {
@@ -1573,7 +1942,7 @@ import './game/survival_and_photomode.js';
                 const contracts = generateNoticeContracts(boardSeed, 3);
                 let accepted = null;
                 for (let ci = 0; ci < contracts.length; ci++) {
-                  const res = playerEconomy.acceptContract(contracts[ci]);
+                  const res = startContractWithDestination(contracts[ci]);
                   if (res.ok) { accepted = res.contract; break; }
                 }
                 if (accepted) {
@@ -1743,6 +2112,15 @@ import './game/survival_and_photomode.js';
               w.umbrella = !w.umbrella;
             } else if (stRes.action === 'open_garage') {
               openGarageMenu(stRes.message || '');
+            } else if (stRes.action === 'open_shop') {
+              openShopMenu(stRes.shopKind);
+            } else if (stRes.action === 'accept_contract' && stRes.contract) {
+              startContractWithDestination(stRes.contract);
+            } else if (stRes.action === 'jukebox') {
+              const jbMsg = stRes.playing
+                ? ((t('jukebox.nowPlaying') || 'JUKEBOX:') + ' ' + (stRes.trackName || ''))
+                : (t('jukebox.stopped') || 'JUKEBOX STOPPED');
+              showSubtitle(jbMsg, 2.8, false);
             }
             footNoticeText = stRes.message || stRes.label || t('interior', 'pressInteract');
             footNoticeTimer = 3.2;
@@ -2319,6 +2697,28 @@ import './game/survival_and_photomode.js';
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const tgt = e.target;
       if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.isContentEditable)) return;
+      if (shopMenuOpen) {
+        if (e.code === 'Escape' || e.code === 'KeyE') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          closeShopMenu();
+          return;
+        }
+        if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3' || e.code === 'Digit4' || e.code === 'Digit5' || e.code === 'Digit6') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const itemIdx = Number(e.code.charAt(5)) - 1;
+          if (SHOP_CATALOG[itemIdx]) buyShopItem(SHOP_CATALOG[itemIdx].id);
+          return;
+        }
+        if (e.code === 'KeyQ') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          useQuickItem();
+          return;
+        }
+        return;
+      }
       if (garageMenuOpen) {
         if (e.code === 'Escape' || e.code === 'KeyE') {
           e.preventDefault();
@@ -2333,6 +2733,13 @@ import './game/survival_and_photomode.js';
           if (GARAGE_SERVICES[svcIdx]) runGarageService(GARAGE_SERVICES[svcIdx].id);
           return;
         }
+        return;
+      }
+      if (e.code === 'KeyQ') {
+        if (isModalCaptureActive()) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        useQuickItem();
         return;
       }
       if (e.code !== 'KeyE') return;
@@ -2386,7 +2793,7 @@ import './game/survival_and_photomode.js';
 
     function isUiTarget(target) {
       if (!target || !target.closest) return false;
-      return !!(target.closest('button') || target.closest('input') || target.closest('#psx-touch') || target.closest('#psx-sandbox-drawer') || target.closest('#psx-replay-bar') || target.closest('#psx-garage-menu'));
+      return !!(target.closest('button') || target.closest('input') || target.closest('#psx-touch') || target.closest('#psx-sandbox-drawer') || target.closest('#psx-replay-bar') || target.closest('#psx-garage-menu') || target.closest('#psx-shop-menu'));
     }
 
     // Free 360-degree camera orbit & zoom across ALL 4 camera modes (left/right drag + wheel)
@@ -3420,6 +3827,7 @@ import './game/survival_and_photomode.js';
         _pedEnv.playerBurnout = isBurnout;
         _pedEnv.playerSmoking = isSmoking;
         _pedEnv.playerPos = playerSim ? playerSim.pos : null;
+        _pedEnv.gameMinute = gameMinute;
         const pev = people.update(focus.x, focus.z, simDt, gameMinute, _frameScratch.pedWheels, onFoot.state.active ? onFoot.state.pos : null, _viewDirScratch, _pedEnv);
         for (let i = 0; i < pev.length; i++) {
           const ev = pev[i];
@@ -3741,6 +4149,36 @@ import './game/survival_and_photomode.js';
         });
       }
 
+      if (onFoot && onFoot.state && onFoot.state.sprintBoostTimer > 0) {
+        onFoot.state.sprintBoostTimer = Math.max(0, onFoot.state.sprintBoostTimer - simDt);
+        if (onFoot.state.sprintBoostTimer > 0) {
+          onFoot.state.stamina = Math.max(onFoot.state.stamina || 0, 0.92);
+        }
+      }
+      const activeCtrStep = playerEconomy.getActiveContract();
+      if (activeCtrStep) {
+        activeCtrStep.elapsedSec = (activeCtrStep.elapsedSec || 0) + simDt;
+        const cpx = onFoot.state.active ? onFoot.state.pos.x : (playerSim && playerSim.pos ? playerSim.pos.x : focus.x);
+        const cpz = onFoot.state.active ? onFoot.state.pos.z : (playerSim && playerSim.pos ? playerSim.pos.z : focus.z);
+        const cDist = Math.hypot(activeCtrStep.targetX - cpx, activeCtrStep.targetZ - cpz);
+        if (cDist <= 9.5) {
+          const compRes = playerEconomy.completeActiveContract();
+          contractBeaconGroup.visible = false;
+          if (audio && typeof audio.playAlertCue === 'function') audio.playAlertCue('ui_click');
+          else if (audio && typeof audio.playGarageService === 'function') audio.playGarageService('repair');
+          const compFmt = t('contract.completedFmt');
+          const compMsg = compFmt
+            ? compFmt.replace('{reward}', String(compRes.reward || 0))
+            : ((t('contract.completed') || 'CONTRACT COMPLETE! +$') + (compRes.reward || 0));
+          showSubtitle(compMsg, 3.6, false);
+          if (shopMenuOpen) refreshShopMenu();
+          if (garageMenuOpen) refreshGarageMenu();
+        } else if (activeCtrStep.elapsedSec >= (activeCtrStep.timeLimitSec || 150)) {
+          activeCtrStep.status = 'expired';
+          contractBeaconGroup.visible = false;
+          showSubtitle(t('contract.expired') || 'CONTRACT EXPIRED', 3.4, true);
+        }
+      }
       const pTel = playerSim.getTelemetry();
       handleImpactEvents(pTel.lastEvents, true);
       handleRealismAndVisualEvents(playerSim, pTel, true);
@@ -3823,6 +4261,19 @@ import './game/survival_and_photomode.js';
       _frameSeamState = interiorCtrl.syncSeamlessFrame(track, _seamSyncCtxScratch);
       const isIndoorsAny = Boolean(interior || (_frameSeamState && _frameSeamState.indoorBlend > 0.5));
 
+      const activeCtrFrame = playerEconomy.getActiveContract();
+      if (activeCtrFrame && !interior) {
+        const by = (track && typeof track.sampleHeight === 'function') ? track.sampleHeight(activeCtrFrame.targetX, activeCtrFrame.targetZ) : 0;
+        contractBeaconGroup.position.set(activeCtrFrame.targetX, by, activeCtrFrame.targetZ);
+        contractBeaconGroup.visible = true;
+        const pulse = 0.85 + 0.25 * Math.sin(simClockSec * 4.5);
+        contractBeaconRing.scale.set(pulse, pulse, 1);
+        contractBeaconOuterMat.opacity = 0.22 + 0.10 * Math.sin(simClockSec * 3.2);
+        contractBeaconInnerMat.opacity = 0.28 + 0.14 * Math.cos(simClockSec * 4.0);
+      } else {
+        contractBeaconGroup.visible = false;
+      }
+
       if (minimap) {
         const emsCol = (ems && typeof ems.getVehicleCollider === 'function') ? ems.getVehicleCollider() : null;
         _minimapExtra.onFoot = !!onFoot.state.active;
@@ -3834,6 +4285,14 @@ import './game/survival_and_photomode.js';
         _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleet.getAISims) ? aiFleet.getAISims() : null;
         if (emsCol) { _emsMiniArr[0] = emsCol; _minimapExtra.ems = _emsMiniArr; }
         else { _minimapExtra.ems = _emptyArr; }
+        if (activeCtrFrame) {
+          _contractTargetScratch.x = activeCtrFrame.targetX;
+          _contractTargetScratch.z = activeCtrFrame.targetZ;
+          _contractTargetScratch.label = activeCtrFrame.targetLabel || '';
+          _minimapExtra.contractTarget = _contractTargetScratch;
+        } else {
+          _minimapExtra.contractTarget = null;
+        }
         minimap.update(focus.x, focus.z, focusYaw, _minimapExtra);
       }
       if (survivalPhotoMgr) {
@@ -3950,6 +4409,12 @@ import './game/survival_and_photomode.js';
           } else {
             audio.setPoliceSiren(false, 999, 0, 0);
           }
+        }
+        const jb = (track && track.seamlessInteriors && track.seamlessInteriors.getActiveJukeboxState)
+          ? track.seamlessInteriors.getActiveJukeboxState()
+          : null;
+        if (audio && audio.updateJukeboxSpatial) {
+          audio.updateJukeboxSpatial(jb && jb.playing ? jb : null, _frameSeamState ? _frameSeamState.indoorBlend : (interior ? 1 : 0));
         }
       }
       const nearSeamStation = (onFoot.state.active && !interior && !activeRoofAccess && track && track.seamlessInteriors && typeof track.seamlessInteriors.getNearestStation === 'function')
@@ -4136,8 +4601,27 @@ import './game/survival_and_photomode.js';
           track && track.seamlessInteriors && typeof track.seamlessInteriors.getGarageBayNear === 'function' &&
           track.seamlessInteriors.getGarageBayNear(playerSim.pos, 7.5)
         );
+        if (activeCtrFrame) {
+          const hpx = onFoot.state.active ? onFoot.state.pos.x : (playerSim && playerSim.pos ? playerSim.pos.x : 0);
+          const hpz = onFoot.state.active ? onFoot.state.pos.z : (playerSim && playerSim.pos ? playerSim.pos.z : 0);
+          _hudActiveContractScratch.active = true;
+          _hudActiveContractScratch.kind = activeCtrFrame.kind || '';
+          _hudActiveContractScratch.title = (activeCtrFrame.kind && t('contract.' + activeCtrFrame.kind)) || activeCtrFrame.title || 'CONTRACT';
+          _hudActiveContractScratch.distanceM = Math.hypot(activeCtrFrame.targetX - hpx, activeCtrFrame.targetZ - hpz);
+          _hudActiveContractScratch.reward = activeCtrFrame.reward || 0;
+          _hudActiveContractScratch.timeLeftSec = Math.max(0, (activeCtrFrame.timeLimitSec || 150) - (activeCtrFrame.elapsedSec || 0));
+          _hudUiStateScratch.activeContract = _hudActiveContractScratch;
+        } else {
+          _hudUiStateScratch.activeContract = null;
+        }
+        const qItem = (playerEconomy && playerEconomy.items && playerEconomy.items.length > 0) ? playerEconomy.items[0] : null;
+        _hudUiStateScratch.quickItemLabel = qItem ? (t('shop.' + qItem.id) || qItem.name || qItem.id) : '';
+        _hudUiStateScratch.quickItemCount = qItem ? (qItem.qty || 1) : 0;
         if (garageMenuOpen && playerEconomy && Math.round(playerEconomy.cash) !== _lastGarageCashShown) {
           refreshGarageMenu();
+        }
+        if (shopMenuOpen && playerEconomy && (Math.round(playerEconomy.cash) !== _lastShopCashShown || playerEconomy.items.length !== _lastShopInvCount)) {
+          refreshShopMenu();
         }
         hud.updateHUD(pTel, _hudUiStateScratch, playerSim, aiSims);
       }
@@ -4274,10 +4758,23 @@ import './game/survival_and_photomode.js';
       openGarageMenu: openGarageMenu,
       closeGarageMenu: closeGarageMenu,
       applyGarageService: function (serviceId) { return runGarageService(serviceId); },
-      getHeatState: function () { return (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null; }
+      getHeatState: function () { return (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null; },
+      openShopMenu: openShopMenu,
+      closeShopMenu: closeShopMenu,
+      acceptDemoContract: function () {
+        const list = generateNoticeContracts(Math.floor(gameMinute) + 17, 3);
+        return (list && list[0]) ? startContractWithDestination(list[0]) : { ok: false, reason: 'NO_CONTRACTS' };
+      },
+      useQuickItem: useQuickItem,
+      getActiveJukeboxState: function () {
+        return (track && track.seamlessInteriors && typeof track.seamlessInteriors.getActiveJukeboxState === 'function')
+          ? track.seamlessInteriors.getActiveJukeboxState()
+          : null;
+      }
     };
 
     window.addEventListener('pagehide', () => {
+      disposeContractBeacon();
       if (aiFleet && typeof aiFleet.dispose === 'function') aiFleet.dispose();
       if (hud && hud.dispose) hud.dispose();
       if (audio && audio.dispose) audio.dispose();

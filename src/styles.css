@@ -1045,3 +1045,437 @@ body.on-foot #psx-mech-pills {
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+
+/* ---- G07: Quick-Use Inventory Indicator (#psx-quick-item) ---- */
+#psx-quick-item,
+.hud-quick-item {
+  display: none;
+  padding: 3px 7px;
+  background: rgba(16, 22, 28, 0.94);
+  border: 2px solid #58d8e8;
+  border-right-color: #1f5c6e;
+  border-bottom-color: #0e2d38;
+  border-radius: 0;
+  outline: 1px solid #080a0d;
+  box-shadow: 2px 2px 0 #080a0d;
+  color: #d8f8ff;
+  font-family: "Courier New", Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 #000;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#psx-quick-item.qi-active,
+.hud-quick-item.qi-active {
+  display: inline-block;
+}
+
+/* ---- G07: Active Contract Tracker Pill (#psx-contract-hud) ---- */
+#psx-contract-hud {
+  position: absolute;
+  left: 8px;
+  top: 74px;
+  width: 212px;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 7px;
+  background: rgba(16, 20, 26, 0.92);
+  border: 2px solid #f5b832;
+  border-right-color: #7d5810;
+  border-bottom-color: #4a3208;
+  border-radius: 0;
+  outline: 1px solid #080a0d;
+  box-shadow: 3px 3px 0 #080a0d;
+  color: #f0ead6;
+  font-family: "Courier New", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 1px 1px 0 #000;
+  pointer-events: none;
+  z-index: 21;
+}
+#psx-contract-hud.ct-active {
+  display: flex;
+}
+body.on-foot #psx-contract-hud {
+  top: 102px;
+}
+body.psx-hud-full #psx-contract-hud {
+  top: 118px;
+}
+body.psx-hud-full.on-foot #psx-contract-hud {
+  top: 146px;
+}
+body.psx-sandbox-open #psx-contract-hud {
+  display: none;
+}
+#psx-contract-hud .ct-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid #35404c;
+  padding-bottom: 2px;
+}
+#psx-contract-hud .ct-hdr {
+  font-size: 8.5px;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f5b832;
+}
+#psx-contract-hud .ct-reward {
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  color: #78ff9c;
+}
+#psx-contract-hud .ct-title {
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #f4f6f8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#psx-contract-hud .ct-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+}
+#psx-contract-hud .ct-dist {
+  color: #58f0ff;
+}
+#psx-contract-hud .ct-time {
+  color: #ffe08a;
+}
+#psx-contract-hud .ct-time.ct-urgent {
+  color: #ff5a4a;
+  animation: psx-mech-blink 0.55s steps(2) infinite;
+}
+
+/* ---- G07: Jukebox Now-Playing Pill (#psx-jukebox-pill) ---- */
+#psx-jukebox-pill {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  background: rgba(16, 20, 28, 0.94);
+  border: 2px solid #58d8e8;
+  border-right-color: #1f5c6e;
+  border-bottom-color: #0d2b36;
+  border-radius: 0;
+  outline: 1px solid #080a0d;
+  box-shadow: 2px 2px 0 #080a0d;
+  color: #d8f8ff;
+  font-family: "Courier New", Consolas, monospace;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 #000;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 21;
+}
+#psx-jukebox-pill.jb-active,
+#psx-jukebox-pill.open {
+  display: inline-flex;
+}
+body.psx-replay-open #psx-jukebox-pill,
+body.psx-photo-open #psx-jukebox-pill {
+  display: none;
+}
+
+/* ---- G07: Retro PSX Corner Shop & Inventory Overlay (#psx-shop-menu) ---- */
+#psx-shop-menu {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(392px, 92vw);
+  max-height: 86vh;
+  display: none;
+  flex-direction: column;
+  background: #161a20;
+  border: 2px solid #96a4b4;
+  border-right-color: #2e3640;
+  border-bottom-color: #0e1116;
+  border-radius: 0;
+  outline: 2px solid #080a0d;
+  box-shadow: 5px 5px 0 #080a0d;
+  color: #e8e4d4;
+  font-family: "Courier New", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+  z-index: 38;
+}
+#psx-shop-menu.sm-open,
+#psx-shop-menu.open {
+  display: flex;
+}
+#psx-shop-menu .sm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #232a33;
+  border-bottom: 2px solid #090b0d;
+}
+#psx-shop-menu .sm-title {
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #f5b832;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-shop-menu .sm-cash {
+  margin-left: auto;
+  padding: 2px 6px;
+  background: #0e1f14;
+  border: 1px solid #4ee078;
+  color: #78ff9c;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-shop-menu .sm-close {
+  padding: 2px 6px;
+  background: #5c1f1a;
+  color: #ffe2dc;
+  border: 1px solid #e05a48;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+#psx-shop-menu .sm-close:hover {
+  background: #7c2820;
+  color: #ffffff;
+}
+#psx-shop-menu .sm-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 4px 8px;
+  background: #13171c;
+  border-bottom: 2px solid #090b0d;
+}
+#psx-shop-menu .sm-tab {
+  padding: 4px 6px;
+  background: #20262f;
+  color: #b7c2ce;
+  border: 2px solid #566270;
+  border-right-color: #171b20;
+  border-bottom-color: #101318;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-shop-menu .sm-tab:hover {
+  background: #2c3542;
+  color: #f4f2ea;
+}
+#psx-shop-menu .sm-tab.sm-tab-active,
+#psx-shop-menu .sm-tab.active {
+  background: #4e3510;
+  color: #ffe08c;
+  border-color: #f5b832;
+  border-right-color: #8c5c10;
+  border-bottom-color: #5a3808;
+}
+#psx-shop-menu .sm-body {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px;
+  background: #12161b;
+}
+#psx-shop-menu .sm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#psx-shop-menu .sm-section.sm-hidden {
+  display: none;
+}
+#psx-shop-menu .sm-sec-title {
+  padding: 2px 4px;
+  background: #1e252e;
+  border-bottom: 1px solid #35404c;
+  color: #9cb4ca;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+#psx-shop-menu .sm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+#psx-shop-menu .sm-btn,
+#psx-shop-menu .sm-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 7px;
+  background: #20262f;
+  color: #ece8da;
+  border: 2px solid #6b7888;
+  border-right-color: #191e24;
+  border-bottom-color: #101318;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: bold;
+  text-align: left;
+  text-transform: uppercase;
+  cursor: pointer;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-shop-menu .sm-btn:hover,
+#psx-shop-menu .sm-item:hover {
+  background: #2c3542;
+  border-color: #f5b832;
+  color: #fff6d6;
+}
+#psx-shop-menu .sm-btn:active,
+#psx-shop-menu .sm-item:active {
+  transform: translate(1px, 1px);
+  background: #3d2c10;
+}
+#psx-shop-menu .sm-btn.sm-cant-afford,
+#psx-shop-menu .sm-item.sm-cant-afford {
+  opacity: 0.6;
+  border-color: #5a3a3a;
+}
+#psx-shop-menu .sm-key {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  background: #3a2a0e;
+  border: 1px solid #f5b832;
+  color: #ffe08a;
+  font-size: 9px;
+}
+#psx-shop-menu .sm-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+#psx-shop-menu .sm-label {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#psx-shop-menu .sm-desc {
+  font-size: 8.5px;
+  font-weight: normal;
+  color: #9ba8b8;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#psx-shop-menu .sm-meta {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+#psx-shop-menu .sm-cost {
+  color: #6ef08c;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+#psx-shop-menu .sm-qty,
+#psx-shop-menu .sm-count {
+  color: #58f0ff;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+#psx-shop-menu .sm-use-btn {
+  padding: 2px 6px;
+  background: #143948;
+  color: #d8f8ff;
+  border: 1px solid #58d8e8;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+#psx-shop-menu .sm-use-btn:hover {
+  background: #1e5468;
+  color: #ffffff;
+}
+#psx-shop-menu .sm-empty {
+  padding: 10px 8px;
+  text-align: center;
+  color: #7c8a98;
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+#psx-shop-menu .sm-status {
+  min-height: 18px;
+  padding: 4px 8px;
+  background: #0d1216;
+  border-top: 1px solid #2b3440;
+  color: #78ff9c;
+  font-size: 9.5px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-shadow: 1px 1px 0 #000;
+}
+#psx-shop-menu .sm-status.sm-err {
+  color: #ff7a6b;
+}
+#psx-shop-menu .sm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  background: #1b2028;
+  border-top: 2px solid #090b0d;
+  color: #9ba8b8;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}

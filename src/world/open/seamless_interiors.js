@@ -785,6 +785,30 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
   let lastNpcBubbles = null;
   let animTime = 0;
   let shopBuyCursor = 0;
+  let noticeBoardCursor = 0;
+  let jukeboxPlaying = false;
+  let jukeboxTrackIdx = -1;
+  let jukeboxTrackName = '';
+  const jukeboxPos = { x: 0, y: 0, z: 0 };
+  const _jukeboxStateOut = { playing: false, trackIdx: -1, trackName: '', x: 0, y: 0, z: 0 };
+
+  function resolveShopKind(rt) {
+    const k = String(rt || 'shop').toLowerCase();
+    if (k === 'cafe' || k === 'diner' || k === 'bar') return 'cafe';
+    if (k === 'pharmacy' || k === 'clinic') return 'clinic';
+    if (k === 'garage' || k === 'station' || k === 'hardware' || k === 'warehouse') return 'garage';
+    return 'shop';
+  }
+
+  function getActiveJukeboxState() {
+    _jukeboxStateOut.playing = jukeboxPlaying;
+    _jukeboxStateOut.trackIdx = jukeboxTrackIdx;
+    _jukeboxStateOut.trackName = jukeboxTrackName;
+    _jukeboxStateOut.x = jukeboxPos.x;
+    _jukeboxStateOut.y = jukeboxPos.y;
+    _jukeboxStateOut.z = jukeboxPos.z;
+    return _jukeboxStateOut;
+  }
 
   // B08: Hoisted reusable scratch buffers (zero per-frame heap allocation churn)
   const _candidates = [];
@@ -1369,29 +1393,70 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     }
 
     if (type === 'jukebox') {
-      let track = null;
-      if (it && typeof it.trigger === 'function') {
-        track = it.trigger();
-      } else if (JUKEBOX_TRACKS && JUKEBOX_TRACKS.length) {
-        it.trackIdx = ((it.trackIdx || 0) + 1) % JUKEBOX_TRACKS.length;
-        it.playing = true;
-        track = JUKEBOX_TRACKS[it.trackIdx];
+      const trackCount = Array.isArray(JUKEBOX_TRACKS) ? JUKEBOX_TRACKS.length : 0;
+      const prevIdx = (it && typeof it.trackIdx === 'number') ? it.trackIdx : -1;
+      const wasPlaying = Boolean(it && it.playing && jukeboxPlaying);
+      let nextIdx = -1;
+      let playing = false;
+      let trackName = '';
+
+      if (trackCount > 0) {
+        if (!wasPlaying) {
+          nextIdx = 0;
+          playing = true;
+        } else if (prevIdx + 1 < trackCount) {
+          nextIdx = prevIdx + 1;
+          playing = true;
+        } else {
+          // Completed full cycle -> stop jukebox
+          nextIdx = -1;
+          playing = false;
+        }
       }
-      const idx = (it && typeof it.trackIdx === 'number') ? it.trackIdx : 0;
-      if (audio && typeof audio.playJukeboxTrack === 'function') {
-        audio.playJukeboxTrack(idx, true);
-      } else if (audio && typeof audio.playDoorFoley === 'function') {
-        audio.playDoorFoley('shop_door');
+
+      if (it) {
+        it.trackIdx = nextIdx;
+        it.playing = playing;
       }
-      const title = (track && track.title) ? track.title : ('TRACK ' + (idx + 1));
+
+      if (playing) {
+        const rawTrack = JUKEBOX_TRACKS[nextIdx];
+        trackName = typeof rawTrack === 'string'
+          ? rawTrack
+          : ((rawTrack && rawTrack.title) ? rawTrack.title : ('TRACK ' + (nextIdx + 1)));
+        jukeboxPlaying = true;
+        jukeboxTrackIdx = nextIdx;
+        jukeboxTrackName = trackName;
+        jukeboxPos.x = st.x;
+        jukeboxPos.y = typeof it.y === 'number' ? it.y : (st.floorY + 1.15);
+        jukeboxPos.z = st.z;
+        if (audio && typeof audio.playJukeboxTrack === 'function') {
+          audio.playJukeboxTrack(nextIdx, jukeboxPos);
+        } else if (audio && typeof audio.playDoorFoley === 'function') {
+          audio.playDoorFoley('shop_door');
+        }
+      } else {
+        jukeboxPlaying = false;
+        jukeboxTrackIdx = -1;
+        jukeboxTrackName = '';
+        if (audio && typeof audio.playJukeboxTrack === 'function') {
+          audio.playJukeboxTrack(0, false);
+        } else if (audio && typeof audio.playDoorFoley === 'function') {
+          audio.playDoorFoley('shop_door');
+        }
+      }
+
       return {
         handled: true,
-        label: st.label,
-        message: (st.label || 'JUKEBOX') + ' — PLAYING: ' + title,
         stationType: 'jukebox',
-        action: 'play_track',
-        track,
-        trackIdx: idx,
+        action: 'jukebox',
+        trackName,
+        playing,
+        trackIdx: nextIdx,
+        label: st.label || 'JUKEBOX',
+        message: playing
+          ? ((st.label || 'JUKEBOX') + ' — PLAYING: ' + trackName)
+          : ((st.label || 'JUKEBOX') + ' — STOPPED'),
       };
     }
 
@@ -1411,33 +1476,20 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     }
 
     if (type === 'notice_board') {
-      const contracts = (it && Array.isArray(it.contracts) && it.contracts.length)
-        ? it.contracts
-        : generateNoticeContracts((st.entry.seedId || 1) * 31 + Math.floor(lastGameMinute / 60), 3);
-      let accepted = null;
-      if (economy && typeof economy.acceptContract === 'function') {
-        for (let i = 0; i < contracts.length; i++) {
-          const res = economy.acceptContract(contracts[i]);
-          if (res && res.ok) { accepted = res.contract; break; }
-        }
-      }
+      const seed = (st.entry.seedId || 1) * 31 + Math.floor(lastGameMinute / 60) + (noticeBoardCursor++);
+      const contracts = generateNoticeContracts(seed, 3);
+      const contract = contracts[0] || null;
       if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
-      let msg;
-      if (accepted) {
-        msg = 'CONTRACT ACCEPTED: ' + accepted.title + ' (+$' + accepted.reward + ')';
-      } else if (economy && Array.isArray(economy.contracts)) {
-        const act = economy.contracts.filter((c) => c.status === 'active').length;
-        msg = 'NOTICE BOARD: ' + act + ' ACTIVE CONTRACT' + (act === 1 ? '' : 'S');
-      } else {
-        msg = 'NOTICE BOARD: ' + (contracts[0] ? contracts[0].title : 'CHECK BACK LATER');
-      }
+      const msg = contract
+        ? ('NOTICE BOARD: ' + contract.title + ' (+$' + contract.reward + ')')
+        : 'NOTICE BOARD: CHECK BACK LATER';
       return {
         handled: true,
-        label: st.label,
-        message: msg,
         stationType: 'notice_board',
-        action: 'contract',
-        contract: accepted,
+        action: 'accept_contract',
+        contract,
+        label: st.label || 'NOTICE BOARD',
+        message: msg,
       };
     }
 
@@ -1452,29 +1504,16 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
       };
     }
 
-    if (type === 'shop_counter') {
-      const cat = (it && Array.isArray(it.catalog) && it.catalog.length) ? it.catalog : SHOP_CATALOG;
-      const itemDef = cat && cat.length ? cat[shopBuyCursor++ % cat.length] : null;
-      let msg = st.label || 'SHOP COUNTER';
-      if (economy && typeof economy.buyItem === 'function' && itemDef) {
-        const res = economy.buyItem(itemDef.id);
-        if (res && res.ok) {
-          if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
-          msg = 'BOUGHT ' + res.item.name + ' ($' + res.item.price + ') — CASH $' + res.cash;
-        } else if (res && res.reason === 'INSUFFICIENT_FUNDS') {
-          msg = 'NEED $' + res.needed + ' (CASH $' + res.cash + ')';
-        } else {
-          msg = 'INVENTORY FULL';
-        }
-      } else if (audio && typeof audio.playDoorFoley === 'function') {
-        audio.playDoorFoley('shop_door');
-      }
+    if (type === 'shop_counter' || type === 'counter') {
+      if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
+      const shopKind = resolveShopKind(st.entry.roomType);
       return {
         handled: true,
-        label: st.label,
-        message: msg,
-        stationType: 'shop_counter',
-        action: 'buy',
+        stationType: type,
+        action: 'open_shop',
+        shopKind,
+        label: st.label || 'SHOP COUNTER',
+        message: st.label || 'SHOP COUNTER',
       };
     }
 
@@ -1482,11 +1521,11 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
       if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
       return {
         handled: true,
-        label: st.label,
-        message: (st.label || 'ESPRESSO BAR') + ' — FRESH BREW (+35 HP & STAMINA)',
         stationType: 'coffee_station',
-        action: 'heal',
-        amount: 35,
+        action: 'open_shop',
+        shopKind: 'cafe',
+        label: st.label || 'ESPRESSO BAR',
+        message: (st.label || 'ESPRESSO BAR') + ' — CAFE MENU',
       };
     }
 
@@ -1494,11 +1533,11 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
       if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
       return {
         handled: true,
-        label: st.label,
-        message: (st.label || 'CLINIC') + ' — FULL TREATMENT (+100 HP & STAMINA)',
         stationType: 'clinic_station',
-        action: 'heal',
-        amount: 100,
+        action: 'open_shop',
+        shopKind: 'clinic',
+        label: st.label || 'CLINIC',
+        message: (st.label || 'CLINIC') + ' — CLINIC SUPPLIES',
       };
     }
 
@@ -1514,15 +1553,15 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
       };
     }
 
-    if (type === 'vending') {
+    if (type === 'vending' || type === 'vending_station') {
       if (audio && typeof audio.playDoorFoley === 'function') audio.playDoorFoley('shop_door');
       return {
         handled: true,
-        label: st.label,
-        message: (st.label || 'VENDING') + ' — REFRESHED (+25 HP & STAMINA)',
-        stationType: 'vending',
-        action: 'heal',
-        amount: 25,
+        stationType: type,
+        action: 'open_shop',
+        shopKind: 'shop',
+        label: st.label || 'VENDING MACHINE',
+        message: (st.label || 'VENDING MACHINE') + ' — SNACKS & DRINKS',
       };
     }
 
@@ -1547,12 +1586,14 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
           duration: 3.0,
         });
       }
+      const shopKind = resolveShopKind(k.kind || st.entry.roomType);
       return {
         handled: true,
+        stationType: 'keeper',
+        action: 'open_shop',
+        shopKind,
         label: st.label,
         message: line,
-        stationType: 'keeper',
-        action: k.service || 'chat',
       };
     }
 
@@ -1892,6 +1933,9 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
   }
 
   function dispose() {
+    jukeboxPlaying = false;
+    jukeboxTrackIdx = -1;
+    jukeboxTrackName = '';
     _evictList.length = 0;
     for (const entry of entries.values()) {
       _evictList.push(entry);
@@ -1922,6 +1966,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     notifyExternalEvent,
     getNearestStation,
     interactNearestStation,
+    getActiveJukeboxState,
     notifyPedestrianDoorPass,
     getOpenDoorsNear,
     dispose,

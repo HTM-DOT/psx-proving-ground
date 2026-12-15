@@ -313,6 +313,9 @@ function buildPixelHUD(hudRoot, actions, track) {
       el.id === 'psx-live-banner' ||
       el.id === 'psx-clock' ||
       el.id === 'psx-garage-menu' ||
+      el.id === 'psx-shop-menu' ||
+      el.id === 'psx-contract-hud' ||
+      el.id === 'psx-jukebox-pill' ||
       el.classList.contains('rp-bar') ||
       el.classList.contains('flir-overlay') ||
       el.classList.contains('crash-letterbox')
@@ -324,6 +327,7 @@ function buildPixelHUD(hudRoot, actions, track) {
   let AM = getStrings('aiModes');
   let P = getStrings('police');
   let M = getStrings('mechanical');
+  let C = getStrings('contract');
 
   // --- TOP-LEFT CONTAINER ---
   const topLeft = document.createElement('div');
@@ -357,6 +361,12 @@ function buildPixelHUD(hudRoot, actions, track) {
   const footCanvas = makePixelCanvas(148, 26, 148, 26);
   footWrap.appendChild(footCanvas.canvas);
   topLeft.appendChild(footWrap);
+
+  // G07: Tiny PSX Quick-Use Item Indicator ([Q] ITEM (xN)) when player owns >= 1 consumable
+  const quickItemPill = document.createElement('div');
+  quickItemPill.id = 'psx-quick-item';
+  quickItemPill.className = 'hud-quick-item';
+  topLeft.appendChild(quickItemPill);
 
   // 1:1 integer pixel plaque
   const plaque = makePixelCanvas(220, 40, 220, 40);
@@ -457,6 +467,40 @@ function buildPixelHUD(hudRoot, actions, track) {
   mechPillsWrap.appendChild(mechFuelPill);
   mechPillsWrap.appendChild(mechFirePill);
   hudRoot.appendChild(mechPillsWrap);
+
+  // G07: Compact PSX Contract Tracker Pill (#psx-contract-hud, hidden when no contract is active)
+  let contractWrap = hudRoot.querySelector('#psx-contract-hud');
+  if (!contractWrap) {
+    contractWrap = document.createElement('div');
+    contractWrap.id = 'psx-contract-hud';
+    hudRoot.appendChild(contractWrap);
+  }
+  contractWrap.innerHTML = '';
+  const contractHead = document.createElement('div');
+  contractHead.className = 'ct-head';
+  const contractHeaderEl = document.createElement('span');
+  contractHeaderEl.className = 'ct-hdr';
+  contractHeaderEl.textContent = (C && C.activeHeader) || 'ACTIVE CONTRACT';
+  const contractRewardEl = document.createElement('span');
+  contractRewardEl.className = 'ct-reward';
+  contractHead.appendChild(contractHeaderEl);
+  contractHead.appendChild(contractRewardEl);
+
+  const contractTitleEl = document.createElement('div');
+  contractTitleEl.className = 'ct-title';
+
+  const contractMeta = document.createElement('div');
+  contractMeta.className = 'ct-meta';
+  const contractDistEl = document.createElement('span');
+  contractDistEl.className = 'ct-dist';
+  const contractTimeEl = document.createElement('span');
+  contractTimeEl.className = 'ct-time';
+  contractMeta.appendChild(contractDistEl);
+  contractMeta.appendChild(contractTimeEl);
+
+  contractWrap.appendChild(contractHead);
+  contractWrap.appendChild(contractTitleEl);
+  contractWrap.appendChild(contractMeta);
 
   let perfVisible = false;
   let perfLastTickMs = 0;
@@ -1152,6 +1196,15 @@ function buildPixelHUD(hudRoot, actions, track) {
   let lastWantedVisible = null;
   let lastWantedKey = -1;
   let lastMechKey = -1;
+  // G07: Contract tracker & quick-use item dirty-checking primitives
+  let lastContractVisible = null;
+  let lastContractTitle = null;
+  let lastContractDist = -1;
+  let lastContractReward = -1;
+  let lastContractSec = -1;
+  let lastQuickVisible = null;
+  let lastQuickLabel = null;
+  let lastQuickCount = -2;
 
   function zoneDamageHash(tel) {
     const z = tel && tel.zones;
@@ -1381,6 +1434,81 @@ function buildPixelHUD(hudRoot, actions, track) {
         mechFirePill.style.display = hasFire ? 'block' : 'none';
       }
     }
+
+    // G07: Active Contract Tracker Pill (#psx-contract-hud)
+    const ac = uiState && (uiState.activeContract || uiState.contract);
+    const hasFlatContract = Boolean(uiState && uiState.contractTitle);
+    const wantContract = Boolean((ac && ac.active !== false) || hasFlatContract);
+    if (lastContractVisible !== wantContract) {
+      lastContractVisible = wantContract;
+      contractWrap.classList.toggle('ct-active', wantContract);
+      if (!wantContract) {
+        lastContractTitle = null;
+        lastContractDist = -1;
+        lastContractReward = -1;
+        lastContractSec = -1;
+      }
+    }
+    if (wantContract) {
+      const cKind = ac && ac.kind ? String(ac.kind) : '';
+      const ctTitle = String(
+        (ac && (ac.title || ac.label)) ||
+        (cKind && C && C[cKind]) ||
+        (uiState && uiState.contractTitle) ||
+        cKind ||
+        ((C && C.activeHeader) || 'CONTRACT')
+      ).toUpperCase();
+      const rawDist = ac
+        ? (ac.distanceM !== undefined ? ac.distanceM : (ac.distance !== undefined ? ac.distance : (ac.distM !== undefined ? ac.distM : (ac.dist !== undefined ? ac.dist : 0))))
+        : ((uiState && uiState.contractDistM) || 0);
+      const ctDist = Math.max(0, Math.round(Number.isFinite(rawDist) ? rawDist : 0));
+      const rawReward = ac
+        ? (ac.reward !== undefined ? ac.reward : (ac.payout !== undefined ? ac.payout : (ac.cashReward !== undefined ? ac.cashReward : 0)))
+        : ((uiState && uiState.contractReward) || 0);
+      const ctReward = Math.max(0, Math.round(Number.isFinite(rawReward) ? rawReward : 0));
+      const rawTime = ac
+        ? (ac.timeLeftSec !== undefined ? ac.timeLeftSec : (ac.timeLeft !== undefined ? ac.timeLeft : (ac.remainingSec !== undefined ? ac.remainingSec : (ac.remaining !== undefined ? ac.remaining : (ac.timer !== undefined ? ac.timer : 0)))))
+        : ((uiState && uiState.contractTimeLeft) || 0);
+      const ctSec = Math.max(0, Math.ceil(Number.isFinite(rawTime) ? rawTime : 0));
+
+      if (ctTitle !== lastContractTitle) {
+        lastContractTitle = ctTitle;
+        contractTitleEl.textContent = ctTitle;
+      }
+      if (ctDist !== lastContractDist) {
+        lastContractDist = ctDist;
+        contractDistEl.textContent = ctDist + ' m';
+      }
+      if (ctReward !== lastContractReward) {
+        lastContractReward = ctReward;
+        contractRewardEl.textContent = '+$' + ctReward;
+      }
+      if (ctSec !== lastContractSec) {
+        lastContractSec = ctSec;
+        const mm = String(Math.floor(ctSec / 60)).padStart(2, '0');
+        const ss = String(ctSec % 60).padStart(2, '0');
+        contractTimeEl.textContent = mm + ':' + ss;
+        contractTimeEl.classList.toggle('ct-urgent', ctSec > 0 && ctSec <= 20);
+      }
+    }
+
+    // G07: Quick-Use Item Indicator ([Q] ITEM (xN))
+    const rawQuick = (uiState && typeof uiState.quickItemLabel === 'string') ? uiState.quickItemLabel.trim() : '';
+    const rawQuickCnt = (uiState && typeof uiState.quickItemCount === 'number') ? uiState.quickItemCount : -1;
+    const wantQuick = rawQuick.length > 0 && rawQuickCnt !== 0;
+    if (wantQuick !== lastQuickVisible || rawQuick !== lastQuickLabel || rawQuickCnt !== lastQuickCount) {
+      lastQuickVisible = wantQuick;
+      lastQuickLabel = rawQuick;
+      lastQuickCount = rawQuickCnt;
+      quickItemPill.classList.toggle('qi-active', wantQuick);
+      if (wantQuick) {
+        let lbl = rawQuick.startsWith('[') ? rawQuick : ('[Q] ' + rawQuick);
+        if (rawQuickCnt > 0 && lbl.indexOf('(x') === -1 && lbl.indexOf('(X') === -1) {
+          lbl = lbl + ' (x' + rawQuickCnt + ')';
+        }
+        quickItemPill.textContent = lbl.toUpperCase();
+      }
+    }
   }
 
   // B38 / B39: Invalidate dialCache on resize and refresh all HUD strings + dirty flags on language change
@@ -1396,6 +1524,8 @@ function buildPixelHUD(hudRoot, actions, track) {
     AM = getStrings('aiModes');
     P = getStrings('police');
     M = getStrings('mechanical');
+    C = getStrings('contract');
+    contractHeaderEl.textContent = (C && C.activeHeader) || 'ACTIVE CONTRACT';
     menuMiniBtn.textContent = S.menuBtn;
     hudMiniBtn.textContent = S.hudBtn;
     for (let i = 0; i < tileDefs.length; i++) {
@@ -1425,6 +1555,7 @@ function buildPixelHUD(hudRoot, actions, track) {
     footHpQ = -1;
     lastWantedKey = -1;
     lastMechKey = -1;
+    lastContractTitle = null;
     perfLastPaintMs = 0;
   });
 
@@ -1440,6 +1571,8 @@ function buildPixelHUD(hudRoot, actions, track) {
       perfPanel.remove();
       wantedWrap.remove();
       mechPillsWrap.remove();
+      contractWrap.remove();
+      quickItemPill.remove();
     }
   };
 }

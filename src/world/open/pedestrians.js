@@ -11,7 +11,7 @@ import {
   CLOCK_RATE, DAY,
 } from './people.js';
 import { streetscape, signalPhase } from './streetscape.js';
-import { createNpcBubbleSystem, pickConversationPair } from './npc_bubbles.js';
+import { createNpcBubbleSystem, pickConversationPair, getTimePeriod, pickTimeBubble } from './npc_bubbles.js';
 
 // The people on the streets near the player. Every resident has a day (people.js); the few whose
 // day puts them outdoors near the player are brought to life here as walkers with human perception
@@ -457,6 +457,9 @@ export function createPedestrians(region, scene, opts = {}) {
   let lastFocusX = 0;
   let lastFocusZ = 0;
   let lastCars = null;
+  let currentTimePeriod = 'midday';
+  let lastGameMinute = 720;
+  const _statsOut = { live: 0, drawn: 0, incapacitated: 0, timePeriod: 'midday', gameMinute: 720, encounters: 0 };
   const _crossSegs = [];
   const npcBubbles = opts.bubbles || createNpcBubbleSystem(scene);
 
@@ -589,8 +592,13 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'shop_exit') { pool = BARKS.greet_warm; bubbleCat = 'shop_exit'; bubbleMood = 'greeting'; }
     else if (kind === 'rain') { pool = BARKS.rain; bubbleCat = 'rain'; bubbleMood = 'chat'; }
     else if (kind === 'rain_heavy') { pool = BARKS.rain; bubbleCat = 'rain_heavy'; bubbleMood = 'chat'; }
-    else if (kind === 'night') { pool = BARKS.night; bubbleCat = 'chat'; bubbleMood = 'chat'; }
-    else if (kind === 'morning') { pool = BARKS.morning; bubbleCat = 'greeting'; bubbleMood = 'greeting'; }
+    else if (kind === 'night' || kind === 'time_night') { pool = BARKS.night; bubbleCat = 'time_night'; bubbleMood = 'chat'; }
+    else if (kind === 'morning' || kind === 'time_morning') { pool = BARKS.morning; bubbleCat = 'time_morning'; bubbleMood = 'greeting'; }
+    else if (kind === 'midday' || kind === 'time_midday') { pool = BARKS.chat; bubbleCat = 'time_midday'; bubbleMood = 'chat'; }
+    else if (kind === 'evening' || kind === 'time_evening') { pool = BARKS.greet_warm; bubbleCat = 'time_evening'; bubbleMood = 'greeting'; }
+    else if (kind === 'encounter_busker') { pool = BARKS.greet_warm; bubbleCat = 'encounter_busker'; bubbleMood = 'greeting'; }
+    else if (kind === 'encounter_phone') { pool = BARKS.greet_busy; bubbleCat = 'encounter_phone'; bubbleMood = 'call'; }
+    else if (kind === 'encounter_breakdown') { pool = BARKS.annoyed; bubbleCat = 'encounter_breakdown'; bubbleMood = 'call'; }
     else if (kind === 'car_damage') { pool = BARKS.car_damage; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'car_fast') { pool = BARKS.car_fast; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'player_horn') { pool = BARKS.annoyed; bubbleCat = 'player_horn'; bubbleMood = 'panic'; }
@@ -606,7 +614,11 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     const seed = a.res.id + Math.floor(simTime * 0.5);
     const idx = Math.floor(idHash(seed) * pool.length) % pool.length;
-    const text = pool[idx];
+    let timeBubbleText = null;
+    if (bubbleCat === 'time_morning' || bubbleCat === 'time_midday' || bubbleCat === 'time_evening' || bubbleCat === 'time_night') {
+      timeBubbleText = pickTimeBubble(bubbleCat.slice(5), undefined, seed);
+    }
+    const text = timeBubbleText || pool[idx];
     a.barkCooldown = (kind === 'panic' || kind === 'flee' || kind === 'hurt') ? 2.6 : 5.2;
 
     // C06: Compute distance to player BEFORE spawning bubble so distant NPCs never starve the 12-slot pool
@@ -615,6 +627,7 @@ export function createPedestrians(region, scene, opts = {}) {
       npcBubbles.spawn({
         ownerId: a.res.id,
         agent: a,
+        text: timeBubbleText || undefined,
         category: bubbleCat,
         mood: bubbleMood,
         x: a.x,
@@ -729,6 +742,28 @@ export function createPedestrians(region, scene, opts = {}) {
     return { x: place.x + Math.cos(y) * u, z: place.z + Math.sin(y) * u, yaw: Math.PI - y + (((res.id * 0.71) % 1) - 0.5) * 0.8, sit: 0, key: null };
   }
 
+  /** G05: Deterministically assign lightweight ambient micro-role to select idle NPCs near plazas/benches/sidewalks. */
+  function assignEncounterRole(a, place) {
+    a.encounterRole = null;
+    if (!a || a.down > 0 || isLowProfile(a.state)) return;
+    if (place && place.stay === 'inside') return;
+    const h = idHash(a.res.id * 7 + 13);
+    const standing = !a.seat || a.seat.sit < 0.5;
+    if (standing) {
+      if (h < 0.10 && currentTimePeriod !== 'night') a.encounterRole = 'busker';
+      else if (h < 0.20) a.encounterRole = 'commuter_phone';
+      else if (h < 0.28) a.encounterRole = 'breakdown_wait';
+    } else if (h < 0.10) {
+      a.encounterRole = 'commuter_phone';
+    }
+    if (a.encounterRole) {
+      a.encounterOriginX = a.seat ? a.seat.x : a.x;
+      a.encounterOriginZ = a.seat ? a.seat.z : a.z;
+      a.encounterOriginYaw = a.seat ? a.seat.yaw : a.yaw;
+      a.encounterCooldown = 3.0 + (a.res.id % 5) * 1.2;
+    }
+  }
+
   function spawn(res, s, k, walked, healthRec = null) {
     const acts = s.acts, act = acts[k];
     const repGen = healthRec ? (healthRec.replacementGen || 0) : 0;
@@ -773,6 +808,10 @@ export function createPedestrians(region, scene, opts = {}) {
       pendingReplyText: null, pendingReplyT: 0, pendingReplyFrom: null,
       benchChatCooldown: 5 + (res.id % 7) * 1.6,
       shopVisit: null, shopVisitCooldown: 8 + (res.id % 11) * 2.0,
+      timeBarkCooldown: 8 + (res.id % 13) * 1.6,
+      encounterRole: null,
+      encounterCooldown: 4 + (res.id % 7) * 1.4,
+      encounterOriginX: 0, encounterOriginZ: 0, encounterOriginYaw: 0,
       playerReactCooldown: 0,
       phoneT: 0, phoneCooldown: 8 + (res.id % 11) * 1.8,
       pairPartner: null, pairT: 0, persistentPair: false,
@@ -801,6 +840,7 @@ export function createPedestrians(region, scene, opts = {}) {
       a.seat = claimSeat(res, act.place);
       a.seatKey = a.seat.key;
       a.x = a.seat.x; a.z = a.seat.z; a.yaw = a.seat.yaw; a.sit = a.seat.sit;
+      assignEncounterRole(a, act.place);
     }
     const spawnGi = ground.getGroundInfo(a.x, a.z);
     if (isWater(spawnGi)) { releaseSeat(a); return null; }
@@ -839,6 +879,7 @@ export function createPedestrians(region, scene, opts = {}) {
         }
       }
       if (live.size >= MAX_LIVE) break;
+      if (currentTimePeriod === 'night' && live.size >= 24 && (res.id % 3) !== 0) continue;
       if (budget <= 0) break;
       const known = schedules.get(res.id);
       if (!known || known.day !== day) budget -= 1;
@@ -1925,6 +1966,8 @@ export function createPedestrians(region, scene, opts = {}) {
     const aliveUpright = a.down <= 0 && !isLowProfile(a.state);
     a.benchChatCooldown = Math.max(0, (a.benchChatCooldown || 0) - dt);
     a.shopVisitCooldown = Math.max(0, (a.shopVisitCooldown || 0) - dt);
+    a.timeBarkCooldown = Math.max(0, (a.timeBarkCooldown || 0) - dt);
+    a.encounterCooldown = Math.max(0, (a.encounterCooldown || 0) - dt);
     a.playerReactCooldown = Math.max(0, (a.playerReactCooldown || 0) - dt);
 
     // E06: Step scheduled 2-way conversation reply
@@ -2025,34 +2068,55 @@ export function createPedestrians(region, scene, opts = {}) {
       if (a.barkCooldown <= 0 && (heavyRain ? (a.res.id % 3 === 0) : (a.res.id % 5 === 0))) {
         emitBark(a, heavyRain ? 'rain_heavy' : 'rain');
       }
-    } else if (!rain && aliveUpright && a.barkCooldown <= 0 && a.panic <= 0 && (a.res.id % 19 === 0)) {
-      const hr = ((minute % DAY) + DAY) % DAY / 60;
-      if (hr >= 21 || hr < 5) emitBark(a, 'night');
-      else if (hr >= 6 && hr < 9) emitBark(a, 'morning');
+    } else if (!rain && aliveUpright && a.barkCooldown <= 0 && a.timeBarkCooldown <= 0 && a.panic <= 0 && !a.encounterRole && ((a.res.id + frame) % 19 === 0)) {
+      const tdx = a.x - lastFocusX, tdz = a.z - lastFocusZ;
+      if (tdx * tdx + tdz * tdz <= 26.0 * 26.0) {
+        emitBark(a, 'time_' + currentTimePeriod);
+        a.timeBarkCooldown = 18.0 + (a.res.id % 9) * 2.5;
+      }
     }
 
-    // E07: Occasional walk-in shop/cafe/bar visit when passing open doors
+    // E07 + G04: Time-of-day weighted walk-in shop/cafe/bar visit when passing open doors
     if (
       a.mode === 'walk' && aliveUpright && a.panic <= 0 && !a.chatPartner && !a.witnessState && !a.onRoad &&
       a.shopVisitCooldown <= 0 && env && Array.isArray(env.openDoors) && env.openDoors.length > 0 &&
       ((a.res.id + frame) & 15) === 0
     ) {
-      let bestDoor = null, bestD2 = 10.5 * 10.5;
+      let bestDoor = null, bestScore = 11.5 * 11.5, bestUse = '';
       for (let di = 0; di < env.openDoors.length; di++) {
         const d = env.openDoors[di];
         if (!d || d.open === false) continue;
         const u = d.use ? String(d.use).toLowerCase() : '';
         if (u && u !== 'shop' && u !== 'cafe' && u !== 'bar' && u !== 'diner' && u !== 'store' && u !== 'bakery' && u !== 'market') continue;
         const ddx = d.x - a.x, ddz = d.z - a.z, dd2 = ddx * ddx + ddz * ddz;
-        if (dd2 < bestD2) { bestD2 = dd2; bestDoor = d; }
+        if (dd2 >= 11.5 * 11.5) continue;
+        let preferred = false;
+        if (currentTimePeriod === 'morning') preferred = (u === 'cafe' || u === 'diner' || u === 'shop' || u === 'bakery');
+        else if (currentTimePeriod === 'midday') preferred = (u === 'cafe' || u === 'diner' || u === 'shop' || u === 'bakery' || u === 'market');
+        else if (currentTimePeriod === 'evening') preferred = (u === 'bar' || u === 'diner');
+        else if (currentTimePeriod === 'night') preferred = (u === 'bar');
+        const score = preferred ? dd2 * 0.55 : dd2;
+        if (score < bestScore) { bestScore = score; bestDoor = d; bestUse = u; }
       }
-      if (bestDoor && idHash(a.res.id + Math.floor(simTime * 0.1)) < 0.24) {
-        a.mode = 'shop_visit';
-        a.shopVisit = { phase: 'enter', door: bestDoor, timer: 6.0 + (a.res.id % 7), elapsed: 0, isRainShelter: false };
-        a.shopVisitCooldown = 36 + (a.res.id % 11) * 3.0;
-        if (a.barkCooldown <= 0) emitBark(a, 'shop_enter');
-      } else if (bestDoor) {
-        a.shopVisitCooldown = 12 + (a.res.id % 5) * 2.0;
+      if (bestDoor) {
+        let visitChance = 0.24;
+        if (currentTimePeriod === 'morning') {
+          visitChance = (bestUse === 'cafe' || bestUse === 'diner' || bestUse === 'shop' || bestUse === 'bakery') ? 0.38 : 0.16;
+        } else if (currentTimePeriod === 'midday') {
+          visitChance = (bestUse === 'cafe' || bestUse === 'diner' || bestUse === 'shop') ? 0.30 : 0.22;
+        } else if (currentTimePeriod === 'evening') {
+          visitChance = (bestUse === 'bar' || bestUse === 'diner') ? 0.36 : 0.18;
+        } else if (currentTimePeriod === 'night') {
+          visitChance = (bestUse === 'bar') ? 0.42 : 0.08;
+        }
+        if (idHash(a.res.id + Math.floor(simTime * 0.1)) < visitChance) {
+          a.mode = 'shop_visit';
+          a.shopVisit = { phase: 'enter', door: bestDoor, timer: 6.0 + (a.res.id % 7), elapsed: 0, isRainShelter: false };
+          a.shopVisitCooldown = 36 + (a.res.id % 11) * 3.0;
+          if (a.barkCooldown <= 0) emitBark(a, 'shop_enter');
+        } else {
+          a.shopVisitCooldown = 12 + (a.res.id % 5) * 2.0;
+        }
       }
     }
 
@@ -2571,8 +2635,62 @@ export function createPedestrians(region, scene, opts = {}) {
         a.phoneT = 4.5 + (a.res.id % 5) * 0.9;
         a.phoneCooldown = 18 + (a.res.id % 7) * 3;
       }
+      // G05: Lightweight ambient street encounter micro-roles (busker / commuter_phone / breakdown_wait)
+      if (a.encounterRole && aliveUpright && a.panic <= 0 && !rain) {
+        const er = a.encounterRole;
+        if (er === 'busker' && a.sit < 0.5) {
+          a.yaw = a.encounterOriginYaw + Math.sin(simTime * 3.2 + a.res.id) * 0.22;
+          a.headTargetYaw = Math.sin(simTime * 2.4 + a.res.id) * 0.35;
+          a.headHoldT = Math.max(a.headHoldT, 0.25);
+          a.phoneT = 0;
+        } else if (er === 'commuter_phone' || er === 'breakdown_wait') {
+          if (er === 'commuter_phone') {
+            a.phoneT = Math.max(a.phoneT, 1.5);
+          } else {
+            a.phoneT = Math.sin(simTime * 0.45 + a.res.id) > -0.2 ? Math.max(a.phoneT, 1.2) : 0;
+            a.headTargetYaw = Math.sin(simTime * 1.4 + a.res.id) * 0.65;
+            a.headHoldT = Math.max(a.headHoldT, 0.25);
+          }
+          if (a.sit < 0.5) {
+            const paceAmp = er === 'breakdown_wait' ? 0.70 : 0.60;
+            const paceFreq = er === 'breakdown_wait' ? 1.15 : 0.95;
+            const paceAng = simTime * paceFreq + a.res.id * 1.3;
+            const offset = Math.sin(paceAng) * paceAmp;
+            const tangX = Math.cos(a.encounterOriginYaw);
+            const tangZ = -Math.sin(a.encounterOriginYaw);
+            const targetX = a.encounterOriginX + tangX * offset;
+            const targetZ = a.encounterOriginZ + tangZ * offset;
+            const giPace = ground.getGroundInfo(targetX, targetZ);
+            if (!isWater(giPace) && giPace.surface !== 'asphalt') {
+              const pdxP = targetX - a.x, pdzP = targetZ - a.z;
+              const pLen = Math.hypot(pdxP, pdzP);
+              a.x = targetX;
+              a.z = targetZ;
+              a.gy = giPace.height;
+              a.gyT = 1;
+              const paceVel = Math.abs(Math.cos(paceAng)) * paceAmp * paceFreq;
+              a.speed = paceVel;
+              if (paceVel > 0.08) a.phase += dt * paceVel * 4.4;
+              if (pLen > 0.002) {
+                const pYaw = Math.atan2(-pdxP, -pdzP);
+                let dyP = pYaw - a.yaw; dyP = Math.atan2(Math.sin(dyP), Math.cos(dyP));
+                a.yaw += dyP * Math.min(1, dt * 6);
+              }
+            }
+          }
+        }
+        if (a.encounterCooldown <= 0 && a.barkCooldown <= 0) {
+          const epdx = lastFocusX - a.x, epdz = lastFocusZ - a.z;
+          if (epdx * epdx + epdz * epdz <= 18.0 * 18.0) {
+            const barkKind = er === 'busker' ? 'encounter_busker' : (er === 'commuter_phone' ? 'encounter_phone' : 'encounter_breakdown');
+            emitBark(a, barkKind);
+            a.encounterCooldown = 16.0 + (a.res.id % 7) * 2.2;
+          }
+        }
+      }
       if (m >= act.until || a.restLeft || (rain && act.stay === 'sit')) {
         releaseSeat(a);
+        a.encounterRole = null;
         a.phoneT = 0;
         if (a.k + 1 >= acts.length) { a.gone = true; return; }
         a.k++;
@@ -2645,6 +2763,7 @@ export function createPedestrians(region, scene, opts = {}) {
       a.mode = 'rest';
       a.seat = claimSeat(a.res, act.place);
       a.seatKey = a.seat.key;
+      assignEncounterRole(a, act.place);
       return;
     }
 
@@ -2747,7 +2866,8 @@ export function createPedestrians(region, scene, opts = {}) {
 
     const injuredScale = a.state === 'crawling' ? 0.28 : a.state === 'leaning' ? 0.42 : (a.state === 'injured_limp' || a.state === 'injured' || a.state === 'limping') ? 0.58 : 1;
     const phoneScale = a.phoneT > 0 ? 0.78 : 1;
-    let baseSpeed = (a.panic > 0 && a.state !== 'crawling' ? RUN : a.res.speed * (rain ? 1.25 : 1) * phoneScale) * injuredScale;
+    const todSpeedScale = currentTimePeriod === 'morning' ? 1.12 : (currentTimePeriod === 'evening' ? 0.94 : 1.0);
+    let baseSpeed = (a.panic > 0 && a.state !== 'crawling' ? RUN : a.res.speed * todSpeedScale * (rain ? 1.25 : 1) * phoneScale) * injuredScale;
     if (a.pairPartner && !a.pairPartner.gone && a.panic <= 0) {
       baseSpeed = baseSpeed * 0.5 + Math.max(0.85, a.pairPartner.speed) * 0.5;
     }
@@ -2873,6 +2993,7 @@ export function createPedestrians(region, scene, opts = {}) {
       a.mode = 'rest';
       a.seat = claimSeat(a.res, act.place);
       a.seatKey = a.seat.key;
+      assignEncounterRole(a, act.place);
     }
   }
 
@@ -3071,7 +3192,7 @@ export function createPedestrians(region, scene, opts = {}) {
               if (dirDot > 0.75 && d2 > 0.7 && d2 < 4.5 && !a.pairPartner && !b.pairPartner) {
                 a.pairPartner = b; a.pairT = 6.0;
                 b.pairPartner = a; b.pairT = 6.0;
-              } else if (d2 > 0.85 && d2 < 2.6 * 2.6 && a.chatCooldown <= 0 && b.chatCooldown <= 0 && (soc + bSoc) > 1.15) {
+              } else if (d2 > 0.85 && d2 < 2.6 * 2.6 && a.chatCooldown <= 0 && b.chatCooldown <= 0 && (soc + bSoc) > (currentTimePeriod === 'midday' ? 0.92 : (currentTimePeriod === 'night' ? 1.55 : 1.15))) {
                 const dur = 4.5 + ((a.res.id + b.res.id) % 5) * 0.9;
                 a.chatPartner = b; a.chatT = dur; a.phoneT = 0;
                 b.chatPartner = a; b.chatT = dur; b.phoneT = 0;
@@ -3122,8 +3243,9 @@ export function createPedestrians(region, scene, opts = {}) {
             const dx = a.x - b.x, dz = a.z - b.z, d2 = dx * dx + dz * dz;
             if (d2 > 0.35 && d2 < 3.0 * 3.0) {
               if (startTwoWayConversation(a, b)) {
-                a.benchChatCooldown = 14 + (a.res.id % 6) * 2.0;
-                b.benchChatCooldown = 14 + (b.res.id % 6) * 2.0;
+                const baseBenchCd = currentTimePeriod === 'midday' ? 10 : (currentTimePeriod === 'night' ? 24 : 14);
+                a.benchChatCooldown = baseBenchCd + (a.res.id % 6) * 2.0;
+                b.benchChatCooldown = baseBenchCd + (b.res.id % 6) * 2.0;
                 paired = true;
                 break;
               }
@@ -3512,7 +3634,7 @@ export function createPedestrians(region, scene, opts = {}) {
       else if (a.staggerT > 0 || a.state === 'crawling' || a.state === 'leaning') a.faceExpr = FACE_EXPR.PAIN;
       else if (a.panic > 0 || a.startleT > 0 || a.evadeT > 0 || a.witnessState === 'check_victim') a.faceExpr = FACE_EXPR.SURPRISE;
       else if (a.speed > 3.2) a.faceExpr = FACE_EXPR.EFFORT;
-      else if (a.chatT > 0 || a.persistentPair || a.witnessState === 'heckle') a.faceExpr = FACE_EXPR.TALK;
+      else if (a.chatT > 0 || a.persistentPair || a.witnessState === 'heckle' || a.encounterRole === 'busker' || (a.encounterRole && a.phoneT > 0)) a.faceExpr = FACE_EXPR.TALK;
       else if (((simTime + (a.res.id % 11) * 0.37) % 4.6) > 4.46) a.faceExpr = FACE_EXPR.BLINK;
       else a.faceExpr = FACE_EXPR.NEUTRAL;
 
@@ -3579,9 +3701,11 @@ export function createPedestrians(region, scene, opts = {}) {
           poseMod.stagger = a.staggerT > 0 ? Math.min(1, a.staggerT * 1.5) : 0;
           poseMod.startle = a.startleT > 0 ? Math.min(1, a.startleT * 8) : 0;
           poseMod.crouch = a.witnessState === 'check_victim' ? 1 : 0;
-          poseMod.alertness = a.alertness || 0;
-          poseMod.talk = (a.chatT > 0 || a.witnessState === 'heckle') ? 1 : 0;
-          poseMod.talkPhase = simTime + (a.res.id % 13) * 0.9;
+          poseMod.alertness = a.encounterRole === 'breakdown_wait' ? Math.max(a.alertness || 0, 0.65) : (a.alertness || 0);
+          const encBusker = a.encounterRole === 'busker' && a.mode === 'rest';
+          const encPhoneTalk = (a.encounterRole === 'commuter_phone' || a.encounterRole === 'breakdown_wait') && hasPhone;
+          poseMod.talk = (a.chatT > 0 || a.witnessState === 'heckle' || encBusker || encPhoneTalk) ? 1 : 0;
+          poseMod.talkPhase = encBusker ? (simTime * 2.8 + (a.res.id % 7) * 0.5) : (simTime + (a.res.id % 13) * 0.9);
           poseMod.phone = hasPhone ? 1 : 0;
           poseMod.umbrella = hasUmbrella ? a.umbrellaBlend : 0;
           poseMod.coffee = hasCoffee ? 1 : 0;
@@ -3794,6 +3918,9 @@ export function createPedestrians(region, scene, opts = {}) {
       lastFocusZ = pz;
       lastCars = cars || null;
       lastRain = !!(env && env.rain);
+      const effMin = (env && Number.isFinite(env.gameMinute)) ? env.gameMinute : (Number.isFinite(minute) ? minute : lastGameMinute);
+      lastGameMinute = ((effMin % DAY) + DAY) % DAY;
+      currentTimePeriod = getTimePeriod(lastGameMinute);
       if (env && Number.isFinite(env.signalTime)) extSignalTime = env.signalTime;
       if (activeHorn.active) {
         activeHorn.ttl -= dt;
@@ -3951,6 +4078,27 @@ export function createPedestrians(region, scene, opts = {}) {
     spawnBubble: (...args) => (npcBubbles ? npcBubbles.spawn(...args) : null),
     /** A02: Expose most recent vehicle collider list for physical paramedic collision checks. */
     getRecentCars: () => lastCars,
+    /** G04 / G05: Lightweight zero-alloc stats including current timePeriod and active encounters. */
+    getStats() {
+      let incap = 0;
+      for (const rec of residentHealth.values()) {
+        if (rec.permanentDead || isProneImmobile(rec.state)) incap++;
+      }
+      let enc = 0;
+      for (const a of live.values()) {
+        if (!a.gone && a.encounterRole) enc++;
+      }
+      _statsOut.live = live.size;
+      _statsOut.drawn = drawn.length;
+      _statsOut.incapacitated = incap;
+      _statsOut.timePeriod = currentTimePeriod;
+      _statsOut.gameMinute = lastGameMinute;
+      _statsOut.encounters = enc;
+      return _statsOut;
+    },
+    getDebugStats() {
+      return this.getStats();
+    },
     /** C05: Apply/restore warm FLIR thermal signature across LOD0/LOD1/LOD2 pedestrian materials. */
     setThermalVision,
     reset() {
@@ -3970,6 +4118,8 @@ export function createPedestrians(region, scene, opts = {}) {
       filled = false;
       candAt = null;
       simTime = 0;
+      currentTimePeriod = 'midday';
+      lastGameMinute = 720;
       if (npcBubbles) npcBubbles.clear();
     },
     dispose() {
