@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp } from '../shared/math.js';
+import { clamp, hypot2 } from '../shared/math.js';
 
 /**
  * Item 5 / A20: Physical Tow Winch & Elastic Steel Chain Tether
@@ -174,7 +174,7 @@ import { clamp } from '../shared/math.js';
         for (let i = 0; i < aiSims.length; i++) {
           const ai = aiSims[i];
           if (ai === playerSim || !isTargetSimValid(ai)) continue;
-          const d = Math.hypot(ai.pos.x - playerSim.pos.x, ai.pos.z - playerSim.pos.z);
+          const d = hypot2(ai.pos.x - playerSim.pos.x, ai.pos.z - playerSim.pos.z);
           if (d < bestDist) {
             bestDist = d;
             bestSim = ai;

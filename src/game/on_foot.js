@@ -1,3 +1,4 @@
+import { hypot2 } from '../shared/math.js';
 // The player on foot: 2.5D walking, running with stamina, jumping with gravity & ceiling clip,
 // automatic 0.35 m step-up & 0.40-1.35 m low wall/fence mantle/vault, bench sitting,
 // climbable vehicle hoods/roofs & ledges, airborne cliff blocking, shoreline blocking,
@@ -57,7 +58,7 @@ function pointInOBB(x, z, c, pad) {
 export function segmentBlocked(x0, z0, x1, z1, refY, cols, pad = 0.12) {
   if (!cols || !cols.length) return false;
   const sdx = x1 - x0, sdz = z1 - z0;
-  const segLen = Math.hypot(sdx, sdz);
+  const segLen = hypot2(sdx, sdz);
   if (segLen < 1e-4) return false;
   const minX = (x0 < x1 ? x0 : x1) - pad, maxX = (x0 > x1 ? x0 : x1) + pad;
   const minZ = (z0 < z1 ? z0 : z1) - pad, maxZ = (z0 > z1 ? z0 : z1) + pad;
@@ -369,7 +370,7 @@ export function createOnFoot() {
     const gi = sampleGround(track, spot.x, spot.z);
     const vx = (sim.vel && sim.vel.x) || 0;
     const vz = (sim.vel && sim.vel.z) || 0;
-    const carSpd = Math.hypot(vx, vz);
+    const carSpd = hypot2(vx, vz);
 
     st.active = true;
     st.seated = false;
@@ -422,7 +423,7 @@ export function createOnFoot() {
     for (let s = -1; s <= 1; s += 2) {
       const dx = cx + rx * off * s;
       const dz = cz + rz * off * s;
-      const d = Math.hypot(st.pos.x - dx, st.pos.z - dz);
+      const d = hypot2(st.pos.x - dx, st.pos.z - dz);
       if (d >= bestD) continue;
       if (cols && segmentBlocked(st.pos.x, st.pos.z, dx, dz, st.pos.y, cols, 0.12)) continue;
       bestD = d; bestX = dx; bestZ = dz; bestSide = s; found = true;
@@ -441,7 +442,7 @@ export function createOnFoot() {
     if (Math.abs(sim.pos.y - st.pos.y) >= 1.8) return false;
     if (Math.abs(sim.roll || 0) >= 0.9 || Math.abs(sim.pitch || 0) >= 0.9) return false;
     const vx = (sim.vel && sim.vel.x) || 0, vz = (sim.vel && sim.vel.z) || 0;
-    if (Math.hypot(vx, vz) >= 3.5) return false;
+    if (hypot2(vx, vz) >= 3.5) return false;
     const hw = (sim.spec && sim.spec.halfWidth) || 0.9;
     return !!doorAnchorFor(sim.pos.x, sim.pos.z, sim.pos.y, sim.yaw, hw, track, 1.85);
   }
@@ -483,7 +484,7 @@ export function createOnFoot() {
         const cy = car.pos ? car.pos.y : (car.y != null ? car.y : st.pos.y);
         const cvx = car.vel ? (car.vel.x || 0) : (car.vx || 0);
         const cvz = car.vel ? (car.vel.z || 0) : (car.vz || 0);
-        const spd = Math.hypot(cvx, cvz);
+        const spd = hypot2(cvx, cvz);
         if (spd >= 3.5) continue;
         if (Math.abs(cy - st.pos.y) >= 1.8) continue;
         const chw = (car.spec && car.spec.halfWidth) || car.hw || 0.9;
@@ -619,7 +620,7 @@ export function createOnFoot() {
         for (let i = 0; i < cars.length; i++) {
           const car = cars[i];
           if (!car) continue;
-          const v = Math.hypot(car.vx || 0, car.vz || 0);
+          const v = hypot2(car.vx || 0, car.vz || 0);
           if (v <= 2.5) continue;
           const carBaseY = car.y != null ? car.y : st.pos.y;
           const carRoofH = car.h != null ? car.h : 1.38;
@@ -664,7 +665,7 @@ export function createOnFoot() {
         for (let i = 0; i < cars.length; i++) {
           const car = cars[i];
           if (!car) continue;
-          const v = Math.hypot(car.vx || 0, car.vz || 0);
+          const v = hypot2(car.vx || 0, car.vz || 0);
           if (v <= 2.5) continue;
           const carBaseY = car.y != null ? car.y : st.seatY;
           const carRoofH = car.h != null ? car.h : 1.38;
@@ -699,7 +700,7 @@ export function createOnFoot() {
           }
         }
       }
-      const mLen = Math.hypot(move.x, move.z);
+      const mLen = hypot2(move.x, move.z);
       if (mLen > 0.25 || move.jump || st.down > 0) {
         if (!standUp(track, cars)) return null;
       } else {
@@ -747,7 +748,7 @@ export function createOnFoot() {
       move = _zeroMove;
     }
 
-    const len = Math.min(1, Math.hypot(move.x, move.z));
+    const len = Math.min(1, hypot2(move.x, move.z));
     // PROP-63: Stamina-governed sprint with smooth recovery
     const wantsRun = !!(move.run && len > 0.15 && st.down <= 0 && st.stamina > 0.05);
     if (wantsRun && st.grounded) {
@@ -901,12 +902,12 @@ export function createOnFoot() {
           // A43/P81 + C07: Inherit 1.0 of car horizontal velocity keyed on stable car.id + car.yawRate
           roofCar = car;
           const cvx = car.vx || 0, cvz = car.vz || 0;
-          const carSpd = Math.hypot(cvx, cvz);
+          const carSpd = hypot2(cvx, cvz);
           const carKey = car.id != null ? car.id : car;
           const sameRoofCar = (_roofCarId !== null && carKey === _roofCarId);
           const ax = sameRoofCar ? (cvx - _roofPrevVx) / safeDt : 0;
           const az = sameRoofCar ? (cvz - _roofPrevVz) / safeDt : 0;
-          const accelMag = Math.hypot(ax, az);
+          const accelMag = hypot2(ax, az);
           const yawRate = Number.isFinite(car.yawRate)
             ? car.yawRate
             : ((car.angVel && Number.isFinite(car.angVel.y)) ? car.angVel.y : 0);
@@ -928,7 +929,7 @@ export function createOnFoot() {
         // Above car roof while jumping: no horizontal collision
         if (st.pos.y >= carBaseY + carRoofH - 0.08) continue;
 
-        const v = Math.hypot(car.vx || 0, car.vz || 0);
+        const v = hypot2(car.vx || 0, car.vz || 0);
         const bx = p.x, bz = p.z;
         let hit = false;
         if (v > 4.0) {
@@ -1010,7 +1011,7 @@ export function createOnFoot() {
 
     // PROP-62: Ground height + airborne cliff rejection (eliminates jump-climbing vertical cliffs!)
     let gy = gi.height;
-    const stepDist = Math.hypot(p.x - ox, p.z - oz);
+    const stepDist = hypot2(p.x - ox, p.z - oz);
     const slopeRatio = stepDist > 0.02 ? (gy - oldGy) / stepDist : 0;
     const sheerWall = (gy - st.pos.y > STEP_UP + 0.2) || (!st.grounded && st.pos.y < gy - 0.15 && slopeRatio > 1.05);
     if (sheerWall && st.down <= 0 && objSupportY < gy) {
@@ -1049,7 +1050,7 @@ export function createOnFoot() {
     }
     st.airborne = !st.grounded;
 
-    st.speed = Math.hypot(st.pos.x - ox, st.pos.z - oz) / safeDt;
+    st.speed = hypot2(st.pos.x - ox, st.pos.z - oz) / safeDt;
     if (st.grounded) {
       st.phase += Math.min(st.speed, RUN) * dt * (st.speed > 3 ? 2.6 : 3.4);
     }
