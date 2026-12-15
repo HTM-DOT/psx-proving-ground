@@ -3,6 +3,7 @@
 export const I18N = {
   en: {
     title: {
+      brand: 'PROVING GROUND',
       drive: 'DRIVE',
       vehicle: 'VEHICLE',
       map: 'MAP',
@@ -82,7 +83,11 @@ export const I18N = {
       openTag: 'OPEN',
     },
     sandbox: {
-      title: 'SANDBOX MENU [TAB]',
+      title: 'SANDBOX MENU [G]',
+      tabWorld: 'WORLD',
+      tabVehicles: 'VEHICLES',
+      tabWeatherAi: 'WEATHER/AI',
+      tabChaos: 'CHAOS',
       secMap: 'MAP / BIOME',
       mapProving: 'PROVING',
       mapTouge: 'MOUNTAIN TOUGE',
@@ -211,6 +216,7 @@ export const I18N = {
   },
   pt: {
     title: {
+      brand: 'CAMPO DE PROVAS',
       drive: 'DIRIGIR',
       vehicle: 'VEICULO',
       map: 'MAPA',
@@ -290,7 +296,11 @@ export const I18N = {
       openTag: 'ABERTO',
     },
     sandbox: {
-      title: 'MENU SANDBOX [TAB]',
+      title: 'MENU SANDBOX [G]',
+      tabWorld: 'MUNDO',
+      tabVehicles: 'VEÍCULOS',
+      tabWeatherAi: 'CLIMA/IA',
+      tabChaos: 'CAOS',
       secMap: 'MAPA / BIOMA',
       mapProving: 'PISTA TESTE',
       mapTouge: 'SERRA TOUGE',
@@ -449,6 +459,13 @@ export function getStrings(section) {
 }
 
 export function t(section, key, fallback = '') {
+  if (typeof section === 'string' && key === undefined && section.includes('.')) {
+    const dot = section.indexOf('.');
+    const secName = section.slice(0, dot);
+    const k = section.slice(dot + 1);
+    const sec = getStrings(secName);
+    return (sec && sec[k] !== undefined) ? sec[k] : fallback;
+  }
   const sec = getStrings(section);
   return (sec && sec[key] !== undefined) ? sec[key] : fallback;
 }

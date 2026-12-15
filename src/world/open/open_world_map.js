@@ -21,6 +21,9 @@ import { createOpenMaterials } from './materials.js';
 import { prewarmChunkFadeMaterials } from './chunk_mesh.js';
 import { createStreamer, chunkKey } from './streamer.js';
 import { createRouter } from './route.js';
+import { ROAD_LAYER_LIFT } from './ground.js';
+import { dirtRoadWeightAt } from './roads.js';
+import { createSeamlessInteriorManager } from './seamless_interiors.js';
 
 // The procedural open world as a map for the engine (replaces the old City Crossing map id).
 // Same interface as the other maps, plus update / respawnPoint / isOutOfBounds / getStreamStats.
@@ -38,36 +41,42 @@ const CHUNK_SIZE = 256;
  * and submarine vertex clamp (y <= -4.0 where terrain.sample < 0.5) so coastal tris never poke through sea.
  */
 function buildDistantTerrainRing(region, terrainMat, innerRadius) {
-  const N = 64;
-  const vn = N + 1;
+  // A35 / P64, P65: Seamless radial annular distant terrain ring starting cleanly at the LOD2
+  // outer boundary (innerRadius -> 4500 m) with a dynamic 36x36 uLoadedChunkMask DataTexture
+  // synced from streamer so there are zero void gaps at high speed and zero overlap Z-fighting.
+  const ANG_SEGS = 72;
+  const RAD_RINGS = 24;
   const half = region.terrain.half || 4500;
-  const step = (half * 2) / N;
-  const pos = new Float32Array(vn * vn * 3);
-  const nor = new Float32Array(vn * vn * 3);
-  const uv = new Float32Array(vn * vn * 2);
-  const col = new Float32Array(vn * vn * 3);
-  const hGrid = new Float32Array(vn * vn);
-  for (let j = 0; j < vn; j++) {
-    const z = -half + j * step;
-    for (let i = 0; i < vn; i++) {
-      const x = -half + i * step;
-      hGrid[j * vn + i] = region.terrain.sample(x, z);
-    }
-  }
-  for (let j = 0; j < vn; j++) {
-    const z = -half + j * step;
-    for (let i = 0; i < vn; i++) {
-      const k = j * vn + i;
-      const x = -half + i * step;
-      const h = hGrid[k];
+  const rInner = Math.max(512, innerRadius || 1024);
+  const rOuter = half * 1.15;
+  const stride = ANG_SEGS + 1;
+  const vCount = (RAD_RINGS + 1) * stride;
+  const pos = new Float32Array(vCount * 3);
+  const nor = new Float32Array(vCount * 3);
+  const uv = new Float32Array(vCount * 2);
+  const col = new Float32Array(vCount * 3);
+  const biome = new Float32Array(vCount * 4);
+  const sampleH = (x, z) => {
+    const cx = Math.max(-half, Math.min(half, x));
+    const cz = Math.max(-half, Math.min(half, z));
+    return region.terrain.sample(cx, cz);
+  };
+  const eps = 24;
+  for (let ri = 0; ri <= RAD_RINGS; ri++) {
+    const t = ri / RAD_RINGS;
+    const rad = rInner + (rOuter - rInner) * (t * t);
+    for (let ai = 0; ai <= ANG_SEGS; ai++) {
+      const ang = (ai / ANG_SEGS) * Math.PI * 2;
+      const x = Math.cos(ang) * rad;
+      const z = Math.sin(ang) * rad;
+      const k = ri * stride + ai;
+      const h = sampleH(x, z);
       pos[k * 3] = x;
-      pos[k * 3 + 1] = h < 0.5 ? Math.min(-4.0, h - 3.2) : (h - 3.2);
+      pos[k * 3 + 1] = h < 0.5 ? Math.min(-4.0, h - 1.2) : (h - 0.85);
       pos[k * 3 + 2] = z;
-      const hL = hGrid[j * vn + Math.max(0, i - 1)];
-      const hR = hGrid[j * vn + Math.min(N, i + 1)];
-      const hD = hGrid[Math.max(0, j - 1) * vn + i];
-      const hU = hGrid[Math.min(N, j + 1) * vn + i];
-      const nx = hL - hR, nz = hD - hU, ny = 2 * step;
+      const hL = sampleH(x - eps, z), hR = sampleH(x + eps, z);
+      const hD = sampleH(x, z - eps), hU = sampleH(x, z + eps);
+      const nx = hL - hR, nz = hD - hU, ny = 2 * eps;
       const nl = Math.hypot(nx, ny, nz) || 1;
       nor[k * 3] = nx / nl; nor[k * 3 + 1] = ny / nl; nor[k * 3 + 2] = nz / nl;
       uv[k * 2] = x / 64; uv[k * 2 + 1] = z / 64;
@@ -77,46 +86,67 @@ function buildDistantTerrainRing(region, terrainMat, innerRadius) {
       else if (h > 220) { r = 0.80; g = 0.80; b = 0.82; }
       else if (h > 110) { r = 0.48; g = 0.46; b = 0.43; }
       col[k * 3] = r; col[k * 3 + 1] = g; col[k * 3 + 2] = b;
+      biome[k * 4] = h < 3 ? 0 : 1;
+      biome[k * 4 + 1] = h < 3 ? 1 : 0;
+      biome[k * 4 + 2] = h > 110 ? 1 : 0;
+      biome[k * 4 + 3] = 0;
     }
   }
-  const idx = new Uint16Array(N * N * 6);
+  const idx = new Uint16Array(RAD_RINGS * ANG_SEGS * 6);
   let p = 0;
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
-    const a = j * vn + i, b = a + 1, c = a + vn, d = c + 1;
-    idx[p++] = a; idx[p++] = c; idx[p++] = b;
-    idx[p++] = b; idx[p++] = c; idx[p++] = d;
+  for (let ri = 0; ri < RAD_RINGS; ri++) {
+    for (let ai = 0; ai < ANG_SEGS; ai++) {
+      const a = ri * stride + ai;
+      const b = a + 1;
+      const c = a + stride;
+      const d = c + 1;
+      idx[p++] = a; idx[p++] = b; idx[p++] = c;
+      idx[p++] = b; idx[p++] = d; idx[p++] = c;
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  geo.setAttribute('aBiome', new THREE.BufferAttribute(biome, 4));
   geo.setIndex(new THREE.BufferAttribute(idx, 1));
   geo.computeBoundingSphere();
+
+  const MASK_DIM = 36; // chunks [-18 .. +17]
+  const maskData = new Uint8Array(MASK_DIM * MASK_DIM * 4);
+  const maskTex = new THREE.DataTexture(maskData, MASK_DIM, MASK_DIM, THREE.RGBAFormat);
+  maskTex.magFilter = THREE.NearestFilter;
+  maskTex.minFilter = THREE.NearestFilter;
+  maskTex.generateMipmaps = false;
+  maskTex.needsUpdate = true;
+
   const ringUniforms = {
     uCenterXZ: { value: new THREE.Vector2(0, 0) },
-    uInnerRadius: { value: Math.max(0, innerRadius || 0) },
+    uInnerRadius: { value: rInner },
+    uLoadedChunkMask: { value: maskTex },
   };
   const ringMat = terrainMat && typeof terrainMat.clone === 'function' ? terrainMat.clone() : terrainMat;
   if (ringMat) {
     const prevKey = typeof ringMat.customProgramCacheKey === 'function' ? ringMat.customProgramCacheKey.bind(ringMat) : null;
     const prevCompile = typeof ringMat.onBeforeCompile === 'function' ? ringMat.onBeforeCompile.bind(ringMat) : null;
     ringMat.customProgramCacheKey = function () {
-      return (prevKey ? prevKey() : '') + '_distant_ring_discard';
+      return (prevKey ? prevKey() : '') + '_distant_annular_mask';
     };
     ringMat.onBeforeCompile = function (shader, renderer) {
       if (prevCompile) prevCompile(shader, renderer);
       shader.uniforms.uCenterXZ = ringUniforms.uCenterXZ;
       shader.uniforms.uInnerRadius = ringUniforms.uInnerRadius;
+      shader.uniforms.uLoadedChunkMask = ringUniforms.uLoadedChunkMask;
       shader.vertexShader = 'varying vec2 vDistantWorldXZ;\n' + shader.vertexShader;
       shader.vertexShader = shader.vertexShader.replace(
         '#include <begin_vertex>',
         '#include <begin_vertex>\nvec4 _dRingWp = modelMatrix * vec4(transformed, 1.0);\nvDistantWorldXZ = _dRingWp.xz;'
       );
-      shader.fragmentShader = 'varying vec2 vDistantWorldXZ;\nuniform vec2 uCenterXZ;\nuniform float uInnerRadius;\n' + shader.fragmentShader;
+      shader.fragmentShader = 'varying vec2 vDistantWorldXZ;\nuniform vec2 uCenterXZ;\nuniform float uInnerRadius;\nuniform sampler2D uLoadedChunkMask;\n' + shader.fragmentShader;
       shader.fragmentShader = shader.fragmentShader.replace(
         'void main() {',
-        'void main() {\n  if (length(vDistantWorldXZ - uCenterXZ) < uInnerRadius) discard;'
+        'void main() {\n  vec2 _cUv = (floor(vDistantWorldXZ / 256.0) + 18.5) / 36.0;\n  if (_cUv.x >= 0.0 && _cUv.x <= 1.0 && _cUv.y >= 0.0 && _cUv.y <= 1.0) {\n    if (texture2D(uLoadedChunkMask, _cUv).r > 0.5) discard;\n  }\n  if (length(vDistantWorldXZ - uCenterXZ) < uInnerRadius) discard;'
       );
     };
     ringMat.needsUpdate = true;
@@ -126,6 +156,8 @@ function buildDistantTerrainRing(region, terrainMat, innerRadius) {
   mesh.receiveShadow = false;
   mesh.castShadow = false;
   mesh.userData.ringUniforms = ringUniforms;
+  mesh.userData.maskData = maskData;
+  mesh.userData.maskTex = maskTex;
   mesh.userData.ownMaterial = ringMat && ringMat !== terrainMat;
   return mesh;
 }
@@ -144,6 +176,12 @@ function seaMaterial() {
 export function buildOpenWorldMap(scene, texFactory, opts) {
   const { region, detail } = opts;
   const ground = region.ground;
+  // A28 / P50: Ensure dirt roads contribute to ground.roadWeightAt(x, z)
+  if (ground && typeof ground.roadWeightAt === 'function' && !ground._dirtRoadWeightWrapped) {
+    const origRoadWeightAt = ground.roadWeightAt;
+    ground.roadWeightAt = (x, z) => Math.max(origRoadWeightAt(x, z), dirtRoadWeightAt(region.roads, x, z));
+    ground._dirtRoadWeightWrapped = true;
+  }
   const router = createRouter(region.roads, region.lots);
   const group = new THREE.Group();
   group.name = 'Map_OpenWorld';
@@ -171,12 +209,42 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     lod1Radius,
     lod2Radius,
     buildsPerUpdate: detail === 'low' ? 3 : 4,
-    budgetMs: 3.0,
+    budgetMs: 2.5,
     renderer: opts && opts.renderer ? opts.renderer : null,
   });
 
-  const distantTerrain = buildDistantTerrainRing(region, mats.terrain, Math.max(0, guaranteedChunkEdge - 16));
+  // A20: World-space 3-tier seamless walk-in interior manager
+  const seamlessInteriors = createSeamlessInteriorManager({
+    scene,
+    worldGroup: group,
+    ground,
+    streamer,
+    mats,
+    region,
+  });
+
+  const distantTerrain = buildDistantTerrainRing(region, mats.terrain, Math.max(512, guaranteedChunkEdge));
   const distantRingUniforms = distantTerrain.userData.ringUniforms;
+  const distantMaskData = distantTerrain.userData.maskData;
+  const distantMaskTex = distantTerrain.userData.maskTex;
+  let lastMaskVersion = -1;
+  function syncDistantChunkMask() {
+    if (!distantMaskData || !distantMaskTex || typeof streamer.getLoadedVersion !== 'function') return;
+    const ver = streamer.getLoadedVersion();
+    if (ver === lastMaskVersion) return;
+    lastMaskVersion = ver;
+    distantMaskData.fill(0);
+    const loadedMap = streamer.getLoadedChunks();
+    for (const v of loadedMap.values()) {
+      const mx = v.cx + 18;
+      const mz = v.cz + 18;
+      if (mx < 0 || mx >= 36 || mz < 0 || mz >= 36) continue;
+      const idx4 = (mz * 36 + mx) * 4;
+      distantMaskData[idx4] = 255;
+      distantMaskData[idx4 + 3] = 255;
+    }
+    distantMaskTex.needsUpdate = true;
+  }
   group.add(distantTerrain);
 
   const SEA_SIZE = 3600;
@@ -195,8 +263,10 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), theta);
     return {
       x: tl.x,
-      y: ground.sampleHeight(tl.x, tl.z) + ROAD_LIFT + CURB,
+      y: ground.sampleHeight(tl.x, tl.z) + ROAD_LAYER_LIFT.SIDEWALK,
       z: tl.z,
+      cx: Math.floor(tl.x / CHUNK_SIZE),
+      cz: Math.floor(tl.z / CHUNK_SIZE),
       cosY: Math.cos(theta),
       sinY: Math.sin(theta),
       quat: q,
@@ -214,7 +284,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   }
   let signalMesh = null;
   if (signalLights.length > 0) {
-    const lensGeo = new THREE.CircleGeometry(0.13, 8);
+    const lensGeo = new THREE.CircleGeometry(0.095, 8);
     const lensMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     signalMesh = new THREE.InstancedMesh(lensGeo, lensMat, signalLights.length * 6);
     signalMesh.setColorAt(0, new THREE.Color(1, 1, 1));
@@ -234,12 +304,12 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const _tlColGreenOff = new THREE.Color(0.04, 0.16, 0.07);
   const _tlHeadX = [-2.3, 0];
   const _tlHeadY = [4.35, 3.1];
-  const _tlLensY = [0.86, 0.54, 0.22]; // top=red, mid=yellow, bot=green
-  const signalCullDist = lod0Radius - 10;
-  const signalCullDistSq = signalCullDist * signalCullDist;
+  // A36 / P66: Match street_kit.js lens Y offsets [0.90, 0.57, 0.24] & sync cull dist + LOD0 chunk check
+  const _tlLensY = [0.90, 0.57, 0.24]; // top=red, mid=yellow, bot=green
   let signalTime = 0;
   let signalTimeSynced = false;
   let lastSignalTick = -1;
+  let lastSignalChunkVer = -1;
   let lastSigPx = 0;
   let lastSigPz = 0;
   let lastSigUpdateX = Infinity;
@@ -248,16 +318,23 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   function updateSignalLights(t, px = lastSigPx, pz = lastSigPz) {
     if (!signalMesh) return;
     const tick = Math.floor(t * 10);
+    const chunkVer = typeof streamer.getLoadedVersion === 'function' ? streamer.getLoadedVersion() : 0;
     const mdx = px - lastSigUpdateX, mdz = pz - lastSigUpdateZ;
-    if (tick === lastSignalTick && mdx * mdx + mdz * mdz < 16) return;
+    if (tick === lastSignalTick && chunkVer === lastSignalChunkVer && mdx * mdx + mdz * mdz < 16) return;
     lastSignalTick = tick;
+    lastSignalChunkVer = chunkVer;
     lastSigUpdateX = px;
     lastSigUpdateZ = pz;
+    const effLod0 = typeof streamer.getEffectiveLod0Radius === 'function' ? streamer.getEffectiveLod0Radius() : lod0Radius;
+    const signalCullDist = Math.max(64, effLod0 - 12);
+    const signalCullDistSq = signalCullDist * signalCullDist;
+    const hasLod0Check = typeof streamer.isChunkLoadedAtLod === 'function';
     let idx = 0;
     for (let i = 0; i < signalLights.length; i++) {
       const tl = signalLights[i];
       const dx = tl.x - px, dz = tl.z - pz;
       if (dx * dx + dz * dz > signalCullDistSq) continue;
+      if (hasLod0Check && !streamer.isChunkLoadedAtLod(tl.cx, tl.cz, 0)) continue;
       const phase = signalPhaseAt(tl.nodeId, t, tl.adx, tl.adz);
       const colR = phase === 'red' ? _tlColRedOn : _tlColRedOff;
       const colY = phase === 'yellow' ? _tlColYellowOn : _tlColYellowOff;
@@ -512,39 +589,64 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     }
   }
 
+  const SEA_TILE_WORLD = SEA_SIZE / SEA_REPEAT;
   let waterDriftX = 0;
   let waterDriftY = 0;
+  const _siPlayerPos = new THREE.Vector3();
+  const _nearbyDoorsBuf = [];
   if (distantRingUniforms) {
     distantRingUniforms.uCenterXZ.value.set(player.x, player.z);
   }
 
   function update(px, pz, yaw, dt, frameWorkMs) {
+    const safeDt = Math.min(0.05, Math.max(0, dt > 0 ? dt : (1 / 60)));
     streamer.update(px, pz, yaw, frameWorkMs);
+    syncDistantChunkMask();
     if (distantRingUniforms) {
       distantRingUniforms.uCenterXZ.value.set(px, pz);
-      const effEdge = streamer.radii && typeof streamer.radii.guaranteedEdge === 'number'
-        ? streamer.radii.guaranteedEdge : guaranteedChunkEdge;
-      distantRingUniforms.uInnerRadius.value = Math.max(0, effEdge - 16);
+      const effEdge = typeof streamer.getEffectiveLod2Radius === 'function'
+        ? Math.max(512, streamer.getEffectiveLod2Radius() - CHUNK_SIZE)
+        : guaranteedChunkEdge;
+      distantRingUniforms.uInnerRadius.value = effEdge;
     }
     lastSigPx = px;
     lastSigPz = pz;
     if (!signalTimeSynced && dt > 0) signalTime += dt;
     updateSignalLights(signalTime, px, pz);
-    const sx = Math.round(px / 64) * 64;
-    const sz = Math.round(pz / 64) * 64;
+
+    // A32 / P75: Snap ocean plane to exact UV-tile multiples (SEA_SIZE / SEA_REPEAT) so zero jump at 3600 m
+    const sx = Math.round(px / SEA_TILE_WORLD) * SEA_TILE_WORLD;
+    const sz = Math.round(pz / SEA_TILE_WORLD) * SEA_TILE_WORLD;
     sea.position.x = sx;
     sea.position.z = sz;
     if (mats.water && mats.water.map) {
-      const safeDt = Math.min(0.05, Math.max(0, dt > 0 ? dt : (1 / 60)));
-      waterDriftX = (waterDriftX + 0.024 * safeDt) % 1;
-      waterDriftY = (waterDriftY + 0.015 * safeDt) % 1;
-      const uvPerM = SEA_REPEAT / SEA_SIZE;
-      const wox = ((sx * uvPerM + waterDriftX) % 1 + 1) % 1;
-      const woy = ((-sz * uvPerM + waterDriftY) % 1 + 1) % 1;
+      waterDriftX = (waterDriftX + 0.022 * safeDt) % 1;
+      waterDriftY = (waterDriftY + 0.014 * safeDt) % 1;
+      const wox = ((waterDriftX % 1) + 1) % 1;
+      const woy = ((waterDriftY % 1) + 1) % 1;
       mats.water.map.offset.set(wox, woy);
       if (mats.water.bumpMap) mats.water.bumpMap.offset.set(wox, woy);
       if (mats.water.specularMap) mats.water.specularMap.offset.set(wox, woy);
     }
+
+    // A20: Update 3-tier world-space seamless walk-in interiors with nearby doors
+    if (seamlessInteriors && S) {
+      _nearbyDoorsBuf.length = 0;
+      const pcx = Math.floor(px / CHUNK_SIZE);
+      const pcz = Math.floor(pz / CHUNK_SIZE);
+      for (let i = -1; i <= 1; i++) {
+        for (let j = -1; j <= 1; j++) {
+          const chDoors = S.chunk(pcx + i, pcz + j).doors;
+          for (let k = 0; k < chDoors.length; k++) {
+            const d = chDoors[k];
+            if (Math.abs(d.x - px) < 104 && Math.abs(d.z - pz) < 104) _nearbyDoorsBuf.push(d);
+          }
+        }
+      }
+      _siPlayerPos.set(px, ground.groundAt(px, pz), pz);
+      seamlessInteriors.update(safeDt, _siPlayerPos, yaw || 0, null, _nearbyDoorsBuf);
+    }
+
     syncAtmosphere(null);
     if (!lastRefresh || Math.hypot(px - lastRefresh.x, pz - lastRefresh.z) > SPAWN_REFRESH) refreshSpawns(px, pz);
   }
@@ -558,6 +660,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     colliders: streamer.colliders,
     collidersNear: streamer.collidersNear,
     streamer,
+    seamlessInteriors,
     get chunkCount() { return streamer.loadedCount(); },
     getStreamStats: streamer.getStreamStats,
     preloadAround: streamer.preloadAround,
@@ -591,7 +694,9 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       return out;
     },
     dispose() {
+      if (seamlessInteriors) seamlessInteriors.dispose();
       streamer.dispose();
+      if (distantMaskTex) distantMaskTex.dispose();
       if (signalMesh) {
         group.remove(signalMesh);
         signalMesh.geometry.dispose();

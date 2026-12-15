@@ -230,14 +230,28 @@ export function paintDirtRoad(size = 256) {
  *   TL (0,0) = Urban concrete/grit   | TR (1,0) = Suburban lush turf
  *   BL (0,1) = Coastal sand & pebbles| BR (1,1) = Rural meadow / earth
  */
+export const BIOME_ATLAS_PAD = 8;
+
 export function paintTerrainBiomeAtlas(size = 512) {
   const q = size >> 1;
+  const pad = BIOME_ATLAS_PAD;
+  const inner = q - pad * 2;
   const img = newImg(size, size);
+  // A32 / P53: 8 px wrapped/extruded gutter around each quadrant prevents mipmap & linear bleed across biome edges
   const blit = (sub, ox, oy) => {
-    for (let y = 0; y < q; y++) {
-      const srcOff = y * q * 4;
-      const dstOff = ((oy + y) * size + ox) * 4;
-      img.data.set(sub.data.subarray(srcOff, srcOff + q * 4), dstOff);
+    for (let cy = 0; cy < q; cy++) {
+      const ty = Math.max(0, Math.min(inner - 1, cy - pad));
+      const sy = Math.floor((ty / inner) * q) % q;
+      for (let cx = 0; cx < q; cx++) {
+        const tx = Math.max(0, Math.min(inner - 1, cx - pad));
+        const sx = Math.floor((tx / inner) * q) % q;
+        const srcOff = (sy * q + sx) * 4;
+        const dstOff = ((oy + cy) * size + (ox + cx)) * 4;
+        img.data[dstOff] = sub.data[srcOff];
+        img.data[dstOff + 1] = sub.data[srcOff + 1];
+        img.data[dstOff + 2] = sub.data[srcOff + 2];
+        img.data[dstOff + 3] = 255;
+      }
     }
   };
   // TL: Urban concrete / compacted aggregate
@@ -1579,10 +1593,21 @@ function mapsFromHeightfield(img, opts = {}) {
       specImg.data[p] = sv; specImg.data[p + 1] = sv; specImg.data[p + 2] = sv; specImg.data[p + 3] = 255;
     }
   }
-  return {
-    bumpMap: texFromImg(bumpImg, repeat),
-    specularMap: specImg ? texFromImg(specImg, repeat) : null
-  };
+  const bumpMap = texFromImg(bumpImg, repeat);
+  if (bumpMap) {
+    bumpMap.magFilter = THREE.LinearFilter;
+    bumpMap.minFilter = THREE.LinearMipmapLinearFilter;
+    bumpMap.generateMipmaps = true;
+    bumpMap.needsUpdate = true;
+  }
+  const specularMap = specImg ? texFromImg(specImg, repeat) : null;
+  if (specularMap) {
+    specularMap.magFilter = THREE.LinearFilter;
+    specularMap.minFilter = THREE.LinearMipmapLinearFilter;
+    specularMap.generateMipmaps = true;
+    specularMap.needsUpdate = true;
+  }
+  return { bumpMap, specularMap };
 }
 
 /** B23: Shared 1x1 white dummy DataTexture so shader-splatted materials keep USE_MAP without wasting a 256x256 diffuse map. */
@@ -1754,6 +1779,39 @@ export function paintDoorAtlas() {
   return img;
 }
 
+/**
+ * A21 / P44: Returns single-quadrant UV bounds { u0, v0, u1, v1, col, row } into the 2×2 door atlas
+ * (selecting 1 single door based on archetype/kind or lot seed instead of mapping 0..1 showing 4 mini-doors).
+ * Atlas layout (flipY=true):
+ *   col=0, row=0 (top-left)     -> shop double glass door
+ *   col=1, row=0 (top-right)    -> house panelled wood door
+ *   col=0, row=1 (bottom-left)  -> lobby / office door
+ *   col=1, row=1 (bottom-right) -> garage / warehouse / barn door
+ */
+export function doorAtlasUV(kind = 'shop', seed = 0) {
+  let col = 0, row = 0;
+  const k = String(kind || '').toLowerCase();
+  if (k === 'house' || k === 'home' || k === 'residential') {
+    col = 1; row = 0;
+  } else if (k === 'lobby' || k === 'office' || k === 'offices' || k === 'panoramic_office' || k === 'apartments') {
+    col = 0; row = 1;
+  } else if (k === 'garage' || k === 'warehouse' || k === 'barn' || k === 'shed' || k === 'industrial') {
+    col = 1; row = 1;
+  } else if (k === 'shop' || k === 'station' || k === 'diner' || k === 'cafe' || k === 'bar' || k === 'pharmacy' || k === 'grocery' || k === 'market') {
+    col = 0; row = 0;
+  } else {
+    const idx = Math.abs(Math.floor(seed || 0)) & 3;
+    col = idx & 1;
+    row = (idx >> 1) & 1;
+  }
+  const epsU = 0.009, epsV = 0.005;
+  const u0 = col * 0.5 + epsU;
+  const u1 = (col + 1) * 0.5 - epsU;
+  const v0 = (1 - row) * 0.5 + epsV;
+  const v1 = (2 - row) * 0.5 - epsV;
+  return { u0, v0, u1, v1, col, row };
+}
+
 /** @param {any} tf texture factory from psx_pipeline, or null in headless tests */
 export function createOpenMaterials(tf) {
   const vc = { vertexColors: true };
@@ -1850,13 +1908,13 @@ export function createOpenMaterials(tf) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-          vec2 bCell = fract(vUv) * 0.484 + 0.008;
+          vec2 bCell = fract(vUv) * 0.46875 + 0.015625;
           vec4 bw = max(vBiome, vec4(0.0));
           float bSum = dot(bw, vec4(1.0));
           bw = bSum > 0.001 ? (bw / bSum) : vec4(0.0, 0.0, 0.0, 1.0);
           #if __VERSION__ >= 300
-            vec2 bDx = dFdx(vUv) * 0.484;
-            vec2 bDy = dFdy(vUv) * 0.484;
+            vec2 bDx = dFdx(vUv) * 0.46875;
+            vec2 bDy = dFdy(vUv) * 0.46875;
             vec4 sampledDiffuseColor = vec4(0.0);
             if (bw.x > 0.001) sampledDiffuseColor += textureGrad(uBiomeAtlas, bCell + vec2(0.0, 0.5), bDx, bDy) * bw.x;
             if (bw.y > 0.001) sampledDiffuseColor += textureGrad(uBiomeAtlas, bCell + vec2(0.5, 0.5), bDx, bDy) * bw.y;
@@ -1886,29 +1944,29 @@ export function createOpenMaterials(tf) {
         usePhong: true, shininess: 24, specular: 0x3a4048,
         bumpMap: coupled.bumpMap, bumpScale: 0.05, specularMap: coupled.specularMap,
         wetResponsive: true, envReflect: 0.05, macroNoise: true, ...vc,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
       });
     })(),
     avenueRoad: makeMat({
       map: texFromImg(avenueImg, true), color: 0xffffff,
-      usePhong: true, shininess: 26, specular: 0x3c424a,
+      usePhong: true, shininess: 24, specular: 0x3a4048,
       bumpMap: avenueMaps.bumpMap, bumpScale: 0.05, specularMap: avenueMaps.specularMap,
       wetResponsive: true, envReflect: 0.05, macroNoise: true, ...vc,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
     }),
     highwayRoad: makeMat({
       map: texFromImg(highwayImg, true), color: 0xffffff,
-      usePhong: true, shininess: 28, specular: 0x40464e,
+      usePhong: true, shininess: 24, specular: 0x3a4048,
       bumpMap: highwayMaps.bumpMap, bumpScale: 0.05, specularMap: highwayMaps.specularMap,
-      wetResponsive: true, envReflect: 0.06, macroNoise: true, ...vc,
-      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+      wetResponsive: true, envReflect: 0.05, macroNoise: true, ...vc,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
     }),
     junction: makeMat({
       map: texFromImg(junctionImg, true), color: 0xffffff,
       usePhong: true, shininess: 24, specular: 0x3a4048,
       bumpMap: junctionMaps.bumpMap, bumpScale: 0.05, specularMap: junctionMaps.specularMap,
       wetResponsive: true, envReflect: 0.05, macroNoise: true, ...vc,
-      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3
+      polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
     }),
     dirtRoad: (() => {
       const dirtMap = (tf && tf.dirt) ? tf.dirt : texFromImg(dirtRoadImg, true);
@@ -1918,7 +1976,7 @@ export function createOpenMaterials(tf) {
         usePhong: true, shininess: 8, specular: 0x262018,
         bumpMap: coupled.bumpMap, bumpScale: 0.07, specularMap: coupled.specularMap,
         wetResponsive: true, envReflect: 0.01, macroNoise: true, ...vc,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
       });
     })(),
     glass: makeMat({
@@ -2001,7 +2059,8 @@ export function createOpenMaterials(tf) {
       map: waterTex, color: 0xffffff,
       usePhong: true, shininess: 96, specular: 0xc8e4f4,
       bumpMap: waterMaps.bumpMap, bumpScale: 0.10, specularMap: waterMaps.specularMap,
-      envReflect: 0.62, transparent: true, opacity: 0.86, depthWrite: false
+      envReflect: 0.62, transparent: true, opacity: 0.86, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
     }),
   };
   mats.sidewalk = makeMat({
@@ -2012,7 +2071,7 @@ export function createOpenMaterials(tf) {
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
   });
   const STREET_FADE = [280, 320];
-  mats.paint = makeMat({ map: texFromImg(paintPaint(128), true), ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  mats.paint = makeMat({ map: texFromImg(paintPaint(128), true), ...vc, fadeDist: STREET_FADE, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
   mats.street = makeMat({
     map: texFromImg(grimeImg, true),
     usePhong: true, shininess: 24, specular: 0x44484e,
@@ -2052,8 +2111,8 @@ export function createOpenMaterials(tf) {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -5,
-    polygonOffsetUnits: -5
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4
   });
   mats.lampPool.visible = false;
   mats.lampPool.renderOrder = 2;
@@ -2116,7 +2175,8 @@ export function createOpenMaterials(tf) {
     map: doorAtlasTex,
     usePhong: true, shininess: 28, specular: 0x4c4e52,
     bumpMap: grimeMaps.bumpMap, bumpScale: 0.02, specularMap: grimeMaps.specularMap,
-    fadeDist: STREET_FADE, ...vc, emissive: 0x14100a, ...facadeOverlayOffset
+    fadeDist: STREET_FADE, ...vc, emissive: 0x14100a,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
   });
   mats.doorShop = mats.doors;
   mats.doorHouse = mats.doors;
@@ -2158,7 +2218,25 @@ export function createOpenMaterials(tf) {
   });
   mats.interiorProps = makeMat({ map: propsTex, ...vc, fog: false });
   mats.glow = makeMat({ ...vc, emissive: 0x9aa4a8, fog: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-  mats.awning = makeMat({ map: texFromImg(paintAwning(128), true), fadeDist: STREET_FADE, ...vc, side: THREE.DoubleSide });
+  mats.awning = makeMat({
+    map: texFromImg(paintAwning(128), true), fadeDist: STREET_FADE, ...vc, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2
+  });
+  // A22 / P34: Transparent shopfront & residential window glass material for carved walk-in facades
+  mats.windowGlass = makeMat({
+    color: 0xaad4ec,
+    usePhong: true, shininess: 96, specular: 0xd8f0ff,
+    envReflect: 0.65,
+    transparent: true, opacity: 0.30, depthWrite: false,
+    side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1
+  });
+  // A20 / P36: Lightweight backlit interior-mapping window backdrop for Tier 1 (> 38 m)
+  mats.interiorBackdrop = makeMat({
+    color: 0xffd8a4,
+    emissive: 0x8a5e2c, emissiveIntensity: 0.55,
+    ...vc, side: THREE.DoubleSide
+  });
   /** A material owned by one chunk (it disposes it with the chunk), e.g. that chunk's sign sheet. */
   mats.makeLocal = (opts) => {
     const localOpts = Object.assign({ vertexColors: true, usePhong: false }, opts);

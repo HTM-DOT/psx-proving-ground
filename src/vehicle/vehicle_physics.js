@@ -575,6 +575,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         nitroAmount: 1,
         nitroActive: false,
         backfireActive: false,
+        hoodUnlatched: false,
         hinges: { hood: 0, doorL: 0, doorR: 0, trunk: 0 },
         lightStates: { hlL: 1, hlR: 1, tlL: 1, tlR: 1 },
         lastEvents: [],
@@ -1327,6 +1328,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       // Extreme T-bone / crusher impact can shear the chassis completely in half!
       if (!this.splitInHalf && severity >= 0.78 && ((this.zones.ML + this.zones.MR) >= 1.62 || (this.zones.ROOF >= 0.90 && avgCrush >= 0.74))) {
         this.splitInHalf = true;
+        this.rearAxleDetached = true;
         this.driveshaftBroken = true;
         this.fuelLeak = 1.0;
         this.wheelDetached[2] = true;
@@ -1392,9 +1394,14 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       }
 
       // Pop physical latches before panels detach completely (requires medium-heavy damage, not light bumps)
-      if (!this.hoodUnlatched && !this.detachedSet.has('hood') && (this.zones.FC >= 0.38 || (this.zones.FL + this.zones.FR) >= 0.66)) {
-        this.hoodUnlatched = true;
-        this.hoodVel += 1.6 + severity * 2.2;
+      if (!this.detachedSet.has('hood') && (this.zones.FC >= 0.38 || (this.zones.FL + this.zones.FR) >= 0.66)) {
+        if (!this.hoodUnlatched) {
+          this.hoodUnlatched = true;
+          this.hoodVel += 1.6 + severity * 2.2;
+        } else if (severity > 0.35) {
+          // Preserve unlatched state across subsequent damage ticks and add a rattle impulse
+          this.hoodVel += severity * 0.8;
+        }
       }
       if (!this.doorLUnlatched && !this.detachedSet.has('doorL') && this.zones.ML >= 0.42) {
         this.doorLUnlatched = true;
@@ -1930,8 +1937,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
             if (dcx > lim || dcx < -lim || dcz > lim || dcz < -lim) continue;
             const cyaw = (col.cosYaw !== undefined) ? col.cosYaw : Math.cos(col.yaw || 0);
             const syaw = (col.sinYaw !== undefined) ? col.sinYaw : Math.sin(col.yaw || 0);
-            const lx = dcx * cyaw + dcz * syaw;
-            const lz = -dcx * syaw + dcz * cyaw;
+            const lx = dcx * cyaw - dcz * syaw;
+            const lz = dcx * syaw + dcz * cyaw;
             if (Math.abs(lx) <= col.hx && Math.abs(lz) <= col.hz) {
               gHeight = boxTop;
               gGrip = Math.max(gGrip, 0.94);
@@ -2157,7 +2164,8 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         engineTorque = s.maxTorque * this.tuning.powerScale * swapMult * torqueCurve * driveInput * thermalDerate * healthFactor * nitroMult * limiterMult * clutchEngage;
       }
 
-      const driveForceTotal = this.driveshaftBroken
+      const frontOnlyAwd = this.rearAxleDetached && s.drive === 'AWD' && !this.splitInHalf;
+      const driveForceTotal = (this.driveshaftBroken && !frontOnlyAwd)
         ? 0
         : (engineTorque * gearRatio * s.finalDrive * 0.88) / s.wheelRadius;
 
@@ -2167,6 +2175,13 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         : 1.0;
       this.brakeFade = brakeFade;
       const effBrakeForce = s.brakeForce * brakeFade * (invertReversePedals ? throttle : brake);
+
+      // Count intact brake-capable wheels per axle so detaching a wheel/rear axle never drops remaining healthy wheels
+      const intactFront = (this.wheelDetached[0] ? 0 : 1) + (this.wheelDetached[1] ? 0 : 1);
+      const intactRear = (this.wheelDetached[2] ? 0 : 1) + (this.wheelDetached[3] ? 0 : 1);
+      const frontBias = s.brakeBiasFront || 0.64;
+      const frontAxleBrakeBudget = intactRear === 0 ? Math.min(0.92, frontBias + 0.18) : frontBias;
+      const rearAxleBrakeBudget = intactFront === 0 ? Math.min(0.85, (1.0 - frontBias) + 0.25) : (1.0 - frontBias);
 
       // 3. Per-Wheel Tire Forces (Longitudinal + Lateral Friction Circle)
       let sumFx = 0;
@@ -2190,10 +2205,13 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
         wvs.camber = wDmg * 0.42 * hp.side;
         wvs.toe = wDmg * 0.28 * hp.side;
         const wheelJammed = wDmg > 0.72;
-        const isDrivenWheel = (s.drive === 'AWD') || !hp.isFront;
-        const drivenShare = s.drive === 'AWD' ? (hp.isFront ? 0.225 : 0.275) : (hp.isFront ? 0 : 0.5);
-        const frontBias = s.brakeBiasFront || 0.64;
-        const wheelBrakeShare = hp.isFront ? (frontBias * 0.5) : ((1.0 - frontBias) * 0.5);
+        const isDrivenWheel = frontOnlyAwd ? hp.isFront : ((s.drive === 'AWD') || !hp.isFront);
+        const drivenShare = frontOnlyAwd
+          ? (hp.isFront ? 0.45 : 0)
+          : (s.drive === 'AWD' ? (hp.isFront ? 0.225 : 0.275) : (hp.isFront ? 0 : 0.5));
+        const wheelBrakeShare = hp.isFront
+          ? (intactFront > 0 ? frontAxleBrakeBudget / intactFront : 0)
+          : (intactRear > 0 ? rearAxleBrakeBudget / intactRear : 0);
 
         if (this.wheelDetached[i] || !this.wheelGrounded[i] || fn <= 0) {
           this.wheelSkid[i] = 0;
@@ -2418,9 +2436,10 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           const sinY = Math.sin(this.yaw), cosY = Math.cos(this.yaw);
           const nFwd = -sinY * gnx - cosY * gnz;
           const nRight = cosY * gnx - sinY * gnz;
-          // Ascending ramp has normal tilted back (-fwd), so positive pitch tilts nose UP
+          // Ascending ramp has normal tilted back (-fwd), so positive pitch tilts nose UP;
+          // YXZ Euler roll around +Z tilts local +Y toward -right, so roll = atan2(-nRight, gny)
           targetPitch = clamp(Math.atan2(-nFwd, gny), -0.52, 0.52);
-          targetRoll = clamp(Math.atan2(nRight, gny), -0.48, 0.48);
+          targetRoll = clamp(Math.atan2(-nRight, gny), -0.48, 0.48);
           this.groundNormal.x = gnx;
           this.groundNormal.y = gny;
           this.groundNormal.z = gnz;
@@ -2464,7 +2483,42 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
           ? gSlopeCached
           : track.getGroundInfo(this.pos.x, this.pos.z);
         gCenterHeight = gCenter ? safeFinite(gCenter.height, 0) : 0;
+        let onStaticTop = false;
+        if (staticColliders) {
+          for (let ci = 0; ci < staticColliders.length; ci++) {
+            const col = staticColliders[ci];
+            if (!col || !col.solid) continue;
+            const boxTop = col.cy + col.hy;
+            if (boxTop <= gCenterHeight || boxTop > this.pos.y + 0.45) continue;
+            const dcx = this.pos.x - col.cx;
+            const dcz = this.pos.z - col.cz;
+            const lim = col.hx + col.hz;
+            if (dcx > lim || dcx < -lim || dcz > lim || dcz < -lim) continue;
+            const cyaw = (col.cosYaw !== undefined) ? col.cosYaw : Math.cos(col.yaw || 0);
+            const syaw = (col.sinYaw !== undefined) ? col.sinYaw : Math.sin(col.yaw || 0);
+            const lx = dcx * cyaw - dcz * syaw;
+            const lz = dcx * syaw + dcz * cyaw;
+            if (Math.abs(lx) <= col.hx && Math.abs(lz) <= col.hz) {
+              gCenterHeight = boxTop;
+              onStaticTop = true;
+            }
+          }
+        }
         this.groundHeight = gCenterHeight;
+        // A19 / P30: Always align contact shadow slope to true yawed footprint & ground surface (even airborne or on decks)
+        if (onStaticTop) {
+          this._shadowPitch = 0;
+          this._shadowRoll = 0;
+        } else if (gCenter && gCenter.normal) {
+          const sgnx = safeFinite(gCenter.normal.x, 0);
+          const sgny = Math.max(0.25, safeFinite(gCenter.normal.y, 1));
+          const sgnz = safeFinite(gCenter.normal.z, 0);
+          const sSinY = Math.sin(this.yaw), sCosY = Math.cos(this.yaw);
+          const sNFwd = -sSinY * sgnx - sCosY * sgnz;
+          const sNRight = sCosY * sgnx - sSinY * sgnz;
+          this._shadowPitch = clamp(Math.atan2(-sNFwd, sgny), -0.52, 0.52);
+          this._shadowRoll = clamp(Math.atan2(-sNRight, sgny), -0.48, 0.48);
+        }
         const rolledOverNow = Math.abs(this.roll) > 1.05 || Math.abs(this.pitch) > 0.95;
         const minClearY = rolledOverNow
           ? (gCenterHeight + s.halfHeight * 0.72)
@@ -2784,6 +2838,7 @@ import { clamp, safeFinite, wrapAngle } from '../shared/math.js';
       t.nitroActive = this.nitroActive;
       t.backfireActive = this.backfireTimer > 0;
 
+      t.hoodUnlatched = this.hoodUnlatched;
       t.hinges.hood = this.hoodAngle;
       t.hinges.doorL = this.doorLAngle;
       t.hinges.doorR = this.doorRAngle;

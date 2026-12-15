@@ -20,6 +20,7 @@ import { clamp } from '../shared/math.js';
   const OUTDOOR_LPF_HZ = 22000;
   const INDOOR_LPF_HZ = 650;
   const SPEED_OF_SOUND = 343.0;
+  const SPATIAL_POOL_SIZE = 16;
 
   const ENGINE_PROFILES = {
     sedan90: {
@@ -127,6 +128,26 @@ import { clamp } from '../shared/math.js';
       this.indoorFilter = null; // alias for backward compatibility
       this.outdoorGain = null;
 
+      // A45 / P87: Indoor procedural convolution reverb bus & wet/dry blend
+      this.indoorBus = null;
+      this.indoorDryGain = null;
+      this.indoorReverbSend = null;
+      this.indoorReverbBus = null;
+      this.indoorReverbReturn = null;
+      this._irSmall = null;
+      this._irLarge = null;
+      this.indoorBlend = 0;
+      this.indoorRoomType = 'small';
+
+      // A45 / P88: Circular pool of 16 reusable StereoPannerNode + GainNode pairs & listener pose
+      this._spatialPool = [];
+      this._spatialPoolIdx = 0;
+      this._listener = { x: 0, y: 0, z: 0, yaw: 0 };
+      this.engPanner = null;
+      this.firePanner = null;
+      this.tornadoPanner = null;
+      this._engPan = 0;
+
       // Continuous voice nodes
       this.engOsc1 = null;
       this.engOscSub = null;
@@ -229,15 +250,100 @@ import { clamp } from '../shared/math.js';
       return { atten, pan: stereoPan, doppler };
     }
 
-    /** Connects a node through an optional StereoPannerNode into destination (default: outdoorBus). */
-    _connectSpatial(node, pan, dest) {
+    /** A45 / P88: 5ms anti-click attack ramp (zero DC pops on one-shot/loop triggers). */
+    _rampAttack(gainParam, peak, t, rampSec = 0.005) {
+      gainParam.setValueAtTime(0.0001, t);
+      gainParam.linearRampToValueAtTime(Math.max(0.0001, peak), t + rampSec);
+    }
+
+    /** A45 / P88: Update camera/listener 3D pose for on-foot spatial panning & distance attenuation. */
+    setListenerPose(x, y, z, yaw) {
+      this._listener.x = Number.isFinite(x) ? x : 0;
+      this._listener.y = Number.isFinite(y) ? y : 0;
+      this._listener.z = Number.isFinite(z) ? z : 0;
+      this._listener.yaw = Number.isFinite(yaw) ? yaw : 0;
+    }
+
+    /** A45 / P88: Compute 3D distance, stereo pan, and attenuation relative to listener pose. */
+    _spatialFromWorld(wx, wy, wz, maxDist = 140) {
+      const dx = (wx || 0) - this._listener.x;
+      const dy = (wy || 0) - this._listener.y;
+      const dz = (wz || 0) - this._listener.z;
+      const dist = Math.hypot(dx, dy, dz);
+      const yaw = this._listener.yaw || 0;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      const pan = dist > 0.001 ? clamp((dx * rightX + dz * rightZ) / dist, -1, 1) : 0;
+      const atten = dist >= maxDist
+        ? 0.0001
+        : clamp(1.0 / (1.0 + Math.max(0, dist - 4) * 0.065), 0.02, 1.0);
+      return { dist, pan, atten };
+    }
+
+    /** A45 / P87: Generate procedural stereo impulse response AudioBuffer for indoor reverb. */
+    _createImpulseResponse(durationSec, decayPower, earlyLevel) {
+      const sr = this.ctx.sampleRate || 44100;
+      const len = Math.max(1, Math.floor(sr * durationSec));
+      const buf = this.ctx.createBuffer(2, len, sr);
+      let seed = (Math.floor(durationSec * 10000) ^ 0x5bd1e995) | 0;
+      for (let ch = 0; ch < 2; ch++) {
+        const data = buf.getChannelData(ch);
+        let lp = 0;
+        for (let i = 0; i < len; i++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+          const white = ((seed >>> 8) / 8388608.0) - 1.0;
+          const norm = i / len;
+          const env = Math.pow(1.0 - norm, decayPower);
+          // Mild high-frequency damping over the tail for warm room reflections
+          lp += (white - lp) * (0.45 - 0.30 * norm);
+          data[i] = lp * env * 0.55;
+        }
+        // Subtle early reflections
+        const tap1 = Math.min(len - 1, Math.floor(sr * (0.011 + ch * 0.003)));
+        const tap2 = Math.min(len - 1, Math.floor(sr * (0.024 + ch * 0.005)));
+        const tap3 = Math.min(len - 1, Math.floor(sr * (0.041 + ch * 0.004)));
+        data[tap1] += earlyLevel;
+        data[tap2] -= earlyLevel * 0.65;
+        data[tap3] += earlyLevel * 0.42;
+      }
+      return buf;
+    }
+
+    /** A45 / P88: Pre-allocate circular pool of 16 reusable StereoPannerNode + GainNode pairs. */
+    _initSpatialPool() {
+      this._spatialPool = [];
+      this._spatialPoolIdx = 0;
+      if (!this.ctx || !this.outdoorBus) return;
+      const hasPanner = typeof this.ctx.createStereoPanner === 'function';
+      for (let i = 0; i < SPATIAL_POOL_SIZE; i++) {
+        const gain = this.ctx.createGain();
+        gain.gain.value = 1.0;
+        let panner = null;
+        if (hasPanner) {
+          panner = this.ctx.createStereoPanner();
+          panner.pan.value = 0;
+          gain.connect(panner);
+          panner.connect(this.outdoorBus);
+        } else {
+          gain.connect(this.outdoorBus);
+        }
+        this._spatialPool.push({ panner, gain });
+      }
+    }
+
+    /** Connects a node through a pooled StereoPannerNode + GainNode pair (zero per-collision node leak). */
+    _connectSpatial(node, pan, dest, atten) {
       const target = dest || this.outdoorBus || this.compressor;
-      if (this.ctx && typeof this.ctx.createStereoPanner === 'function' && pan !== undefined && pan !== 0) {
-        const panner = this.ctx.createStereoPanner();
-        panner.pan.value = clamp(pan, -1, 1);
-        node.connect(panner);
-        panner.connect(target);
-        return panner;
+      if (this.ctx && target === this.outdoorBus && this._spatialPool.length > 0) {
+        const slot = this._spatialPool[this._spatialPoolIdx];
+        this._spatialPoolIdx = (this._spatialPoolIdx + 1) % this._spatialPool.length;
+        const t = this.ctx.currentTime;
+        if (slot.panner) {
+          slot.panner.pan.setValueAtTime(clamp(pan || 0, -1, 1), t);
+        }
+        slot.gain.gain.setValueAtTime(clamp(atten !== undefined ? atten : 1.0, 0.0001, 1.0), t);
+        node.connect(slot.gain);
+        return slot.panner;
       }
       node.connect(target);
       return null;
@@ -290,6 +396,33 @@ import { clamp } from '../shared/math.js';
       this.indoorLPF.connect(this.outdoorGain);
       this.outdoorGain.connect(this.compressor);
 
+      // A45 / P87: Indoor reverb bus (0.45s small room / 1.1s large hall ConvolverNode)
+      this.indoorBus = this.ctx.createGain();
+      this.indoorBus.gain.value = 1.0;
+      this.indoorDryGain = this.ctx.createGain();
+      this.indoorDryGain.gain.value = 1.0;
+      this.indoorReverbSend = this.ctx.createGain();
+      this.indoorReverbSend.gain.value = 0.0001;
+      this.indoorReverbReturn = this.ctx.createGain();
+      this.indoorReverbReturn.gain.value = 0.0001;
+
+      this._irSmall = this._createImpulseResponse(0.45, 3.2, 0.28);
+      this._irLarge = this._createImpulseResponse(1.1, 2.2, 0.42);
+
+      this.indoorBus.connect(this.indoorDryGain);
+      this.indoorDryGain.connect(this.compressor);
+
+      if (typeof this.ctx.createConvolver === 'function') {
+        this.indoorReverbBus = this.ctx.createConvolver();
+        this.indoorReverbBus.buffer = this._irSmall;
+        this.indoorBus.connect(this.indoorReverbSend);
+        this.outdoorGain.connect(this.indoorReverbSend);
+        this.indoorReverbSend.connect(this.indoorReverbBus);
+        this.indoorReverbBus.connect(this.indoorReverbReturn);
+        this.indoorReverbReturn.connect(this.compressor);
+      }
+
+      this._initSpatialPool();
       this._createNoiseBuffer();
       this._initContinuousLayers();
       this.unlocked = true;
@@ -299,13 +432,49 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    setIndoor(indoor) {
-      const next = Boolean(indoor);
-      this.indoorState = next;
-      if (!this.unlocked || !this.ctx || !this.indoorLPF || !this.outdoorGain) return;
+    /**
+     * A45 / P87: Smoothly crossfade outdoor->indoor acoustics across doorway transitions.
+     * @param {number} blend 0 = outdoors, 1 = indoors
+     * @param {'small'|'large'|string} [roomType='small'] 'small' (0.45s diner/shop/house) or 'large' (1.1s warehouse/garage)
+     */
+    setIndoorBlend(blend, roomType = 'small') {
+      const b = clamp(Number.isFinite(blend) ? blend : 0, 0, 1);
+      const rtRaw = String(roomType || 'small').toLowerCase();
+      const resolvedType = (rtRaw === 'large' || rtRaw === 'warehouse' || rtRaw === 'garage' || rtRaw === 'hall') ? 'large' : 'small';
+      this.indoorBlend = b;
+      this.indoorState = b >= 0.5;
+      if (!this.unlocked || !this.ctx || !this.indoorLPF || !this.outdoorGain) {
+        this.indoorRoomType = resolvedType;
+        return;
+      }
       const t = this.ctx.currentTime;
-      this.indoorLPF.frequency.setTargetAtTime(next ? INDOOR_LPF_HZ : OUTDOOR_LPF_HZ, t, 0.08);
-      this.outdoorGain.gain.setTargetAtTime(next ? 0.22 : 1.0, t, 0.08);
+      if (this.indoorReverbBus && this.indoorRoomType !== resolvedType) {
+        this.indoorRoomType = resolvedType;
+        const targetIr = resolvedType === 'large' ? this._irLarge : this._irSmall;
+        if (targetIr) this.indoorReverbBus.buffer = targetIr;
+      } else {
+        this.indoorRoomType = resolvedType;
+      }
+      // Smooth exponential LPF damping + outdoor gain attenuation
+      const lpfHz = OUTDOOR_LPF_HZ * Math.pow(INDOOR_LPF_HZ / OUTDOOR_LPF_HZ, b);
+      this.indoorLPF.frequency.setTargetAtTime(lpfHz, t, 0.06);
+      this.outdoorGain.gain.setTargetAtTime(1.0 - 0.78 * b, t, 0.06);
+
+      // Smooth wet/dry reverb crossfade
+      if (this.indoorDryGain) {
+        this.indoorDryGain.gain.setTargetAtTime(1.0 - 0.18 * b, t, 0.06);
+      }
+      const wetPeak = resolvedType === 'large' ? 0.48 : 0.34;
+      if (this.indoorReverbSend) {
+        this.indoorReverbSend.gain.setTargetAtTime(0.0001 + b * wetPeak, t, 0.06);
+      }
+      if (this.indoorReverbReturn) {
+        this.indoorReverbReturn.gain.setTargetAtTime(0.0001 + b * 0.9, t, 0.06);
+      }
+    }
+
+    setIndoor(indoor, roomType) {
+      this.setIndoorBlend(indoor ? 1.0 : 0.0, roomType || this.indoorRoomType || 'small');
     }
 
     _createNoiseBuffer() {
@@ -368,8 +537,14 @@ import { clamp } from '../shared/math.js';
       this.engOscOver.connect(overGain);
       overGain.connect(this.engFilter);
 
+      if (typeof ctx.createStereoPanner === 'function') {
+        this.engPanner = ctx.createStereoPanner();
+        this.engPanner.pan.value = 0;
+        this.engPanner.connect(this.outdoorBus);
+      }
+      const engOut = this.engPanner || this.outdoorBus;
       this.engFilter.connect(this.engGain);
-      this.engGain.connect(this.outdoorBus);
+      this.engGain.connect(engOut);
 
       this.engOsc1.start();
       this.engOscSub.start();
@@ -385,7 +560,7 @@ import { clamp } from '../shared/math.js';
       this.exGain.gain.value = 0.0001;
       exNoise.connect(this.exFilter);
       this.exFilter.connect(this.exGain);
-      this.exGain.connect(this.outdoorBus);
+      this.exGain.connect(engOut);
 
       // 3. Tire screech / dirt gravel layer
       const tireNoise = this._makeNoiseLoop();
@@ -429,7 +604,7 @@ import { clamp } from '../shared/math.js';
       this.turboGain = ctx.createGain();
       this.turboGain.gain.value = 0.0001;
       this.turboOsc.connect(this.turboGain);
-      this.turboGain.connect(this.outdoorBus);
+      this.turboGain.connect(engOut);
       this.turboOsc.start();
 
       // 7. Diesel / heavy mechanical valve-train clatter pulse
@@ -444,7 +619,7 @@ import { clamp } from '../shared/math.js';
       this.clatterGain.gain.value = 0.0001;
       this.clatterOsc.connect(clatterFilt);
       clatterFilt.connect(this.clatterGain);
-      this.clatterGain.connect(this.outdoorBus);
+      this.clatterGain.connect(engOut);
       this.clatterOsc.start();
 
       this._applyProfileToNodes();
@@ -528,14 +703,34 @@ import { clamp } from '../shared/math.js';
       const cutoff = prof.cutoffBase + rpmNorm * prof.cutoffSpan + throttle * 1050 + raspyBoost;
       this.engFilter.frequency.setTargetAtTime(cutoff, t, 0.04);
 
-      // A45: 3D distance attenuation when on foot + unified indoor LPF (22 kHz -> 650 Hz)
+      // A45 / P88: 3D pan + distance attenuation relative to listener when on foot + indoor blend
       const isOnFoot = Boolean(telemetry.onFoot);
       const isIndoor = Boolean(telemetry.indoor);
-      const distToCar = Math.max(0, telemetry.listenerDist || 0);
+      let distToCar = Math.max(0, telemetry.listenerDist || 0);
+      let engPan = 0;
+      if (isOnFoot) {
+        if (telemetry.carPos && typeof telemetry.carPos.x === 'number') {
+          const sp = this._spatialFromWorld(telemetry.carPos.x, telemetry.carPos.y || 0, telemetry.carPos.z);
+          distToCar = sp.dist;
+          engPan = sp.pan;
+        } else if (typeof telemetry.carX === 'number' && typeof telemetry.carZ === 'number') {
+          const sp = this._spatialFromWorld(telemetry.carX, telemetry.carY || 0, telemetry.carZ);
+          distToCar = sp.dist;
+          engPan = sp.pan;
+        } else if (typeof telemetry.listenerPan === 'number') {
+          engPan = clamp(telemetry.listenerPan, -1, 1);
+        }
+      }
+      this._engPan = engPan;
+      if (this.engPanner) {
+        this.engPanner.pan.setTargetAtTime(isOnFoot ? engPan : 0, t, 0.04);
+      }
       const spatialAtten = isOnFoot ? (1.0 / (1.0 + distToCar * 0.14)) : 1.0;
       this.spatialAtten = spatialAtten;
-      if (isIndoor !== this.indoorState) {
-        this.setIndoor(isIndoor);
+      if (typeof telemetry.indoorBlend === 'number') {
+        this.setIndoorBlend(telemetry.indoorBlend, telemetry.roomType || this.indoorRoomType);
+      } else if (isIndoor !== this.indoorState) {
+        this.setIndoor(isIndoor, telemetry.roomType);
       }
 
       const engVol = seized ? 0.0001 : (0.08 + throttle * 0.11 + rpmNorm * 0.07 + (1.0 - exhaustHealth) * 0.05) * spatialAtten;
@@ -600,11 +795,20 @@ import { clamp } from '../shared/math.js';
       }
     }
 
-    triggerImpact(impulse, isCarToCar, pan) {
-      if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted) return;
+    triggerImpact(impulse, isCarToCar, pan, worldPos) {
+      if (!this.unlocked || !this.ctx || !this.noiseBuffer || this.muted || this.paused) return;
       const nowMs = performance.now();
       if (nowMs - this.lastImpactMs < 75) return;
       this.lastImpactMs = nowMs;
+
+      let resolvedPan = typeof pan === 'number' ? pan : 0;
+      let atten = 1.0;
+      const posObj = (worldPos && typeof worldPos === 'object') ? worldPos : ((pan && typeof pan === 'object') ? pan : null);
+      if (posObj && typeof posObj.x === 'number') {
+        const sp = this._spatialFromWorld(posObj.x, posObj.y || 0, posObj.z || 0);
+        resolvedPan = sp.pan;
+        atten = sp.atten;
+      }
 
       const t = this.ctx.currentTime;
       const intensity = clamp((impulse || 8000) / 36000, 0.12, 1.0);
@@ -617,13 +821,12 @@ import { clamp } from '../shared/math.js';
       filt.Q.value = 1.6;
       const gain = this.ctx.createGain();
       const dur = 0.09 + intensity * 0.14;
-      gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.32 * intensity, t + 0.006);
+      this._rampAttack(gain.gain, 0.32 * intensity, t, 0.005);
       gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
       src.connect(filt);
       filt.connect(gain);
-      this._connectSpatial(gain, pan, this.outdoorBus);
+      this._connectSpatial(gain, resolvedPan, this.outdoorBus, atten);
       src.start(t);
       src.stop(t + dur + 0.02);
 
@@ -637,11 +840,11 @@ import { clamp } from '../shared/math.js';
 
         const og = this.ctx.createGain();
         const peak = (i === 0 ? 0.24 : 0.12) * intensity;
-        og.gain.setValueAtTime(peak, t);
+        this._rampAttack(og.gain, peak, t, 0.005);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.16 + intensity * 0.14);
 
         osc.connect(og);
-        this._connectSpatial(og, pan, this.outdoorBus);
+        this._connectSpatial(og, resolvedPan, this.outdoorBus, atten);
         osc.start(t);
         osc.stop(t + 0.34);
       }
@@ -661,7 +864,7 @@ import { clamp } from '../shared/math.js';
       osc.frequency.exponentialRampToValueAtTime(36, t + 0.095);
 
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.20 * k, t);
+      this._rampAttack(g.gain, 0.20 * k, t, 0.005);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 0.105);
 
       osc.connect(g);
@@ -714,7 +917,7 @@ import { clamp } from '../shared/math.js';
       sub.frequency.setValueAtTime(96, t);
       sub.frequency.exponentialRampToValueAtTime(22, t + 0.55);
       const subG = this.ctx.createGain();
-      subG.gain.setValueAtTime(0.42 * Math.min(k, 1.2), t);
+      this._rampAttack(subG.gain, 0.42 * Math.min(k, 1.2), t, 0.005);
       subG.gain.exponentialRampToValueAtTime(0.0001, t + 0.58);
       sub.connect(subG);
       this._connectSpatial(subG, pan, this.outdoorBus);
@@ -728,7 +931,7 @@ import { clamp } from '../shared/math.js';
       lp.frequency.setValueAtTime(720, t);
       lp.frequency.exponentialRampToValueAtTime(130, t + 0.72);
       const roarG = this.ctx.createGain();
-      roarG.gain.setValueAtTime(0.001, t);
+      roarG.gain.setValueAtTime(0.0001, t);
       roarG.gain.linearRampToValueAtTime(0.36 * Math.min(k, 1.2), t + 0.012);
       roarG.gain.exponentialRampToValueAtTime(0.0001, t + 0.78);
       roar.connect(lp);
@@ -744,7 +947,7 @@ import { clamp } from '../shared/math.js';
       bp.frequency.value = 2150;
       bp.Q.value = 1.4;
       const cG = this.ctx.createGain();
-      cG.gain.setValueAtTime(0.24 * Math.min(k, 1.2), t);
+      this._rampAttack(cG.gain, 0.24 * Math.min(k, 1.2), t, 0.005);
       cG.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
       crack.connect(bp);
       bp.connect(cG);
@@ -767,7 +970,7 @@ import { clamp } from '../shared/math.js';
       thud.frequency.setValueAtTime(138, t);
       thud.frequency.exponentialRampToValueAtTime(36, t + 0.19);
       const tg = this.ctx.createGain();
-      tg.gain.setValueAtTime(0.34 * Math.min(k, 1.2), t);
+      this._rampAttack(tg.gain, 0.34 * Math.min(k, 1.2), t, 0.005);
       tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
       thud.connect(tg);
       tg.connect(this.outdoorBus);
@@ -781,7 +984,7 @@ import { clamp } from '../shared/math.js';
         osc.frequency.setValueAtTime(steelFreqs[i], t);
         osc.frequency.exponentialRampToValueAtTime(steelFreqs[i] * 0.78, t + 0.26);
         const og = this.ctx.createGain();
-        og.gain.setValueAtTime((i === 0 ? 0.14 : 0.08) * Math.min(k, 1.2), t);
+        this._rampAttack(og.gain, (i === 0 ? 0.14 : 0.08) * Math.min(k, 1.2), t, 0.005);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
         osc.connect(og);
         og.connect(this.outdoorBus);
@@ -804,7 +1007,7 @@ import { clamp } from '../shared/math.js';
       thump.frequency.setValueAtTime(165, t);
       thump.frequency.exponentialRampToValueAtTime(38, t + 0.105);
       const tg = this.ctx.createGain();
-      tg.gain.setValueAtTime(0.32 * k, t);
+      this._rampAttack(tg.gain, 0.32 * k, t, 0.005);
       tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       thump.connect(tg);
       tg.connect(this.outdoorBus);
@@ -819,7 +1022,7 @@ import { clamp } from '../shared/math.js';
       filt.frequency.exponentialRampToValueAtTime(1150, t + 0.22);
       filt.Q.value = 1.8;
       const hg = this.ctx.createGain();
-      hg.gain.setValueAtTime(0.001, t);
+      hg.gain.setValueAtTime(0.0001, t);
       hg.gain.linearRampToValueAtTime(0.24 * k, t + 0.008);
       hg.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
       hiss.connect(filt);
@@ -842,7 +1045,7 @@ import { clamp } from '../shared/math.js';
       osc.frequency.setValueAtTime(420, t);
       osc.frequency.exponentialRampToValueAtTime(95, t + 0.11);
       const og = this.ctx.createGain();
-      og.gain.setValueAtTime(0.32, t);
+      this._rampAttack(og.gain, 0.32, t, 0.005);
       og.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
       osc.connect(og);
       og.connect(this.outdoorBus);
@@ -856,7 +1059,7 @@ import { clamp } from '../shared/math.js';
       bp.frequency.setValueAtTime(1380, t);
       bp.Q.value = 3.2;
       const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.26, t);
+      this._rampAttack(ng.gain, 0.26, t, 0.005);
       ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       src.connect(bp);
       bp.connect(ng);
@@ -892,7 +1095,13 @@ import { clamp } from '../shared/math.js';
       this.scrapeFilter.connect(this.scrapeGain);
       this.scrapeGain.connect(this.outdoorBus);
 
-      // Layer B: Crackling engine fire -> outdoorBus
+      // Layer B: Crackling engine fire -> firePanner -> outdoorBus
+      if (typeof ctx.createStereoPanner === 'function') {
+        this.firePanner = ctx.createStereoPanner();
+        this.firePanner.pan.value = 0;
+        this.firePanner.connect(this.outdoorBus);
+      }
+      const fireOut = this.firePanner || this.outdoorBus;
       const fireNoise1 = this._makeNoiseLoop();
       this.fireRumbleFilter = ctx.createBiquadFilter();
       this.fireRumbleFilter.type = 'bandpass';
@@ -902,7 +1111,7 @@ import { clamp } from '../shared/math.js';
       this.fireRumbleGain.gain.value = 0.0001;
       fireNoise1.connect(this.fireRumbleFilter);
       this.fireRumbleFilter.connect(this.fireRumbleGain);
-      this.fireRumbleGain.connect(this.outdoorBus);
+      this.fireRumbleGain.connect(fireOut);
 
       const fireNoise2 = this._makeNoiseLoop();
       this.fireCrackleFilter = ctx.createBiquadFilter();
@@ -913,7 +1122,7 @@ import { clamp } from '../shared/math.js';
       this.fireCrackleGain.gain.value = 0.0001;
       fireNoise2.connect(this.fireCrackleFilter);
       this.fireCrackleFilter.connect(this.fireCrackleGain);
-      this.fireCrackleGain.connect(this.outdoorBus);
+      this.fireCrackleGain.connect(fireOut);
 
       // Layer C: Pressurized NOS (Nitro) jet hiss -> outdoorBus
       const nosNoise = this._makeNoiseLoop();
@@ -939,7 +1148,7 @@ import { clamp } from '../shared/math.js';
       bp.frequency.exponentialRampToValueAtTime(140, t + 0.14);
       bp.Q.value = 1.8;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.32, t);
+      this._rampAttack(g.gain, 0.32, t, 0.005);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
       src.connect(bp);
       bp.connect(g);
@@ -952,7 +1161,7 @@ import { clamp } from '../shared/math.js';
       osc.frequency.setValueAtTime(135, t);
       osc.frequency.exponentialRampToValueAtTime(42, t + 0.11);
       const og = this.ctx.createGain();
-      og.gain.setValueAtTime(0.28, t);
+      this._rampAttack(og.gain, 0.28, t, 0.005);
       og.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
       osc.connect(og);
       og.connect(this.outdoorBus);
@@ -990,9 +1199,21 @@ import { clamp } from '../shared/math.js';
         this.fireRumbleGain.gain.setTargetAtTime(0.0001, t, 0.06);
         this.fireCrackleGain.gain.setTargetAtTime(0.0001, t, 0.05);
       } else {
+        let fireAtten = atten;
+        let firePan = this._engPan || 0;
+        if (p.firePos && typeof p.firePos.x === 'number') {
+          const sp = this._spatialFromWorld(p.firePos.x, p.firePos.y || 0, p.firePos.z || 0);
+          fireAtten = sp.atten;
+          firePan = sp.pan;
+        } else if (typeof p.firePan === 'number') {
+          firePan = clamp(p.firePan, -1, 1);
+        }
+        if (this.firePanner) {
+          this.firePanner.pan.setTargetAtTime(firePan, t, 0.05);
+        }
         const pulse = 0.55 + 0.45 * Math.sin(t * 27.0) * Math.cos(t * 43.0);
-        this.fireRumbleGain.gain.setTargetAtTime(Math.max(0.0001, (0.03 + fire * 0.14) * atten), t, 0.06);
-        this.fireCrackleGain.gain.setTargetAtTime(Math.max(0.0001, fire * 0.08 * pulse * atten), t, 0.03);
+        this.fireRumbleGain.gain.setTargetAtTime(Math.max(0.0001, (0.03 + fire * 0.14) * fireAtten), t, 0.06);
+        this.fireCrackleGain.gain.setTargetAtTime(Math.max(0.0001, fire * 0.08 * pulse * fireAtten), t, 0.03);
       }
 
       if (this.nosGain) {
@@ -1009,7 +1230,8 @@ import { clamp } from '../shared/math.js';
      * A45: Spatialized & Doppler-shifted police/EMS siren routed through outdoorBus -> indoorLPF.
      * Backward-compatible with 2-arg calls setPoliceSiren(active, distance).
      */
-    setPoliceSiren(active, distance, pan, relSpeed) {
+    setPoliceSiren(active, distance, pan, relSpeed, worldPos) {
+      if (this.paused) return;
       if (!this.unlocked || !this.ctx) return;
       const t = this.ctx.currentTime;
       if (!this.sirenOsc && active) {
@@ -1038,7 +1260,15 @@ import { clamp } from '../shared/math.js';
         this.sirenGain.gain.setTargetAtTime(0.0001, t, 0.06);
         return;
       }
-      const sp = this._computeSpatial(distance !== undefined ? distance : 20, pan, relSpeed);
+      let distVal = distance !== undefined ? distance : 20;
+      let panVal = pan;
+      const posObj = (worldPos && typeof worldPos === 'object') ? worldPos : ((distance && typeof distance === 'object') ? distance : null);
+      if (posObj && typeof posObj.x === 'number') {
+        const w = this._spatialFromWorld(posObj.x, posObj.y || 0, posObj.z || 0);
+        distVal = w.dist;
+        panVal = w.pan;
+      }
+      const sp = this._computeSpatial(distVal, panVal, relSpeed);
       if (this.sirenPanner) {
         this.sirenPanner.pan.setTargetAtTime(sp.pan, t, 0.04);
       }
@@ -1065,7 +1295,7 @@ import { clamp } from '../shared/math.js';
       bp.frequency.exponentialRampToValueAtTime(140, t + 0.24);
       bp.Q.value = 1.1;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.28 * amt, t);
+      this._rampAttack(g.gain, 0.28 * amt, t, 0.005);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
       src.connect(bp);
       bp.connect(g);
@@ -1085,7 +1315,7 @@ import { clamp } from '../shared/math.js';
       bp.frequency.exponentialRampToValueAtTime(1150, t + 0.22);
       bp.Q.value = 3.2;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
+      g.gain.setValueAtTime(0.0001, t);
       g.gain.linearRampToValueAtTime(0.16, t + 0.025);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
       src.connect(bp);
@@ -1109,7 +1339,7 @@ import { clamp } from '../shared/math.js';
       hp.type = 'highpass';
       hp.frequency.setValueAtTime(2600, t);
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(gainVal, t);
+      this._rampAttack(g.gain, gainVal, t, 0.005);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
       src.connect(hp);
       hp.connect(g);
@@ -1118,7 +1348,8 @@ import { clamp } from '../shared/math.js';
       src.stop(t + 0.36);
     }
 
-    updateTornadoWind(intensity) {
+    updateTornadoWind(intensity, panOrPos, dist) {
+      if (this.paused) return;
       if (!this.unlocked || !this.ctx || !this.noiseBuffer) return;
       const t = this.ctx.currentTime;
       if (!this.tornadoSrc && intensity > 0.02) {
@@ -1131,13 +1362,34 @@ import { clamp } from '../shared/math.js';
         this.tornadoGain.gain.value = 0.0001;
         this.tornadoSrc.connect(this.tornadoFilt);
         this.tornadoFilt.connect(this.tornadoGain);
-        this.tornadoGain.connect(this.outdoorBus);
+        if (typeof this.ctx.createStereoPanner === 'function') {
+          this.tornadoPanner = this.ctx.createStereoPanner();
+          this.tornadoPanner.pan.value = 0;
+          this.tornadoGain.connect(this.tornadoPanner);
+          this.tornadoPanner.connect(this.outdoorBus);
+        } else {
+          this.tornadoGain.connect(this.outdoorBus);
+        }
       }
       if (!this.tornadoGain) return;
       if (this.muted || intensity <= 0.01) {
         this.tornadoGain.gain.setTargetAtTime(0.0001, t, 0.12);
       } else {
-        const amt = clamp(intensity, 0, 1);
+        let amt = clamp(intensity, 0, 1);
+        let tPan = 0;
+        if (panOrPos && typeof panOrPos === 'object' && typeof panOrPos.x === 'number') {
+          const sp = this._spatialFromWorld(panOrPos.x, panOrPos.y || 0, panOrPos.z || 0, 220);
+          tPan = sp.pan;
+          amt *= sp.atten;
+        } else if (typeof panOrPos === 'number') {
+          tPan = clamp(panOrPos, -1, 1);
+          if (typeof dist === 'number') {
+            amt *= this._computeSpatial(dist, tPan, 0).atten;
+          }
+        }
+        if (this.tornadoPanner) {
+          this.tornadoPanner.pan.setTargetAtTime(tPan, t, 0.06);
+        }
         this.tornadoFilt.frequency.setTargetAtTime(180 + amt * 420 + Math.sin(t * 3.1) * 45, t, 0.08);
         this.tornadoGain.gain.setTargetAtTime(0.18 * amt, t, 0.10);
       }
@@ -1158,7 +1410,7 @@ import { clamp } from '../shared/math.js';
       lp.frequency.exponentialRampToValueAtTime(380, t + 0.32);
       lp.Q.value = 0.85;
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.24 * amt, t);
+      this._rampAttack(g.gain, 0.24 * amt, t, 0.005);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
       src.connect(lp);
       lp.connect(g);
@@ -1277,6 +1529,7 @@ import { clamp } from '../shared/math.js';
 
     playJukeboxTrack(idx, active) {
       const wantActive = active !== undefined ? Boolean(active) : true;
+      if (wantActive && this.paused) return;
       if (!wantActive) {
         if (this._jukeboxTimer) {
           clearInterval(this._jukeboxTimer);
@@ -1323,14 +1576,14 @@ import { clamp } from '../shared/math.js';
       warmLp.frequency.value = 2400;
       this._jukeboxLp = warmLp;
       this._jukeboxGain.connect(warmLp);
-      warmLp.connect(this.compressor);
+      warmLp.connect(this.indoorBus || this.compressor);
 
       this._jukeboxTrackIdx = trackIdx;
       this._jukeboxStep = 0;
       const tr = JUKEBOX_TRACKS[trackIdx];
 
       const playStep = () => {
-        if (!this.unlocked || !this.ctx || this.muted || this._jukeboxTrackIdx !== trackIdx) return;
+        if (!this.unlocked || !this.ctx || this.muted || this.paused || this._jukeboxTrackIdx !== trackIdx) return;
         const t = this.ctx.currentTime;
         const step = this._jukeboxStep % tr.bass.length;
         this._jukeboxStep++;
@@ -1342,7 +1595,7 @@ import { clamp } from '../shared/math.js';
           bo.type = 'triangle';
           bo.frequency.setValueAtTime(bHz, t);
           const bg = this.ctx.createGain();
-          bg.gain.setValueAtTime(0.001, t);
+          bg.gain.setValueAtTime(0.0001, t);
           bg.gain.linearRampToValueAtTime(0.55, t + 0.015);
           bg.gain.exponentialRampToValueAtTime(0.001, t + dur);
           bo.connect(bg);
@@ -1357,7 +1610,7 @@ import { clamp } from '../shared/math.js';
           lo.type = tr.wave;
           lo.frequency.setValueAtTime(lHz, t);
           const lg = this.ctx.createGain();
-          lg.gain.setValueAtTime(0.001, t);
+          lg.gain.setValueAtTime(0.0001, t);
           lg.gain.linearRampToValueAtTime(0.28, t + 0.02);
           lg.gain.exponentialRampToValueAtTime(0.001, t + dur * 0.9);
           lo.connect(lg);
@@ -1383,7 +1636,7 @@ import { clamp } from '../shared/math.js';
       const surf = String(surface || 'asphalt').toLowerCase();
       const vel = running ? 1.25 : 0.82;
       const jitter = 0.9 + Math.random() * 0.2;
-      const dest = this.indoorState ? this.compressor : this.outdoorBus;
+      const dest = this.indoorState ? (this.indoorBus || this.compressor) : this.outdoorBus;
 
       const src = this.ctx.createBufferSource();
       src.buffer = this.noiseBuffer;
@@ -1413,7 +1666,7 @@ import { clamp } from '../shared/math.js';
       filt.Q.value = q;
 
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.001, t);
+      g.gain.setValueAtTime(0.0001, t);
       g.gain.linearRampToValueAtTime(gainPeak, t + 0.006);
       g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
@@ -1428,7 +1681,7 @@ import { clamp } from '../shared/math.js';
       osc.frequency.setValueAtTime(thumpFreq * jitter, t);
       osc.frequency.exponentialRampToValueAtTime(Math.max(36, thumpFreq * 0.48), t + 0.045);
       const og = this.ctx.createGain();
-      og.gain.setValueAtTime((surf === 'wood' ? 0.11 : 0.055) * vel, t);
+      this._rampAttack(og.gain, (surf === 'wood' ? 0.11 : 0.055) * vel, t, 0.005);
       og.gain.exponentialRampToValueAtTime(0.0001, t + 0.052);
       osc.connect(og);
       og.connect(dest);
@@ -1457,7 +1710,7 @@ import { clamp } from '../shared/math.js';
           bp.frequency.setValueAtTime(i === 0 ? 1850 : 1280, t + dt0);
           bp.Q.value = 5.0;
           const ng = this.ctx.createGain();
-          ng.gain.setValueAtTime(0.001, t + dt0);
+          ng.gain.setValueAtTime(0.0001, t + dt0);
           ng.gain.linearRampToValueAtTime(0.18, t + dt0 + 0.005);
           ng.gain.exponentialRampToValueAtTime(0.0001, t + dt0 + 0.048);
           src.connect(bp);
@@ -1490,7 +1743,7 @@ import { clamp } from '../shared/math.js';
         sf.frequency.exponentialRampToValueAtTime(360, t + 0.28);
         sf.Q.value = 2.2;
         const sg = this.ctx.createGain();
-        sg.gain.setValueAtTime(0.001, t + 0.05);
+        sg.gain.setValueAtTime(0.0001, t + 0.05);
         sg.gain.linearRampToValueAtTime(0.075, t + 0.09);
         sg.gain.exponentialRampToValueAtTime(0.0001, t + 0.30);
         slide.connect(sf);
@@ -1509,7 +1762,7 @@ import { clamp } from '../shared/math.js';
       bp.frequency.setValueAtTime(latchFreq, t);
       bp.Q.value = (k === 'car_open' || k === 'enter') ? 3.5 : 1.8;
       const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.001, t);
+      ng.gain.setValueAtTime(0.0001, t);
       ng.gain.linearRampToValueAtTime((k === 'car_close' || k === 'exit') ? 0.20 : 0.14, t + 0.008);
       ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
       src.connect(bp);
@@ -1524,7 +1777,7 @@ import { clamp } from '../shared/math.js';
         osc.frequency.setValueAtTime(k === 'exit' ? 142 : 125, t + 0.015);
         osc.frequency.exponentialRampToValueAtTime(42, t + 0.12);
         const og = this.ctx.createGain();
-        og.gain.setValueAtTime(k === 'exit' ? 0.18 : 0.24, t + 0.015);
+        this._rampAttack(og.gain, k === 'exit' ? 0.18 : 0.24, t + 0.015, 0.005);
         og.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
         osc.connect(og);
         og.connect(this.compressor);
@@ -1582,7 +1835,7 @@ import { clamp } from '../shared/math.js';
       thud.frequency.setValueAtTime(118, t);
       thud.frequency.exponentialRampToValueAtTime(42, t + 0.11);
       const tg = this.ctx.createGain();
-      tg.gain.setValueAtTime(0.24 * amt, t);
+      this._rampAttack(tg.gain, 0.24 * amt, t, 0.005);
       tg.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
       thud.connect(tg);
       tg.connect(this.outdoorBus);
@@ -1595,7 +1848,7 @@ import { clamp } from '../shared/math.js';
       lp.type = 'lowpass';
       lp.frequency.setValueAtTime(380, t);
       const cg = this.ctx.createGain();
-      cg.gain.setValueAtTime(0.14 * amt, t);
+      this._rampAttack(cg.gain, 0.14 * amt, t, 0.005);
       cg.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
       cloth.connect(lp);
       lp.connect(cg);
@@ -1667,7 +1920,7 @@ import { clamp } from '../shared/math.js';
         osc.frequency.setValueAtTime(980, t);
         osc.frequency.exponentialRampToValueAtTime(520, t + 0.032);
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.06, t);
+        this._rampAttack(g.gain, 0.06, t, 0.005);
         g.gain.exponentialRampToValueAtTime(0.0001, t + 0.036);
         osc.connect(g);
         g.connect(this.compressor);
@@ -1765,6 +2018,7 @@ import { clamp } from '../shared/math.js';
     }
 
     updateCityAmbience(opts) {
+      if (this.paused) return;
       if (!this.unlocked || !this.ctx || !opts) return;
       this._ensureAmbienceLoops();
       if (!this._ambInit) return;
@@ -1831,8 +2085,18 @@ import { clamp } from '../shared/math.js';
       }
       this._trackedSources.length = 0;
 
+      for (let i = 0; i < this._spatialPool.length; i++) {
+        const slot = this._spatialPool[i];
+        if (slot.gain) { try { slot.gain.disconnect(); } catch (_) {} }
+        if (slot.panner) { try { slot.panner.disconnect(); } catch (_) {} }
+      }
+      this._spatialPool.length = 0;
+
       const nodes = [
         this.outdoorBus, this.indoorLPF, this.outdoorGain,
+        this.indoorBus, this.indoorDryGain, this.indoorReverbSend,
+        this.indoorReverbBus, this.indoorReverbReturn,
+        this.engPanner, this.firePanner, this.tornadoPanner,
         this.compressor, this.master, this._jukeboxGain, this._jukeboxLp, this.sirenPanner
       ];
       for (let i = 0; i < nodes.length; i++) {
@@ -1856,6 +2120,16 @@ import { clamp } from '../shared/math.js';
       this.indoorLPF = null;
       this.indoorFilter = null;
       this.outdoorGain = null;
+      this.indoorBus = null;
+      this.indoorDryGain = null;
+      this.indoorReverbSend = null;
+      this.indoorReverbBus = null;
+      this.indoorReverbReturn = null;
+      this._irSmall = null;
+      this._irLarge = null;
+      this.engPanner = null;
+      this.firePanner = null;
+      this.tornadoPanner = null;
       this.noiseBuffer = null;
       this.sirenOsc = null;
       this.sirenGain = null;

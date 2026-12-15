@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { registry } from '../registry.js';
 import { clamp, lerp } from '../shared/math.js';
 
+// A40 / P74: Centralized sky zenith color owned by volumetric_atmosphere.js (single authority; zero onBeforeRender race)
+export const sharedSkyTop = (typeof THREE !== 'undefined') ? new THREE.Color(0x6d8db4) : { r: 0.427, g: 0.553, b: 0.706 };
+export const sharedAtmosphereUniforms = {
+  uSkyTopColor: { value: sharedSkyTop }
+};
+
 /**
  * Items 16, 17, 20: Volumetric PSX Clouds, Volumetric 3D Rain & Wheel Spray,
  * Day / Sunset / Night Cycle, and Persistent Ground Skidmarks & Oil Stains.
@@ -180,7 +186,8 @@ import { clamp, lerp } from '../shared/math.js';
     const cloudClusters = [];
     const cloudFadeUniforms = {
       uCloudFadeStart: { value: 480.0 },
-      uCloudFadeEnd: { value: 680.0 }
+      uCloudFadeEnd: { value: 680.0 },
+      uCloudOpacity: { value: 1.0 }
     };
     const cloudMat = (typeof THREE !== 'undefined')
       ? new THREE.MeshBasicMaterial({
@@ -195,10 +202,11 @@ import { clamp, lerp } from '../shared/math.js';
       : null;
 
     if (cloudMat) {
-      cloudMat.customProgramCacheKey = function () { return 'psx_inst_cloud_fade_bayer5'; };
+      cloudMat.customProgramCacheKey = function () { return 'psx_inst_cloud_fade_bayer5_v2'; };
       cloudMat.onBeforeCompile = function (shader) {
         shader.uniforms.uCloudFadeStart = cloudFadeUniforms.uCloudFadeStart;
         shader.uniforms.uCloudFadeEnd = cloudFadeUniforms.uCloudFadeEnd;
+        shader.uniforms.uCloudOpacity = cloudFadeUniforms.uCloudOpacity;
         shader.vertexShader = 'varying float vCloudDist;\n' + shader.vertexShader;
         shader.vertexShader = shader.vertexShader.replace(
           '#include <project_vertex>',
@@ -207,14 +215,15 @@ import { clamp, lerp } from '../shared/math.js';
         const bayerGlsl = (registry.PSXPipeline && registry.PSXPipeline.BAYER_GLSL)
           ? registry.PSXPipeline.BAYER_GLSL
           : 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
-        shader.fragmentShader = 'varying float vCloudDist;\nuniform float uCloudFadeStart;\nuniform float uCloudFadeEnd;\n'
+        shader.fragmentShader = 'varying float vCloudDist;\nuniform float uCloudFadeStart;\nuniform float uCloudFadeEnd;\nuniform float uCloudOpacity;\n'
           + bayerGlsl + '\n' + shader.fragmentShader;
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <dithering_fragment>',
           [
             '#include <dithering_fragment>',
             'float cloudFade = 1.0 - smoothstep(uCloudFadeStart, uCloudFadeEnd, vCloudDist);',
-            'gl_FragColor.a *= cloudFade;',
+            'gl_FragColor.a *= cloudFade * uCloudOpacity;',
+            'if (gl_FragColor.a <= 0.002) discard;',
             'float psxCloudDither = psxBayer4x4(gl_FragCoord.xy) - 0.5;',
             'gl_FragColor.rgb = clamp(floor(gl_FragColor.rgb * 31.0 + psxCloudDither + 0.5) / 31.0, 0.0, 1.0);'
           ].join('\n')
@@ -310,6 +319,87 @@ import { clamp, lerp } from '../shared/math.js';
       rainTexOuter.needsUpdate = true;
     }
     const rainCapTex = makeOverheadRainCapTex();
+    // A39 / P73: Preallocated rain shelter occlusion uniforms (up to 8 nearest shelter boxes, zero per-frame GC)
+    const MAX_RAIN_SHELTERS = 8;
+    const _shelterVecs = [];
+    const _shelterRoofs = new Float32Array(MAX_RAIN_SHELTERS);
+    for (let i = 0; i < MAX_RAIN_SHELTERS; i++) {
+      _shelterVecs.push(typeof THREE !== 'undefined' ? new THREE.Vector4(0, 0, -1, -1) : { x: 0, y: 0, z: -1, w: -1 });
+      _shelterRoofs[i] = -1e6;
+    }
+    const rainShelterUniforms = {
+      uShelters: { value: _shelterVecs },
+      uShelterRoof: { value: _shelterRoofs },
+      uShelterCount: { value: 0 }
+    };
+
+    function setRainShelters(boxes) {
+      let count = 0;
+      if (boxes && boxes.length) {
+        const n = Math.min(MAX_RAIN_SHELTERS, boxes.length);
+        for (let i = 0; i < n; i++) {
+          const b = boxes[i];
+          if (!b) continue;
+          const cx = Number.isFinite(b.cx) ? b.cx : 0;
+          const cz = Number.isFinite(b.cz) ? b.cz : 0;
+          const hx = Number.isFinite(b.hx) ? Math.max(0, b.hx) : 0;
+          const hz = Number.isFinite(b.hz) ? Math.max(0, b.hz) : 0;
+          const yRoof = Number.isFinite(b.yRoof) ? b.yRoof : -1e6;
+          if (typeof _shelterVecs[count].set === 'function') {
+            _shelterVecs[count].set(cx, cz, hx, hz);
+          } else {
+            _shelterVecs[count].x = cx; _shelterVecs[count].y = cz;
+            _shelterVecs[count].z = hx; _shelterVecs[count].w = hz;
+          }
+          _shelterRoofs[count] = yRoof;
+          count++;
+        }
+      }
+      for (let i = count; i < MAX_RAIN_SHELTERS; i++) {
+        if (typeof _shelterVecs[i].set === 'function') _shelterVecs[i].set(0, 0, -1, -1);
+        else { _shelterVecs[i].x = 0; _shelterVecs[i].y = 0; _shelterVecs[i].z = -1; _shelterVecs[i].w = -1; }
+        _shelterRoofs[i] = -1e6;
+      }
+      rainShelterUniforms.uShelterCount.value = count;
+      return count;
+    }
+
+    function applyRainShelterShader(mat, keyTag) {
+      if (!mat) return mat;
+      mat.customProgramCacheKey = function () { return keyTag; };
+      mat.onBeforeCompile = function (shader) {
+        shader.uniforms.uShelters = rainShelterUniforms.uShelters;
+        shader.uniforms.uShelterRoof = rainShelterUniforms.uShelterRoof;
+        shader.uniforms.uShelterCount = rainShelterUniforms.uShelterCount;
+        shader.vertexShader = 'varying vec3 vRainWorldPos;\n' + shader.vertexShader;
+        shader.vertexShader = shader.vertexShader.replace(
+          '#include <project_vertex>',
+          'vRainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>'
+        );
+        shader.fragmentShader = [
+          'varying vec3 vRainWorldPos;',
+          'uniform vec4 uShelters[8];',
+          'uniform float uShelterRoof[8];',
+          'uniform int uShelterCount;',
+          shader.fragmentShader
+        ].join('\n');
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <map_fragment>',
+          [
+            'for (int si = 0; si < 8; si++) {',
+            '  if (si >= uShelterCount) break;',
+            '  vec4 sh = uShelters[si];',
+            '  if (vRainWorldPos.y < uShelterRoof[si] && abs(vRainWorldPos.x - sh.x) <= sh.z && abs(vRainWorldPos.z - sh.y) <= sh.w) {',
+            '    discard;',
+            '  }',
+            '}',
+            '#include <map_fragment>'
+          ].join('\n')
+        );
+      };
+      return mat;
+    }
+
     const rainMats = [];
     const rainCapMats = [];
     const innerRainMeshes = [];
@@ -343,6 +433,7 @@ import { clamp, lerp } from '../shared/math.js';
           depthWrite: false,
           side: THREE.BackSide
         });
+        applyRainShelterShader(mat, 'rain_shelter_cyl');
         if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
           registry.PSXPipeline.applyPSXDitherToMaterial(mat, 'rain');
         }
@@ -365,6 +456,7 @@ import { clamp, lerp } from '../shared/math.js';
           depthWrite: false,
           side: THREE.FrontSide
         });
+        applyRainShelterShader(capMat, 'rain_shelter_cap');
         if (registry.PSXPipeline && registry.PSXPipeline.applyPSXDitherToMaterial) {
           registry.PSXPipeline.applyPSXDitherToMaterial(capMat, 'rain_cap');
         }
@@ -489,25 +581,21 @@ import { clamp, lerp } from '../shared/math.js';
         const isPresetRain = scene.userData.weatherPreset === 'rain';
         const isPresetFog = scene.userData.weatherPreset === 'fog' || state.timeMode === 'fog';
         state.fogActive = isPresetFog;
-        if (isPresetFog && scene.fog) {
-          const baseNear = typeof scene.userData.weatherFogNear === 'number'
-            ? scene.userData.weatherFogNear
-            : (typeof scene.userData.baseFogNear === 'number' ? scene.userData.baseFogNear : 48);
-          const baseFar = typeof scene.userData.weatherFogFar === 'number'
-            ? scene.userData.weatherFogFar
-            : (typeof scene.userData.baseFogFar === 'number' ? scene.userData.baseFogFar : 195);
-          scene.fog.near = Math.min(scene.fog.near, baseNear * 0.45);
-          scene.fog.far = Math.min(scene.fog.far, baseFar * 0.55);
-          if (cloudMat) cloudMat.opacity = 0.90;
+        // A39 / P72: sandbox_weather.js is the single authority on weatherFogNear/weatherFogFar (no redundant *0.45/*0.55 pass)
+        if (isPresetFog && cloudMat) {
+          cloudMat.opacity = 0.90;
         }
         const effWet = Math.max(rainK, isPresetRain ? 0.85 : (isPresetFog ? 0.22 : 0.0));
         const effNight = scene.userData.weatherPreset === 'night' ? 1.0 : (scene.userData.weatherPreset === 'sunset' ? 0.35 : 0.0);
         tintRainMaterials(scene.fog ? scene.fog.color : null, effNight);
+        const skyTopCol = (scene.background && scene.background.isColor)
+          ? scene.background
+          : (scene.fog ? scene.fog.color : null);
+        if (skyTopCol && typeof sharedSkyTop.copy === 'function') {
+          sharedSkyTop.copy(skyTopCol);
+        }
         if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
-          const skyTopCol = (scene.background && scene.background.isColor)
-            ? scene.background
-            : (scene.fog ? scene.fog.color : undefined);
-          _atmoUniformPayload.skyTop = skyTopCol;
+          _atmoUniformPayload.skyTop = sharedSkyTop;
           _atmoUniformPayload.skyHorizon = scene.fog ? scene.fog.color : undefined;
           _atmoUniformPayload.wetness = effWet;
           _atmoUniformPayload.nightFactor = effNight;
@@ -614,8 +702,11 @@ import { clamp, lerp } from '../shared/math.js';
         }
       }
       tintRainMaterials(scene.fog ? scene.fog.color : _cSky, nightK);
+      if ((_cSkyTop || _cSky) && typeof sharedSkyTop.copy === 'function') {
+        sharedSkyTop.copy(_cSkyTop || _cSky);
+      }
       if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
-        _atmoUniformPayload.skyTop = _cSkyTop || _cSky;
+        _atmoUniformPayload.skyTop = sharedSkyTop;
         _atmoUniformPayload.skyHorizon = _cSky;
         _atmoUniformPayload.wetness = rainK;
         _atmoUniformPayload.nightFactor = nightK;
@@ -694,7 +785,12 @@ import { clamp, lerp } from '../shared/math.js';
       const CLOUD_R = 960;
       const CLOUD_SPAN = 1920;
       if (cloudInstMesh && _cMat) {
-        const hideClouds = Boolean(scene && scene.fog && scene.fog.far < 220);
+        // A39 / P72: Smooth cloud opacity fade smoothstep(140.0, 280.0, scene.fog.far) instead of hard 220m pop-out
+        const curFogFar = (scene && scene.fog && typeof scene.fog.far === 'number') ? scene.fog.far : 680.0;
+        const tCloud = clamp((curFogFar - 140.0) / (280.0 - 140.0), 0.0, 1.0);
+        const smoothCloudOp = tCloud * tCloud * (3.0 - 2.0 * tCloud);
+        cloudFadeUniforms.uCloudOpacity.value = smoothCloudOp;
+        const hideClouds = smoothCloudOp <= 0.001;
         cloudInstMesh.visible = !hideClouds;
         if (!hideClouds) {
           cloudAccumDt = Math.min(0.25, cloudAccumDt + stepDt);
@@ -890,17 +986,21 @@ import { clamp, lerp } from '../shared/math.js';
     return {
       setTimeMode: setTimeMode,
       setRainActive: setRainActive,
+      setRainShelters: setRainShelters,
       setIndoorMode: setIndoorMode,
       isSheltered: isSheltered,
       clearDecals: clearDecals,
       update: update,
       dispose: dispose,
+      sharedSkyTop: sharedSkyTop,
       getState: function () { return state; }
     };
   }
 
   return {
-    createVolumetricAtmosphere: createVolumetricAtmosphere
+    createVolumetricAtmosphere: createVolumetricAtmosphere,
+    sharedSkyTop: sharedSkyTop,
+    sharedAtmosphereUniforms: sharedAtmosphereUniforms
   };
 });
 

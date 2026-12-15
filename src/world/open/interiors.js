@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Bucket } from './bucket.js';
+import { doorAtlasUV } from './materials.js';
 import { makeRng } from './rng.js';
 import { segmentBlocked } from '../../game/on_foot.js';
 
@@ -8,7 +9,18 @@ import { segmentBlocked } from '../../game/on_foot.js';
 // ceiling fixtures, 8+ distinct modular layouts, parallax/snapshot exterior windows,
 // functional tower elevators + PANORAMIC OFFICE + rooftop return penthouse, and living patrons.
 
-export const POCKET_DEPTH = 400; // metres below the street
+export const POCKET_DEPTH = 400;
+
+/** A21 / P44: Emit a single-quadrant door face from the 2×2 door atlas (never mapping 0..1). */
+function addSingleAtlasDoor(bucket, p0, p1, p2, p3, f, col, kind, seed) {
+  const uv = doorAtlasUV(kind, seed);
+  const a = bucket.v(p0[0], p0[1], p0[2], uv.u0, uv.v0, col);
+  const b = bucket.v(p1[0], p1[1], p1[2], uv.u1, uv.v0, col);
+  const c = bucket.v(p2[0], p2[1], p2[2], uv.u1, uv.v1, col);
+  const d = bucket.v(p3[0], p3[1], p3[2], uv.u0, uv.v1, col);
+  bucket.quad(a, b, c, d, f[0], f[1], f[2]);
+}
+ // metres below the street
 
 const C = {
   white: [0.92, 0.9, 0.86], counter: [0.55, 0.36, 0.22], darkWood: [0.36, 0.24, 0.16], metal: [0.62, 0.64, 0.66],
@@ -781,10 +793,11 @@ export function buildRoofAccessBox(door, mats, groundY) {
 
   // Safety parapet rails around the deck perimeter (1.05 m high)
   const parH = 1.05, parT = 0.16;
+  const parSideHZ = Math.max(0.1, deckHZ - parT * 2);
   boxB.box(0, -deckHZ + parT, 0.04, parH, deckHX, parT, 0, C.darkMetal);
   boxB.box(0, deckHZ - parT, 0.04, parH, deckHX, parT, 0, C.darkMetal);
-  boxB.box(-deckHX + parT, 0, 0.04, parH, parT, deckHZ, 0, C.darkMetal);
-  boxB.box(deckHX - parT, 0, 0.04, parH, parT, deckHZ, 0, C.darkMetal);
+  boxB.box(-deckHX + parT, 0, 0.04, parH, parT, parSideHZ, 0, C.darkMetal);
+  boxB.box(deckHX - parT, 0, 0.04, parH, parT, parSideHZ, 0, C.darkMetal);
 
   // Machine room / stairwell penthouse box on the -X side of the roof, well inside the parapet
   const houseX = -Math.max(1.2, deckHX * 0.42);
@@ -831,17 +844,18 @@ export function buildRoofAccessBox(door, mats, groundY) {
     label: 'ROOFTOP RADIO RELAY',
   });
 
-  // Return elevator/stairwell door on the +X face of the penthouse box
-  const doorFaceX = houseX + houseHX + 0.025;
-  doorB.face(
+  // Return elevator/stairwell door on the +X face of the penthouse box (A21 single-quadrant UV)
+  const doorFaceX = houseX + houseHX + 0.028;
+  addSingleAtlasDoor(
+    doorB,
     [doorFaceX, 0.04, -0.58], [doorFaceX, 0.04, 0.58],
     [doorFaceX, 2.24, 0.58], [doorFaceX, 2.24, -0.58],
-    [1, 0, 0], [1, 1, 1]
+    [1, 0, 0], [1, 1, 1], 'lobby', door ? (door.id || 0) : 0
   );
-  // Illuminated green EXIT / ELEVATOR indicator above return door
+  // Illuminated green EXIT / ELEVATOR indicator above return door (>= 0.025 m clearance)
   glow.face(
-    [doorFaceX + 0.01, 2.36, -0.45], [doorFaceX + 0.01, 2.36, 0.45],
-    [doorFaceX + 0.01, 2.58, 0.45], [doorFaceX + 0.01, 2.58, -0.45],
+    [doorFaceX + 0.026, 2.36, -0.45], [doorFaceX + 0.026, 2.36, 0.45],
+    [doorFaceX + 0.026, 2.58, 0.45], [doorFaceX + 0.026, 2.58, -0.45],
     [1, 0, 0], [0.25, 0.96, 0.45]
   );
 
@@ -944,26 +958,35 @@ export function buildInterior(door, mats, groundY, opts = {}) {
               : 'lobby';
   if (floorIdx === 1) kind = 'panoramic_office';
 
-  const isPanoramic = kind === 'panoramic_office';
+  const isWorldSpace = Boolean(opts && opts.worldSpace);
+  const isPanoramic = !isWorldSpace && kind === 'panoramic_office';
   const isLarge = kind === 'warehouse' || kind === 'barn' || isPanoramic;
-  const W = kind === 'garage'
-    ? Math.max(3.2, Math.min(4.6, (b.hx || 3.2) + 0.8))
-    : isPanoramic
-      ? Math.max(5.6, Math.min(7.8, (b.hx || 6.5) - 0.2))
-      : Math.max(3.4, Math.min(isLarge ? 8.5 : 7.5, (b.hx || 5) - 0.4));
-  const D = kind === 'garage'
-    ? Math.max(3.8, Math.min(5.6, (b.hz || 3.8) + 0.6))
-    : isPanoramic
-      ? Math.max(5.2, Math.min(7.2, (b.hz || 6.2) - 0.2))
-      : Math.max(3.4, Math.min(isLarge ? 7.8 : 7.0, (b.hz || 5) - 0.4));
-  const H = isLarge ? 4.0 : kind === 'lobby' || kind === 'station' ? 3.5 : 3.0;
-  const floorY = groundY - POCKET_DEPTH + (isPanoramic ? 24 : 0);
+  const inset = isWorldSpace ? 0.14 : 0.4;
+  const W = isWorldSpace
+    ? Math.max(1.55, (b.hx || 4.5) - inset)
+    : kind === 'garage'
+      ? Math.max(3.2, Math.min(4.6, (b.hx || 3.2) + 0.8))
+      : isPanoramic
+        ? Math.max(5.6, Math.min(7.8, (b.hx || 6.5) - 0.2))
+        : Math.max(3.4, Math.min(isLarge ? 8.5 : 7.5, (b.hx || 5) - 0.4));
+  const D = isWorldSpace
+    ? Math.max(2.0, (b.hz || 4.5) - inset)
+    : kind === 'garage'
+      ? Math.max(3.8, Math.min(5.6, (b.hz || 3.8) + 0.6))
+      : isPanoramic
+        ? Math.max(5.2, Math.min(7.2, (b.hz || 6.2) - 0.2))
+        : Math.max(3.4, Math.min(isLarge ? 7.8 : 7.0, (b.hz || 5) - 0.4));
+  const H = isWorldSpace
+    ? Math.max(2.55, Math.min(isLarge ? 3.9 : 3.2, (b.h || 3.2) - 0.14))
+    : (isLarge ? 4.0 : kind === 'lobby' || kind === 'station' ? 3.5 : 3.0);
+  const floorY = isWorldSpace ? groundY : (groundY - POCKET_DEPTH + (isPanoramic ? 24 : 0));
   const group = new THREE.Group();
-  group.name = isPanoramic ? 'interior-panoramic-office' : 'interior';
+  group.name = isWorldSpace ? ('seamless-interior-' + kind) : (isPanoramic ? 'interior-panoramic-office' : 'interior');
 
   // local frame: the door in the +Z wall facing out (+Z), x across the room
   const yaw = Math.atan2(door.nx, door.nz); // turns local +Z onto the door's outward normal
-  const ox = door.x - door.nx * D, oz = door.z - door.nz * D; // room centre, so the door sits in its wall
+  const ox = isWorldSpace && b.x != null ? b.x : (door.x - door.nx * D);
+  const oz = isWorldSpace && b.z != null ? b.z : (door.z - door.nz * D);
   group.position.set(ox, floorY, oz);
   group.rotation.y = yaw;
   const cs = Math.cos(yaw), sn = Math.sin(yaw);
@@ -1036,12 +1059,16 @@ export function buildInterior(door, mats, groundY, opts = {}) {
     walls.quad(p0, p1, m1, m0, n[0], n[1], n[2]);
     walls.quad(m0, m1, t1, t0, n[0], n[1], n[2]);
   };
-  wall([-W, -D], [W, -D], [0, 0, 1]);
-  wall([-W, D], [W, D], [0, 0, -1]);
-  wall([-W, -D], [-W, D], [1, 0, 0]);
-  wall([W, -D], [W, D], [-1, 0, 0]);
-  for (const [x, z, hx, hz] of [[0, -D - 0.2, W, 0.2], [0, D + 0.2, W, 0.2], [-W - 0.2, 0, 0.2, D], [W + 0.2, 0, 0.2, D]]) {
-    solid(x, z, hx, hz, H, 'wall');
+  if (!(opts && opts.skipShell)) {
+    wall([-W, -D], [W, -D], [0, 0, 1]);
+    if (!isWorldSpace) wall([-W, D], [W, D], [0, 0, -1]);
+    wall([-W, -D], [-W, D], [1, 0, 0]);
+    wall([W, -D], [W, D], [-1, 0, 0]);
+  }
+  if (!isWorldSpace) {
+    for (const [x, z, hx, hz] of [[0, -D - 0.2, W, 0.2], [0, D + 0.2, W, 0.2], [-W - 0.2, 0, 0.2, D], [W + 0.2, 0, 0.2, D]]) {
+      solid(x, z, hx, hz, H, 'wall');
+    }
   }
 
   // PROP-088: Discrete ceiling/lamp fixture meshes (warm pendants in intimate venues, fluorescent troffers in shops/offices)
@@ -1053,52 +1080,55 @@ export function buildInterior(door, mats, groundY, opts = {}) {
         stuff.prism(x, z, H - 0.42, H, 0.025, 6, C.darkMetal);
         stuff.prism(x, z, H - 0.52, H - 0.40, 0.24, 8, kind === 'bar' ? C.brass : C.darkMetal);
         glow.face(
-          [x - 0.14, H - 0.53, z - 0.14], [x + 0.14, H - 0.53, z - 0.14],
-          [x + 0.14, H - 0.53, z + 0.14], [x - 0.14, H - 0.53, z + 0.14],
+          [x - 0.14, H - 0.542, z - 0.14], [x + 0.14, H - 0.542, z - 0.14],
+          [x + 0.14, H - 0.542, z + 0.14], [x - 0.14, H - 0.542, z + 0.14],
           [0, -1, 0], [1.0, 0.88, 0.65]
         );
       } else {
         // Crisp recessed fluorescent fixture housing + slim glowing diffuser tube
         stuff.box(x, z, H - 0.07, H, 0.58, 0.22, 0, C.metal);
         glow.face(
-          [x - 0.48, H - 0.075, z - 0.12], [x + 0.48, H - 0.075, z - 0.12],
-          [x + 0.48, H - 0.075, z + 0.12], [x - 0.48, H - 0.075, z + 0.12],
+          [x - 0.48, H - 0.094, z - 0.12], [x + 0.48, H - 0.094, z - 0.12],
+          [x + 0.48, H - 0.094, z + 0.12], [x - 0.48, H - 0.094, z + 0.12],
           [0, -1, 0], [0.98, 0.98, 0.92]
         );
       }
     }
   }
 
-  // PROP-085: Exterior windows (360° panoramic curtain walls for PANORAMIC OFFICE, street frontage for shops/homes)
-  if (isPanoramic) {
-    // Wide panoramic windows on 3 outer walls (+Z, -X, +X) and flanking the elevators on -Z
-    win.face([-W + 0.35, 0.65, D - 0.03], [W - 0.35, 0.65, D - 0.03], [W - 0.35, H - 0.35, D - 0.03], [-W + 0.35, H - 0.35, D - 0.03], [0, 0, -1], [1, 1, 1]);
-    win.face([-W + 0.03, 0.65, -D + 0.35], [-W + 0.03, 0.65, D - 0.35], [-W + 0.03, H - 0.35, D - 0.35], [-W + 0.03, H - 0.35, -D + 0.35], [1, 0, 0], [1, 1, 1]);
-    win.face([W - 0.03, 0.65, D - 0.35], [W - 0.03, 0.65, -D + 0.35], [W - 0.03, H - 0.35, -D + 0.35], [W - 0.03, H - 0.35, D - 0.35], [-1, 0, 0], [1, 1, 1]);
-  } else if (kind !== 'home' && kind !== 'warehouse' && kind !== 'barn' && kind !== 'garage') {
-    for (const sg of [-1, 1]) {
-      const x0 = sg * 1.35, x1 = sg * (W - 0.35);
-      if (Math.abs(x1) - Math.abs(x0) > 0.75) {
-        const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
-        win.face([xa, 0.6, D - 0.02], [xb, 0.6, D - 0.02], [xb, 2.6, D - 0.02], [xa, 2.6, D - 0.02], [0, 0, -1], [1, 1, 1]);
+  // PROP-085: Exterior windows (skipped in worldSpace mode where real carved glass windows show the live street)
+  if (!isWorldSpace) {
+    if (isPanoramic) {
+      win.face([-W + 0.35, 0.65, D - 0.032], [W - 0.35, 0.65, D - 0.032], [W - 0.35, H - 0.35, D - 0.032], [-W + 0.35, H - 0.35, D - 0.032], [0, 0, -1], [1, 1, 1]);
+      win.face([-W + 0.032, 0.65, -D + 0.35], [-W + 0.032, 0.65, D - 0.35], [-W + 0.032, H - 0.35, D - 0.35], [-W + 0.032, H - 0.35, -D + 0.35], [1, 0, 0], [1, 1, 1]);
+      win.face([W - 0.032, 0.65, D - 0.35], [W - 0.032, 0.65, -D + 0.35], [W - 0.032, H - 0.35, -D + 0.35], [W - 0.032, H - 0.35, D - 0.35], [-1, 0, 0], [1, 1, 1]);
+    } else if (kind !== 'home' && kind !== 'warehouse' && kind !== 'barn' && kind !== 'garage') {
+      for (const sg of [-1, 1]) {
+        const x0 = sg * 1.35, x1 = sg * (W - 0.35);
+        if (Math.abs(x1) - Math.abs(x0) > 0.75) {
+          const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+          win.face([xa, 0.6, D - 0.026], [xb, 0.6, D - 0.026], [xb, 2.6, D - 0.026], [xa, 2.6, D - 0.026], [0, 0, -1], [1, 1, 1]);
+        }
       }
-    }
-  } else if (kind === 'home') {
-    for (const sg of [-1, 1]) {
-      const x0 = sg * 1.6, x1 = sg * Math.min(3.0, W - 0.4);
-      if (Math.abs(x1) - Math.abs(x0) > 0.6) {
-        const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
-        win.face([xa, 1.0, D - 0.02], [xb, 1.0, D - 0.02], [xb, 2.2, D - 0.02], [xa, 2.2, D - 0.02], [0, 0, -1], [1, 1, 1]);
+    } else if (kind === 'home') {
+      for (const sg of [-1, 1]) {
+        const x0 = sg * 1.6, x1 = sg * Math.min(3.0, W - 0.4);
+        if (Math.abs(x1) - Math.abs(x0) > 0.6) {
+          const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+          win.face([xa, 1.0, D - 0.026], [xb, 1.0, D - 0.026], [xb, 2.2, D - 0.026], [xa, 2.2, D - 0.026], [0, 0, -1], [1, 1, 1]);
+        }
       }
     }
   }
 
-  // Exit door + doormat (except panoramic_office, which uses the elevator to return)
+  // Exit door + doormat (A21 single-quadrant UV; in worldSpace mode the physical hinged door is animated by seamless_interiors.js)
   if (!isPanoramic) {
     const dw = kind === 'home' ? 0.5 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 1.1 : 0.9;
     const dh = kind === 'home' ? 2.1 : (kind === 'garage' || kind === 'warehouse' || kind === 'barn') ? 2.6 : 2.5;
-    dr.face([dw, 0, D - 0.03], [-dw, 0, D - 0.03], [-dw, dh, D - 0.03], [dw, dh, D - 0.03], [0, 0, -1], [1, 1, 1]);
-    stuff.box(0, D - 0.4, 0.02, 0.032, dw + 0.3, 0.4, 0, [0.3, 0.26, 0.22]); // doormat (>= 20 mm floor clearance)
+    if (!isWorldSpace) {
+      addSingleAtlasDoor(dr, [dw, 0, D - 0.032], [-dw, 0, D - 0.032], [-dw, dh, D - 0.032], [dw, dh, D - 0.032], [0, 0, -1], [1, 1, 1], kind, door.id || 0);
+    }
+    stuff.box(0, D - 0.45, 0.022, 0.036, Math.min(W - 0.2, dw + 0.25), 0.36, 0, [0.3, 0.26, 0.22]); // doormat (>= 22 mm floor clearance)
   }
 
   let keeper = null;
@@ -1175,8 +1205,8 @@ export function buildInterior(door, mats, groundY, opts = {}) {
     box(-W + 1.15, dispZ + 0.65, 0, 2.25, 0.08, 0.55, C.teal, true, 'partition');
     // Rear medicine cabinet wall + glowing green pharmacy cross
     box(0, -D + 0.34, 0, 2.2, W - 0.5, 0.28, C.white);
-    glow.face([-0.14, 1.75, -D + 0.65], [0.14, 1.75, -D + 0.65], [0.14, 2.55, -D + 0.65], [-0.14, 2.55, -D + 0.65], [0, 0, 1], [0.22, 0.95, 0.46]);
-    glow.face([-0.40, 2.02, -D + 0.65], [0.40, 2.02, -D + 0.65], [0.40, 2.28, -D + 0.65], [-0.40, 2.28, -D + 0.65], [0, 0, 1], [0.22, 0.95, 0.46]);
+    glow.face([-0.14, 1.75, -D + 0.655], [0.14, 1.75, -D + 0.655], [0.14, 2.55, -D + 0.655], [-0.14, 2.55, -D + 0.655], [0, 0, 1], [0.22, 0.95, 0.46]);
+    glow.face([-0.40, 2.02, -D + 0.682], [0.40, 2.02, -D + 0.682], [0.40, 2.28, -D + 0.682], [-0.40, 2.28, -D + 0.682], [0, 0, 1], [0.22, 0.95, 0.46]);
     keeper = { x: 0.2, z: dispZ - 0.82, yaw: Math.PI, look: (door.id || 1) * 3 + 1 };
     // Twin narrow OTC gondolas
     const shz = Math.max(0.65, Math.min(D * 0.34, D - 2.4));
@@ -1760,30 +1790,34 @@ export function buildInterior(door, mats, groundY, opts = {}) {
   add(dr, doorMat, 'exit-door', false, true);
 
   // PROP-088: 512x512 shadow-casting PointLight + soft HemisphereLight + warm counter accent
-  const hemiLight = new THREE.HemisphereLight(isWarmIntimate ? 0xffe6c2 : 0xf4f8ff, 0x352e28, isWarmIntimate ? 0.38 : 0.44);
-  hemiLight.name = 'interior-hemi';
-  group.add(hemiLight);
+  const noLights = Boolean(opts && opts.noLights);
+  let hemiLight = null, ceilLight = null, accentLight = null;
+  if (!noLights) {
+    hemiLight = new THREE.HemisphereLight(isWarmIntimate ? 0xffe6c2 : 0xf4f8ff, 0x352e28, isWarmIntimate ? 0.38 : 0.44);
+    hemiLight.name = 'interior-hemi';
+    group.add(hemiLight);
 
-  const ceilLight = new THREE.PointLight(isWarmIntimate ? 0xffdfb0 : 0xfff3de, isWarmIntimate ? 1.18 : 1.24, isLarge ? 30 : 22, 1.4);
-  ceilLight.position.set(0, H - 0.38, 0);
-  ceilLight.castShadow = true;
-  if (ceilLight.shadow) {
-    ceilLight.shadow.mapSize.width = 512;
-    ceilLight.shadow.mapSize.height = 512;
-    ceilLight.shadow.bias = -0.0015;
-    if ('normalBias' in ceilLight.shadow) ceilLight.shadow.normalBias = 0.02;
-    if (ceilLight.shadow.camera) {
-      ceilLight.shadow.camera.near = 0.25;
-      ceilLight.shadow.camera.far = isLarge ? 26 : 18;
+    ceilLight = new THREE.PointLight(isWarmIntimate ? 0xffdfb0 : 0xfff3de, isWarmIntimate ? 1.18 : 1.24, isLarge ? 30 : 22, 1.4);
+    ceilLight.position.set(0, H - 0.38, 0);
+    ceilLight.castShadow = !isWorldSpace;
+    if (!isWorldSpace && ceilLight.shadow) {
+      ceilLight.shadow.mapSize.width = 512;
+      ceilLight.shadow.mapSize.height = 512;
+      ceilLight.shadow.bias = -0.0015;
+      if ('normalBias' in ceilLight.shadow) ceilLight.shadow.normalBias = 0.02;
+      if (ceilLight.shadow.camera) {
+        ceilLight.shadow.camera.near = 0.25;
+        ceilLight.shadow.camera.far = isLarge ? 26 : 18;
+      }
     }
-  }
-  ceilLight.name = 'interior-point';
-  group.add(ceilLight);
+    ceilLight.name = 'interior-point';
+    group.add(ceilLight);
 
-  const accentLight = new THREE.PointLight(0xffd494, 0.45, 13, 1.5);
-  accentLight.position.set(keeper ? keeper.x : 0, H - 0.58, keeper ? keeper.z : D * 0.3);
-  accentLight.name = 'interior-accent';
-  group.add(accentLight);
+    accentLight = new THREE.PointLight(0xffd494, 0.45, 13, 1.5);
+    accentLight.position.set(keeper ? keeper.x : 0, H - 0.58, keeper ? keeper.z : D * 0.3);
+    accentLight.name = 'interior-accent';
+    group.add(accentLight);
+  }
 
   const _winDay = new THREE.Color(0xdceaf8);
   const _winDawn = new THREE.Color(0xf6c492);
@@ -1823,10 +1857,12 @@ export function buildInterior(door, mats, groundY, opts = {}) {
         windowMat.emissive.copy(_winEmDay).lerp(_winEmNight, n);
       }
     }
-    ceilLight.color.copy(_ceilDay).lerp(_ceilNight, n);
-    ceilLight.intensity = (isWarmIntimate ? 1.18 : 1.24) + n * 0.16;
-    hemiLight.intensity = (isWarmIntimate ? 0.38 : 0.44) - n * 0.06;
-    accentLight.intensity = 0.45 + n * 0.18;
+    if (ceilLight) {
+      ceilLight.color.copy(_ceilDay).lerp(_ceilNight, n);
+      ceilLight.intensity = (isWarmIntimate ? 1.18 : 1.24) + n * 0.16;
+    }
+    if (hemiLight) hemiLight.intensity = (isWarmIntimate ? 0.38 : 0.44) - n * 0.06;
+    if (accentLight) accentLight.intensity = 0.45 + n * 0.18;
   }
 
   function setExteriorNight(night, gameMinute) {
@@ -1901,10 +1937,12 @@ export function buildInterior(door, mats, groundY, opts = {}) {
     getGroundInfo: () => _giIndoor,
     dispose() {
       group.traverse((o) => { const m = /** @type {any} */ (o); if (m.isMesh && m.geometry) m.geometry.dispose(); });
-      if (ceilLight.shadow && ceilLight.shadow.map) ceilLight.shadow.map.dispose();
-      if (typeof ceilLight.dispose === 'function') ceilLight.dispose();
-      if (typeof hemiLight.dispose === 'function') hemiLight.dispose();
-      if (typeof accentLight.dispose === 'function') accentLight.dispose();
+      if (ceilLight) {
+        if (ceilLight.shadow && ceilLight.shadow.map) ceilLight.shadow.map.dispose();
+        if (typeof ceilLight.dispose === 'function') ceilLight.dispose();
+      }
+      if (hemiLight && typeof hemiLight.dispose === 'function') hemiLight.dispose();
+      if (accentLight && typeof accentLight.dispose === 'function') accentLight.dispose();
       if (windowMat) windowMat.dispose();
       if (ownsWindowTex && windowTexInstance && typeof windowTexInstance.dispose === 'function') windowTexInstance.dispose();
     },

@@ -22,6 +22,8 @@ import { clamp } from '../shared/math.js';
   const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
   const _quat = new THREE.Quaternion();
   const _dummy = new THREE.Object3D();
+  const _velA = { x: 0, y: 0, z: 0 };
+  const _velB = { x: 0, y: 0, z: 0 };
   const MAX_SPRING_DT = 1 / 120;
 
   function createWinchManager(scene) {
@@ -31,22 +33,31 @@ import { clamp } from '../shared/math.js';
     const nodeY = new Float32Array(NODE_COUNT);
     const nodeZ = new Float32Array(NODE_COUNT);
     let linksMesh = null;
-    const group = (typeof THREE !== 'undefined') ? new THREE.Group() : null;
+    let linkGeo = null;
+    let linkMat = null;
+    let hookGeo = null;
+    let hookMat = null;
+    let hookA = null;
+    let hookB = null;
+    let disposed = false;
+    let group = (typeof THREE !== 'undefined') ? new THREE.Group() : null;
     if (group) {
       group.name = 'PhysicalWinchChain';
       group.visible = false;
-      const linkGeo = new THREE.BoxGeometry(0.10, 0.08, 0.55);
-      const linkMat = new THREE.MeshLambertMaterial({ color: 0xc2b288 });
-      const hookGeo = new THREE.BoxGeometry(0.24, 0.20, 0.24);
-      const hookMat = new THREE.MeshLambertMaterial({ color: 0xd94b2b });
+      // Unit-length cylinder oriented along +Z so scaling Z by segLen yields a uniform-radius steel cable
+      linkGeo = new THREE.CylinderGeometry(0.034, 0.034, 1.0, 6, 1, false);
+      linkGeo.rotateX(Math.PI * 0.5);
+      linkMat = new THREE.MeshLambertMaterial({ color: 0xc2b288 });
+      hookGeo = new THREE.BoxGeometry(0.24, 0.20, 0.24);
+      hookMat = new THREE.MeshLambertMaterial({ color: 0xd94b2b });
       linksMesh = new THREE.InstancedMesh(linkGeo, linkMat, SEGMENTS);
       linksMesh.frustumCulled = false;
       if (linksMesh.instanceMatrix && typeof linksMesh.instanceMatrix.setUsage === 'function') {
         linksMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       }
       group.add(linksMesh);
-      const hookA = new THREE.Mesh(hookGeo, hookMat);
-      const hookB = new THREE.Mesh(hookGeo, hookMat);
+      hookA = new THREE.Mesh(hookGeo, hookMat);
+      hookB = new THREE.Mesh(hookGeo, hookMat);
       group.add(hookA);
       group.add(hookB);
       group.userData.hookA = hookA;
@@ -60,6 +71,8 @@ import { clamp } from '../shared/math.js';
     const state = {
       attached: false,
       targetSim: null,
+      anchorIsRearA: false,
+      anchorIsRearB: false,
       anchorPos: { x: 0, y: 0.6, z: 0 },
       restLength: 7.5,
       tension: 0,
@@ -98,6 +111,9 @@ import { clamp } from '../shared/math.js';
 
       const rootObj = sim && sim.visuals && sim.visuals.root;
       if (rootObj && typeof rootObj.localToWorld === 'function') {
+        if (typeof rootObj.updateMatrixWorld === 'function') {
+          rootObj.updateMatrixWorld(false);
+        }
         _localAnchor.set(localX, localY, localZ);
         rootObj.localToWorld(_localAnchor);
         out.x = _localAnchor.x;
@@ -170,6 +186,8 @@ import { clamp } from '../shared/math.js';
       state.tension = 0;
       if (bestSim) {
         state.targetSim = bestSim;
+        state.anchorIsRearA = chooseRearBumper(playerSim, bestSim.pos);
+        state.anchorIsRearB = chooseRearBumper(bestSim, playerSim.pos);
         state.restLength = clamp(bestDist, 3.5, 24.0);
       } else {
         // Attach to a fixed world anchor 16m ahead of player grounded on terrain
@@ -180,6 +198,8 @@ import { clamp } from '../shared/math.js';
         state.anchorPos.z = playerSim.pos.z - cy * 16.0;
         const gndY = sampleGroundY(track, state.anchorPos.x, state.anchorPos.z, Math.max(0.5, playerSim.pos.y - 0.5));
         state.anchorPos.y = gndY + 0.55;
+        state.anchorIsRearA = chooseRearBumper(playerSim, state.anchorPos);
+        state.anchorIsRearB = false;
         state.restLength = 15.5;
       }
       if (group) group.visible = true;
@@ -189,6 +209,8 @@ import { clamp } from '../shared/math.js';
     function detach() {
       state.attached = false;
       state.targetSim = null;
+      state.anchorIsRearA = false;
+      state.anchorIsRearB = false;
       state.reeling = false;
       state.tension = 0;
       if (group) group.visible = false;
@@ -228,7 +250,38 @@ import { clamp } from '../shared/math.js';
       return true;
     }
 
+    /** Computes world-space velocity at anchorWorld: v_com + (omega_world x r). */
+    function computeAnchorVel(sim, anchorWorld, out) {
+      if (!sim || !sim.vel) {
+        out.x = 0;
+        out.y = 0;
+        out.z = 0;
+        return out;
+      }
+      out.x = sim.vel.x || 0;
+      out.y = sim.vel.y || 0;
+      out.z = sim.vel.z || 0;
+      if (sim.angVel && sim.pos) {
+        const rx = anchorWorld.x - sim.pos.x;
+        const ry = anchorWorld.y - sim.pos.y;
+        const rz = anchorWorld.z - sim.pos.z;
+        const cy = Math.cos(sim.yaw || 0);
+        const sy = Math.sin(sim.yaw || 0);
+        const ax = sim.angVel.x || 0;
+        const ay = sim.angVel.y || 0;
+        const az = sim.angVel.z || 0;
+        const wx = ax * cy + az * sy;
+        const wy = ay;
+        const wz = -ax * sy + az * cy;
+        out.x += wy * rz - wz * ry;
+        out.y += wz * rx - wx * rz;
+        out.z += wx * ry - wy * rx;
+      }
+      return out;
+    }
+
     function update(dt, playerSim, track) {
+      if (disposed) return state;
       if (track) boundTrack = track;
       if (state.snappedTimer > 0) state.snappedTimer = Math.max(0, state.snappedTimer - dt);
       if (!state.attached || !playerSim) {
@@ -247,12 +300,9 @@ import { clamp } from '../shared/math.js';
         state.restLength = Math.max(2.6, state.restLength - stepDt * 6.5);
       }
 
-      const targetRefPos = state.targetSim ? state.targetSim.pos : state.anchorPos;
-      const playerRear = chooseRearBumper(playerSim, targetRefPos);
-      const targetRear = state.targetSim ? chooseRearBumper(state.targetSim, playerSim.pos) : false;
-
-      const pA = getBumperWorld(playerSim, playerRear, _worldAnchorA);
-      const pB = state.targetSim ? getBumperWorld(state.targetSim, targetRear, _worldAnchorB) : state.anchorPos;
+      // A42 / P80: Use bumper sides locked at attach() time so anchors never flip mid-tow
+      const pA = getBumperWorld(playerSim, state.anchorIsRearA, _worldAnchorA);
+      const pB = state.targetSim ? getBumperWorld(state.targetSim, state.anchorIsRearB, _worldAnchorB) : state.anchorPos;
 
       const dx = pB.x - pA.x;
       const dy = pB.y - pA.y;
@@ -277,9 +327,11 @@ import { clamp } from '../shared/math.js';
         let lastForce = 0;
 
         for (let sIdx = 0; sIdx < nSub; sIdx++) {
-          const relVx = (state.targetSim ? state.targetSim.vel.x : 0) - playerSim.vel.x;
-          const relVy = (state.targetSim ? state.targetSim.vel.y : 0) - playerSim.vel.y;
-          const relVz = (state.targetSim ? state.targetSim.vel.z : 0) - playerSim.vel.z;
+          computeAnchorVel(playerSim, pA, _velA);
+          computeAnchorVel(state.targetSim, pB, _velB);
+          const relVx = _velB.x - _velA.x;
+          const relVy = _velB.y - _velA.y;
+          const relVz = _velB.z - _velA.z;
           const relAlong = relVx * nx + relVy * ny + relVz * nz;
 
           const force = clamp(stretch * springK + Math.max(0, relAlong) * dampC, 0, 58000);
@@ -321,7 +373,7 @@ import { clamp } from '../shared/math.js';
           const mz = (z0 + z1) * 0.5;
           const segLen = Math.hypot(x1 - x0, y1 - y0, z1 - z0);
           _dummy.position.set(mx, my, mz);
-          _dummy.scale.set(1, 1, Math.max(0.25, segLen / 0.52));
+          _dummy.scale.set(1, 1, Math.max(0.02, segLen));
           _dummy.lookAt(x1, y1, z1);
           _dummy.updateMatrix();
           linksMesh.setMatrixAt(i, _dummy.matrix);
@@ -341,6 +393,26 @@ import { clamp } from '../shared/math.js';
       setTrack: setTrack,
       update: update,
       reset: detach,
+      dispose: function dispose() {
+        if (disposed) return;
+        disposed = true;
+        detach();
+        if (group && group.parent) group.parent.remove(group);
+        if (linksMesh && typeof linksMesh.dispose === 'function') linksMesh.dispose();
+        if (linkGeo && typeof linkGeo.dispose === 'function') linkGeo.dispose();
+        if (linkMat && typeof linkMat.dispose === 'function') linkMat.dispose();
+        if (hookGeo && typeof hookGeo.dispose === 'function') hookGeo.dispose();
+        if (hookMat && typeof hookMat.dispose === 'function') hookMat.dispose();
+        linksMesh = null;
+        linkGeo = null;
+        linkMat = null;
+        hookGeo = null;
+        hookMat = null;
+        hookA = null;
+        hookB = null;
+        group = null;
+        boundTrack = null;
+      },
       getState: function () { return state; }
     };
   }

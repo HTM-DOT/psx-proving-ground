@@ -13,6 +13,8 @@ const WHITE = [1, 1, 1];
 export const THIGH_LEN = 0.44;
 export const SHIN_LEN = 0.42;
 export const UPPER_ARM_LEN = 0.29;
+export const TORSO_HALF_W = 0.236;
+export const SHOULDER_OVERLAP_RATIO = 0.88;
 
 export const VARIANT_COUNT = 4;
 
@@ -378,18 +380,21 @@ const PART_DEFS = {
   // A09 / PROP-028: 8-sided chamfered torso/head & 6-sided rounded limbs with overlapping joint caps
   torso: (B) => {
     // Pelvis/hip skirt overlap cap so hip flexion never exposes a gap
-    taperPoly(B, 0, -0.075, -0.02, 0.168, 0.110, 0.180, 0.116, WHITE, UV_SHIRT, 0, null, 8);
-    taperPoly(B, 0, -0.02, 0.18, 0.180, 0.116, 0.194, 0.122, WHITE, UV_SHIRT, 0, null, 8);
-    taperPoly(B, 0, 0.18, 0.555, 0.194, 0.122, 0.236, 0.134, WHITE, UV_SHIRT, 0, null, 8);
-    // Collar / neck base overlap
-    taperPoly(B, 0, 0.535, 0.575, 0.088, 0.082, 0.068, 0.066, WHITE, UV_SHIRT, 0, null, 6);
-    // Chamfered overlapping shoulder deltoid caps
+    taperPoly(B, 0, -0.085, -0.02, 0.172, 0.114, 0.182, 0.118, WHITE, UV_SHIRT, 0, null, 8);
+    taperPoly(B, 0, -0.02, 0.18, 0.182, 0.118, 0.196, 0.124, WHITE, UV_SHIRT, 0, null, 8);
+    taperPoly(B, 0, 0.18, 0.555, 0.196, 0.124, TORSO_HALF_W, 0.136, WHITE, UV_SHIRT, 0, null, 8);
+    // Deep collar / neck base overlap so head/neck never detaches during pitch/lean
+    taperPoly(B, 0, 0.525, 0.585, 0.094, 0.086, 0.072, 0.068, WHITE, UV_SHIRT, 0, null, 8);
+    // A08 / P12: Welded 8-sided shoulder deltoid cap spheres anchored at TORSO_HALF_W * 0.88
+    const shSocketX = TORSO_HALF_W * SHOULDER_OVERLAP_RATIO;
     for (const s of [-1, 1]) {
-      taperPoly(B, s * 0.228, 0.425, 0.552, 0.068, 0.078, 0.052, 0.064, WHITE, UV_SLEEVE, 0, null, 6);
+      taperPoly(B, s * shSocketX, 0.420, 0.495, 0.068, 0.076, 0.080, 0.084, WHITE, UV_SLEEVE, 0, null, 8);
+      taperPoly(B, s * shSocketX, 0.495, 0.562, 0.080, 0.084, 0.054, 0.062, WHITE, UV_SLEEVE, 0, null, 8);
     }
   },
   head: (B) => {
-    taperPoly(B, 0, -0.032, 0.070, 0.058, 0.058, 0.054, 0.054, WHITE, UV_SKIN, 0, null, 6);
+    // Deep neck overlap (-0.052..0.080) welded into torso collar
+    taperPoly(B, 0, -0.052, 0.080, 0.062, 0.062, 0.056, 0.056, WHITE, UV_SKIN, 0, null, 8);
     taperPoly(B, 0, 0.065, 0.295, 0.095, 0.106, 0.108, 0.118, WHITE, UV_SKIN, 0, UV_FACE, 8);
     for (const s of [-1, 1]) taper(B, s * 0.106, 0.15, 0.22, 0.015, 0.024, 0.015, 0.024, WHITE, UV_SKIN, 0.01);
   },
@@ -403,11 +408,12 @@ const PART_DEFS = {
     taper(B, 0, 0.252, 0.275, 0.106, 0.068, 0.096, 0.056, WHITE, UV_SLEEVE, -0.145);
   },
   armUpper: (B) => {
-    // Chamfered overlapping shoulder dome cap
-    taperPoly(B, 0, 0.036, 0.076, 0.072, 0.072, 0.044, 0.044, WHITE, UV_SLEEVE, 0, null, 6);
-    taperPoly(B, 0, -UPPER_ARM_LEN, 0.042, 0.060, 0.060, 0.073, 0.073, WHITE, UV_SLEEVE, 0, null, 6);
+    // A08 / P12: Welded 8-sided shoulder cap sphere around pivot so arms never detach at any pose
+    taperPoly(B, 0, -0.020, 0.036, 0.074, 0.076, 0.078, 0.078, WHITE, UV_SLEEVE, 0, null, 8);
+    taperPoly(B, 0, 0.036, 0.084, 0.078, 0.078, 0.048, 0.048, WHITE, UV_SLEEVE, 0, null, 8);
+    taperPoly(B, 0, -UPPER_ARM_LEN, 0.042, 0.060, 0.060, 0.074, 0.074, WHITE, UV_SLEEVE, 0, null, 6);
     // Chamfered overlapping elbow ball cap
-    taperPoly(B, 0, -UPPER_ARM_LEN - 0.042, -UPPER_ARM_LEN + 0.014, 0.046, 0.048, 0.062, 0.062, WHITE, UV_SLEEVE, 0, null, 6);
+    taperPoly(B, 0, -UPPER_ARM_LEN - 0.044, -UPPER_ARM_LEN + 0.018, 0.048, 0.050, 0.063, 0.063, WHITE, UV_SLEEVE, 0, null, 6);
   },
   armLower: (B) => {
     // Chamfered overlapping elbow socket cap
@@ -451,13 +457,20 @@ const PART_DEFS = {
     taper(B, 0, 1.49, 1.79, 0.098, 0.106, 0.106, 0.112, [0.95, 0.88, 0.82], UV_SKIN, 0, UV_FACE);
   },
   lod1Torso: (B) => {
-    taper(B, 0, 0.90, 1.49, 0.18, 0.115, 0.22, 0.125, WHITE, UV_SHIRT);
+    taperPoly(B, 0, 0.90, 1.495, 0.182, 0.116, TORSO_HALF_W, 0.132, WHITE, UV_SHIRT, 0, null, 8);
+    const shSocketX = TORSO_HALF_W * SHOULDER_OVERLAP_RATIO;
+    for (const s of [-1, 1]) {
+      taperPoly(B, s * shSocketX, 1.37, 1.495, 0.066, 0.074, 0.054, 0.062, WHITE, UV_SLEEVE, 0, null, 6);
+    }
   },
   lod1Head: (B) => {
-    taper(B, 0, 1.49, 1.79, 0.098, 0.106, 0.106, 0.112, WHITE, UV_SKIN, 0, UV_FACE);
+    // Neck-pivoted at y=0 (mounted at y=1.49 in LOD1) so headScale matches LOD0 with zero pop
+    taperPoly(B, 0, -0.045, 0.075, 0.058, 0.058, 0.054, 0.054, WHITE, UV_SKIN, 0, null, 6);
+    taperPoly(B, 0, 0.065, 0.295, 0.095, 0.106, 0.108, 0.118, WHITE, UV_SKIN, 0, UV_FACE, 8);
   },
   lod1Arm: (B) => {
-    taper(B, 0, -0.58, 0.04, 0.046, 0.048, 0.064, 0.064, WHITE, UV_SLEEVE);
+    taperPoly(B, 0, -0.015, 0.068, 0.070, 0.070, 0.048, 0.048, WHITE, UV_SLEEVE, 0, null, 6);
+    taperPoly(B, 0, -0.58, 0.042, 0.046, 0.048, 0.066, 0.066, WHITE, UV_SLEEVE, 0, null, 6);
   },
   lod1Leg: (B) => {
     taper(B, 0, -0.92, 0.04, 0.062, 0.076, 0.092, 0.092, WHITE, UV_PANTS);
@@ -523,10 +536,10 @@ export const PARTS = [
   { name: 'head', geo: 'head', tint: 'skin', joint: [0, 1.49, 0], swing: 'head' },
   { name: 'hair', geo: 'hair', tint: 'hair', joint: [0, 1.49, 0], swing: 'head' },
   { name: 'hat', geo: 'hat', tint: 'hat', joint: [0, 1.49, 0], swing: 'head' },
-  { name: 'armUpperL', geo: 'armUpper', tint: 'shirt', joint: [-0.25, 1.44, 0], swing: 'armUpperL' },
-  { name: 'armLowerL', geo: 'armLower', tint: 'skin', joint: [-0.25, 1.44, 0], swing: 'armLowerL' },
-  { name: 'armUpperR', geo: 'armUpper', tint: 'shirt', joint: [0.25, 1.44, 0], swing: 'armUpperR' },
-  { name: 'armLowerR', geo: 'armLower', tint: 'skin', joint: [0.25, 1.44, 0], swing: 'armLowerR' },
+  { name: 'armUpperL', geo: 'armUpper', tint: 'shirt', joint: [-0.208, 1.44, 0], swing: 'armUpperL' },
+  { name: 'armLowerL', geo: 'armLower', tint: 'skin', joint: [-0.208, 1.44, 0], swing: 'armLowerL' },
+  { name: 'armUpperR', geo: 'armUpper', tint: 'shirt', joint: [0.208, 1.44, 0], swing: 'armUpperR' },
+  { name: 'armLowerR', geo: 'armLower', tint: 'skin', joint: [0.208, 1.44, 0], swing: 'armLowerR' },
   { name: 'thighL', geo: 'thigh', tint: 'pants', joint: [-0.1, 0.94, 0], swing: 'thighL' },
   { name: 'shinL', geo: 'shin', tint: 'pants', joint: [-0.1, 0.94, 0], swing: 'shinL' },
   { name: 'footL', geo: 'shoe', tint: 'shoe', joint: [-0.1, 0.94, 0], swing: 'footL' },
@@ -650,7 +663,8 @@ export function lookFor(n, role = null) {
     hatStyle = h(8) < 0.25 ? 2 : 0;
   }
 
-  const shoulderScale = Math.max(0.86, Math.min(1.16, widthScale * (0.94 + h(15) * 0.14)));
+  // A08 / P12: Keep shoulderScale locked to widthScale so arms never detach from torso
+  const shoulderScale = widthScale;
   const headScale = 0.94 + h(16) * 0.12;
   const accR = h(17);
   const accessory = accR < 0.18 ? 'glasses' : accR < 0.34 ? 'backpack' : accR < 0.44 ? 'scarf' : 'none';
@@ -744,7 +758,6 @@ export function poseParts(phase, amp, out, mod) {
   const idleTime = (mod && mod.idleTime != null) ? mod.idleTime : (amp < 0.05 ? phase : 0);
   const look = mod && mod.look;
   const wScale = look && look.widthScale ? look.widthScale : 1;
-  const shScale = look && look.shoulderScale ? look.shoulderScale : wScale;
   const hScale = look && look.headScale ? look.headScale : 1;
   const postureLean = look && look.postureLean ? look.postureLean : 0;
   const hairStyle = look && look.hairStyle != null ? look.hairStyle : 0;
@@ -765,7 +778,9 @@ export function poseParts(phase, amp, out, mod) {
   const hatSz = hatStyle === 0 ? 0 : hatStyle === 2 ? 1.10 : 1.06;
   const hatYOff = hatStyle === 2 ? 0.01 : 0;
 
-  const shX = 0.245 * shScale;
+  // A08 / P12: Compute shoulder socket X directly from torso half-width minus overlap (0.88)
+  const torsoHalfW = TORSO_HALF_W * wScale;
+  const shX = torsoHalfW * SHOULDER_OVERLAP_RATIO;
   const NECK_DY = 0.55;
   const SH_DY = 0.50;
 
@@ -777,38 +792,47 @@ export function poseParts(phase, amp, out, mod) {
     const settleDecay = ragTime > 0 ? Math.exp(-ragTime * 1.25) : 0;
     const twitch = ragTime > 0 ? Math.sin(ragTime * 6.8 + ragSeed * 2.3) * 0.075 * settleDecay * r : 0;
 
-    // PROP-012: Optional Verlet limb conformation offsets (head, hands, feet draping over curbs)
-    const vHeadPitch = verlet ? verlet.headPitch : 0;
-    const vArmLPitch = verlet ? verlet.armLPitch : 0;
-    const vArmRPitch = verlet ? verlet.armRPitch : 0;
-    const vLegPitch = verlet ? verlet.legPitch : 0;
+    // A03 / P05-P06: Articulated free-pelvis Verlet ragdoll conformation (prevents starfish hyper-extension)
+    const vHeadPitch = verlet ? (verlet.headPitch || 0) : 0;
+    const vHeadYaw = verlet && verlet.headYaw != null ? verlet.headYaw : (s3 * 0.34);
+    const vArmLPitch = verlet ? (verlet.armLPitch || 0) : 0;
+    const vArmRPitch = verlet ? (verlet.armRPitch || 0) : 0;
+    const vArmLRoll = verlet && verlet.armLRoll != null ? verlet.armLRoll : (0.28 + Math.abs(s2) * 0.28);
+    const vArmRRoll = verlet && verlet.armRRoll != null ? verlet.armRRoll : -(0.26 + Math.abs(s3) * 0.28);
+    const vElbL = verlet && verlet.elbowLBend != null ? verlet.elbowLBend : (0.42 + Math.abs(s1) * 0.36);
+    const vElbR = verlet && verlet.elbowRBend != null ? verlet.elbowRBend : (0.38 + Math.abs(s3) * 0.38);
+    const vLegLPitch = verlet && verlet.legLPitch != null ? verlet.legLPitch : (verlet ? (verlet.legPitch || 0) : 0);
+    const vLegRPitch = verlet && verlet.legRPitch != null ? verlet.legRPitch : (verlet ? (verlet.legPitch || 0) * 0.85 : 0);
+    const vKneeL = verlet && verlet.kneeLBend != null ? verlet.kneeLBend : (0.36 + Math.abs(s3) * 0.52);
+    const vKneeR = verlet && verlet.kneeRBend != null ? verlet.kneeRBend : (0.28 + Math.abs(s1) * 0.56);
 
-    const torsoRoll = (s1 * 0.16 + twitch * 0.35) * r;
-    const torsoYaw = s2 * 0.11 * r;
+    const torsoRoll = (s1 * 0.12 + twitch * 0.30) * r;
+    const torsoYaw = s2 * 0.10 * r;
     const hipY = 0.94;
 
-    const shL = (-0.22 + s1 * 0.14 + twitch + vArmLPitch) * r;
-    const shR = (-0.20 + s2 * 0.14 - twitch + vArmRPitch) * r;
-    const shRzL = (0.78 + Math.abs(s2) * 0.62) * r;
-    const shRzR = -(0.72 + Math.abs(s3) * 0.65) * r;
-    const elbL = (0.18 + Math.abs(s1) * 0.24 + Math.max(0, vArmLPitch * 0.5)) * r;
-    const elbR = (0.16 + Math.abs(s3) * 0.26 + Math.max(0, vArmRPitch * 0.5)) * r;
+    const shL = (-0.12 + s1 * 0.14 + twitch + vArmLPitch) * r;
+    const shR = (-0.10 + s2 * 0.14 - twitch + vArmRPitch) * r;
+    const shRzL = Math.max(0.08, Math.min(0.85, vArmLRoll)) * r;
+    const shRzR = -Math.max(0.08, Math.min(0.85, Math.abs(vArmRRoll))) * r;
+    const elbL = Math.max(0.12, Math.min(1.45, vElbL + Math.max(0, vArmLPitch * 0.35))) * r;
+    const elbR = Math.max(0.12, Math.min(1.45, vElbR + Math.max(0, vArmRPitch * 0.35))) * r;
 
-    const hipL = (-0.14 + s2 * 0.10 + twitch * 0.5 + vLegPitch) * r;
-    const hipR = (-0.12 + s3 * 0.10 - twitch * 0.5 + vLegPitch * 0.85) * r;
-    const hipRzL = (0.18 + Math.abs(s1) * 0.24) * r;
-    const hipRzR = -(0.16 + Math.abs(s2) * 0.26) * r;
-    const kneeL = (0.28 + Math.abs(s3) * 0.48 + Math.max(0, -vLegPitch * 0.6)) * r;
-    const kneeR = (0.22 + Math.abs(s1) * 0.52 + Math.max(0, -vLegPitch * 0.6)) * r;
+    const hipL = (-0.08 + s2 * 0.08 + twitch * 0.4 + vLegLPitch) * r;
+    const hipR = (-0.06 + s3 * 0.08 - twitch * 0.4 + vLegRPitch) * r;
+    const hipRzL = (0.10 + Math.abs(s1) * 0.14) * r;
+    const hipRzR = -(0.10 + Math.abs(s2) * 0.14) * r;
+    const kneeL = Math.max(0.10, Math.min(1.55, vKneeL + Math.max(0, -vLegLPitch * 0.45))) * r;
+    const kneeR = Math.max(0.10, Math.min(1.55, vKneeR + Math.max(0, -vLegRPitch * 0.45))) * r;
 
     _mPelvis.makeTranslation(0, hipY, 0);
     fkChild(_mTorsoJoint, _mPelvis, 0, 0, 0, 0, torsoYaw, torsoRoll);
     fkChild(out[0], _mTorsoJoint, 0, 0, 0, 0, 0, 0, wScale, 1, 1);
 
-    const headRx = (0.16 + vHeadPitch) * r;
-    const headRy = s3 * 0.44 * r;
-    const headRz = s1 * 0.16 * r;
-    fkChild(_mHead, _mTorsoJoint, 0, NECK_DY, 0, headRx, headRy, headRz);
+    // A08 / P13: Apply hScale consistently in ragdoll so head never pops in size
+    const headRx = Math.max(-0.55, Math.min(0.65, (0.14 + vHeadPitch) * r));
+    const headRy = Math.max(-0.65, Math.min(0.65, vHeadYaw * r));
+    const headRz = s1 * 0.14 * r;
+    fkChild(_mHead, _mTorsoJoint, 0, NECK_DY, 0, headRx, headRy, headRz, hScale, hScale, hScale);
     out[1].copy(_mHead);
     fkChild(out[2], _mHead, 0, hairYOff, 0, 0, 0, 0, hairSx, hairSy, hairSz);
     fkChild(out[3], _mHead, 0, hatYOff, 0, 0, 0, 0, hatSx, hatSy, hatSz);
@@ -935,9 +959,8 @@ export function poseParts(phase, amp, out, mod) {
     const idleRoll = hasIdleT ? Math.sin(idleTime * 0.65) * 0.024 * idleBlend : 0;
     const armIdleL = hasIdleT ? Math.sin(idleTime * 1.25 + 0.4) * 0.045 * idleBlend : 0;
     const armIdleR = hasIdleT ? Math.sin(idleTime * 1.25 + 2.1) * 0.045 * idleBlend : 0;
-    if (hasIdleT && Math.abs(headYaw) < 0.02) {
-      effectiveHeadYaw = Math.sin(idleTime * 0.42) * Math.pow(Math.max(0, Math.sin(idleTime * 0.21)), 2) * 0.28 * idleBlend;
-    }
+    // A07 / P10: Clamp head yaw to ±55 deg without robotic sinusoidal wag
+    effectiveHeadYaw = Math.max(-0.96, Math.min(0.96, effectiveHeadYaw));
 
     const sw = Math.sin(phase);
     const cw = Math.cos(phase);

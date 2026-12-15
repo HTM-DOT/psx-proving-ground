@@ -174,7 +174,7 @@ const BUILDERS = {
         // Circular 8-sided lens face on +Z front (z = 0.245)
         const cV = b.v(hx, ly, 0.245, 0.5, 0.5, lCol);
         const ring = [];
-        const rL = 0.105;
+        const rL = 0.095;
         for (let k = 0; k <= 8; k++) {
           const a = (k / 8) * Math.PI * 2;
           ring.push(b.v(hx + Math.cos(a) * rL, ly + Math.sin(a) * rL, 0.245, 0.5 + Math.cos(a) * 0.4, 0.5 + Math.sin(a) * 0.4, lCol));
@@ -379,8 +379,21 @@ export function streetlightGeometry() {
   const bulb = new Bucket();
   bulb.face([-0.17, 6.92, 1.07], [0.17, 6.92, 1.07], [0.17, 6.92, 1.63], [-0.17, 6.92, 1.63], [0, -1, 0], [1.0, 0.92, 0.72]);
   const pool = new Bucket();
-  const pr = 5.4, pz = 2.6, py = 0.0;
-  pool.face([-pr, py, pz - pr], [pr, py, pz - pr], [pr, py, pz + pr], [-pr, py, pz + pr], [0, 1, 0], [1, 1, 1]);
+  // A30 / P52: Compact 2x2 subdivided 3.4 m radius pool (6.8 m span) so it clears opposite curbs
+  const pr = 3.4, pz = 2.2, py = 0.0;
+  for (let ix = 0; ix < 2; ix++) {
+    for (let iz = 0; iz < 2; iz++) {
+      const u0 = ix * 0.5, u1 = (ix + 1) * 0.5;
+      const v0 = iz * 0.5, v1 = (iz + 1) * 0.5;
+      const x0 = -pr + u0 * pr * 2, x1 = -pr + u1 * pr * 2;
+      const z0 = (pz - pr) + v0 * pr * 2, z1 = (pz - pr) + v1 * pr * 2;
+      const a = pool.v(x0, py, z0, u0, v0, [1, 1, 1]);
+      const b = pool.v(x1, py, z0, u1, v0, [1, 1, 1]);
+      const c = pool.v(x1, py, z1, u1, v1, [1, 1, 1]);
+      const d = pool.v(x0, py, z1, u0, v1, [1, 1, 1]);
+      pool.quad(a, b, c, d, 0, 1, 0);
+    }
+  }
   const poleGeo = pole.geometry();
   const bulbGeo = bulb.geometry();
   const poolGeo = pool.geometry();

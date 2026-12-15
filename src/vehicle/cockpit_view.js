@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
 import { clamp } from '../shared/math.js';
+import { VEHICLE_SPECS } from './vehicle_models.js';
 
 (function () {
   'use strict';
@@ -135,6 +136,15 @@ import { clamp } from '../shared/math.js';
       hasBoost: false
     }
   };
+
+  // A41 / P78: Sync COCKPIT_THEMES maxRpm and redline directly from VEHICLE_SPECS
+  for (const specId of Object.keys(COCKPIT_THEMES)) {
+    const sp = VEHICLE_SPECS && VEHICLE_SPECS[specId];
+    if (!sp) continue;
+    if (Number.isFinite(sp.maxRpm)) COCKPIT_THEMES[specId].maxRpm = sp.maxRpm;
+    if (Number.isFinite(sp.redline)) COCKPIT_THEMES[specId].redline = sp.redline;
+    else if (Number.isFinite(sp.redlineRpm)) COCKPIT_THEMES[specId].redline = sp.redlineRpm;
+  }
 
   // Hoisted static coordinate tables (zero per-frame allocations)
   const SHATTER_CORNERS = [
@@ -282,6 +292,8 @@ import { clamp } from '../shared/math.js';
     let mirrorRenderCount = 0;
     let lastBoundVisuals = null;
 
+    const _resolvedRenderCtx = { renderer: null, scene: null, camera: null };
+
     function resolveRenderContext(playerSim) {
       let renderer = renderCtx.renderer;
       let scene = renderCtx.scene;
@@ -295,7 +307,10 @@ import { clamp } from '../shared/math.js';
       if (!scene && playerSim && playerSim.visuals && playerSim.visuals.root && playerSim.visuals.root.parent) {
         scene = playerSim.visuals.root.parent;
       }
-      return { renderer: renderer, scene: scene, camera: camera };
+      _resolvedRenderCtx.renderer = renderer;
+      _resolvedRenderCtx.scene = scene;
+      _resolvedRenderCtx.camera = camera;
+      return _resolvedRenderCtx;
     }
 
     function setRenderContext(ctxOrRenderer, sceneArg, cameraArg) {
@@ -499,7 +514,7 @@ import { clamp } from '../shared/math.js';
       } else {
         gearStr = String(gearStr);
       }
-      const radWarn = tel.radiatorLeaking ? 1 : 0;
+      const radWarn = (tel.radiatorHealth < 0.35 || tel.steamRate > 0.15) ? 1 : 0;
       const tempWarn = (tel.coolantTemp > 105 || tel.engineSeized) ? 1 : 0;
       const brkWarn = (tel.brakeTemp > 320) ? 1 : 0;
       const boost01 = tel.nitroActive
@@ -855,7 +870,8 @@ import { clamp } from '../shared/math.js';
 
       // Smooth G-force + suspension bump head sway
       const impKick = clamp((t.suspensionImpulse || 0) * 0.45, 0, 5);
-      const targetSwayX = clamp(-(t.steerAngle || 0) * (t.speedKmh || 0) * 0.085, -8, 8);
+      const steerVal = t.steer ?? t.steerAngle ?? 0;
+      const targetSwayX = clamp(-steerVal * (t.speedKmh || 0) * 0.085, -8, 8);
       const targetSwayY = clamp(((t.throttle || 0) - (t.brake || 0)) * 3.5 + impKick, -5, 7);
       const k = Math.min(1, Math.max(0, dt || 0.016) * 9);
       swayX += (targetSwayX - swayX) * k;
@@ -870,7 +886,7 @@ import { clamp } from '../shared/math.js';
       const visuals = playerSim && playerSim.visuals;
       if (visuals) {
         bindVisuals(visuals);
-        const targetSteer = t.steerAngle !== undefined ? t.steerAngle : (playerSim.steerAngle || 0);
+        const targetSteer = t.steer ?? t.steerAngle ?? playerSim.steerAngle ?? 0;
         smoothedSteer += (targetSteer - smoothedSteer) * Math.min(1, Math.max(0, dt || 0.016) * 18);
         if (visuals.internals && visuals.internals.steerWheel) {
           visuals.internals.steerWheel.rotation.z = -smoothedSteer * 3.1;

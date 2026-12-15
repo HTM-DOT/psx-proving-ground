@@ -4,7 +4,8 @@ import { Bucket, ROAD_LIFT } from './bucket.js';
 import { ROAD_LAYER_LIFT, sampleSurfaceNormal } from './ground.js';
 import { streetscape, edgePoint, CURB, SHOP_TYPES } from './streetscape.js';
 import { propGeometry, parkedCarGeometry, urbanTreeGeometry, streetlightGeometry, PROP_BASE } from './street_kit.js';
-import { STOREFRONT_SLOTS } from './materials.js';
+import { STOREFRONT_SLOTS, doorAtlasUV } from './materials.js';
+import { isEnterableBuilding } from './lots.js';
 import { hash2i } from './rng.js';
 
 const hash01 = (x, z) => hash2i(Math.round(x * 10), Math.round(z * 10), 0x5f0e) / 4294967296;
@@ -74,13 +75,15 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
         for (let r = 0; r <= rows; r++) {
           const a = a0 + ((a1 - a0) * r) / rows;
           const qi = edgePoint(I, a, s * I.hw), qo = edgePoint(I, a, s * (I.hw + I.sw));
-          const yi = H(qi.x, qi.z) + ROAD_LIFT, yo = H(qo.x, qo.z) + ROAD_LIFT;
+          const hiG = H(qi.x, qi.z), hoG = H(qo.x, qo.z);
+          const yiTop = hiG + ROAD_LAYER_LIFT.SIDEWALK, yoTop = hoG + ROAD_LAYER_LIFT.SIDEWALK;
+          const yiBase = hiG + ROAD_LAYER_LIFT.CURB_BASE - 0.03, yoBase = hoG + ROAD_LAYER_LIFT.CURB_BASE - 0.40;
           const v = a / SLAB;
           const row = {
             q: qi,
-            ti: B.v(qi.x, yi + CURB, qi.z, 0, v, top), to: B.v(qo.x, yo + CURB, qo.z, I.sw / SLAB, v, top),
-            ci: B.v(qi.x, yi + CURB, qi.z, v, 0.1, curbCol), cb: B.v(qi.x, yi - 0.03, qi.z, v, 0, mulc(curbCol, 0.8)),
-            oi: B.v(qo.x, yo + CURB, qo.z, v, 0.25, lip), ob: B.v(qo.x, yo - 0.4, qo.z, v, 0, lip),
+            ti: B.v(qi.x, yiTop, qi.z, 0, v, top), to: B.v(qo.x, yoTop, qo.z, I.sw / SLAB, v, top),
+            ci: B.v(qi.x, yiTop, qi.z, v, 0.1, curbCol), cb: B.v(qi.x, yiBase, qi.z, v, 0, mulc(curbCol, 0.8)),
+            oi: B.v(qo.x, yoTop, qo.z, v, 0.25, lip), ob: B.v(qo.x, yoBase, qo.z, v, 0, lip),
           };
           if (prev) {
             sampleSurfaceNormal(region.ground, (qi.x + qo.x) * 0.5, (qi.z + qo.z) * 0.5, _snTmp);
@@ -92,8 +95,8 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
           // end caps where the sidewalk stops at a crossing
           if ((r === 0 && Math.abs(a - lo) < 1e-6) || (r === rows && Math.abs(a - hi) < 1e-6)) {
             const dir = r === 0 ? -1 : 1;
-            const c0 = B.v(qi.x, yi + CURB, qi.z, 0, 0.1, curbCol), c1 = B.v(qo.x, yo + CURB, qo.z, I.sw / SLAB, 0.1, curbCol);
-            const c2 = B.v(qo.x, yo - 0.03, qo.z, I.sw / SLAB, 0, curbCol), c3 = B.v(qi.x, yi - 0.03, qi.z, 0, 0, curbCol);
+            const c0 = B.v(qi.x, yiTop, qi.z, 0, 0.1, curbCol), c1 = B.v(qo.x, yoTop, qo.z, I.sw / SLAB, 0.1, curbCol);
+            const c2 = B.v(qo.x, yoBase, qo.z, I.sw / SLAB, 0, curbCol), c3 = B.v(qi.x, yiBase, qi.z, 0, 0, curbCol);
             B.quad(c0, c1, c2, c3, row.q.tx * dir, 0, row.q.tz * dir);
           }
           prev = row;
@@ -109,7 +112,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
       for (let lat = -I.hw + 0.5; lat <= I.hw - 0.75; lat += 1.05) {
         const pts = [[ca - 1.5, lat], [ca + 1.5, lat], [ca + 1.5, lat + 0.55], [ca - 1.5, lat + 0.55]].map(([a, l]) => {
           const q = edgePoint(I, a, l);
-          return [q.x, H(q.x, q.z) + ROAD_LAYER_LIFT.crossings, q.z];
+          return [q.x, H(q.x, q.z) + ROAD_LAYER_LIFT.CROSSWALK, q.z];
         });
         const k = 0.9 + 0.1 * Math.sin(lat * 7 + ca);
         sampleSurfaceNormal(region.ground, (pts[0][0] + pts[2][0]) * 0.5, (pts[0][2] + pts[2][2]) * 0.5, _snTmp);
@@ -133,7 +136,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
   }
   const cPolys = L._cornerPolysByChunk.get(cx + ',' + cz);
   if (cPolys) {
-    const yOff = ROAD_LIFT + CURB;
+    const yOff = ROAD_LAYER_LIFT.SIDEWALK;
     const addSkirt = (ax, ay, az, bx, by, bz, drop, col, fnx, fnz) => {
       if (Math.hypot(bx - ax, bz - az) < 0.05) return;
       const k0 = B.v(ax, ay, az, 0, 0.1, col);
@@ -198,14 +201,12 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
 function mulc(c, k) { return [c[0] * k, c[1] * k, c[2] * k]; }
 
 /** Ground floors: shop windows, doors, awnings and name boards; porches on houses. */
-function addAtlasDoor(bucket, p0, p1, p2, p3, f, col, cellCol, cellRow) {
-  const epsU = 0.009, epsV = 0.005;
-  const u0 = cellCol * 0.5 + epsU, u1 = (cellCol + 1) * 0.5 - epsU;
-  const v0 = (1 - cellRow) * 0.5 + epsV, v1 = (2 - cellRow) * 0.5 - epsV;
-  const a = bucket.v(p0[0], p0[1], p0[2], u0, v0, col);
-  const b = bucket.v(p1[0], p1[1], p1[2], u1, v0, col);
-  const c = bucket.v(p2[0], p2[1], p2[2], u1, v1, col);
-  const d = bucket.v(p3[0], p3[1], p3[2], u0, v1, col);
+function addAtlasDoor(bucket, p0, p1, p2, p3, f, col, kind = 'shop', seed = 0) {
+  const uv = doorAtlasUV(kind, seed);
+  const a = bucket.v(p0[0], p0[1], p0[2], uv.u0, uv.v0, col);
+  const b = bucket.v(p1[0], p1[1], p1[2], uv.u1, uv.v0, col);
+  const c = bucket.v(p2[0], p2[1], p2[2], uv.u1, uv.v1, col);
+  const d = bucket.v(p3[0], p3[1], p3[2], uv.u0, uv.v1, col);
   bucket.quad(a, b, c, d, f[0], f[1], f[2]);
 }
 
@@ -224,64 +225,68 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
     const at = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
     const F = [nx, 0, nz];
     const house = b.kind === 'house';
+    const isWalkIn = isEnterableBuilding(b);
+    const doorSeed = (d.id || 0) + Math.round(b.x * 7 + b.z * 13);
     const noCurb = house || d.use === 'station' || d.use === 'barn' || d.use === 'garage' || d.edge == null;
-    const gy = house ? H(b.x, b.z) : H(d.x + nx * 0.6, d.z + nz * 0.6) + (noCurb ? 0 : ROAD_LIFT + CURB);
+    const gy = house ? H(b.x, b.z) : H(d.x + nx * 0.6, d.z + nz * 0.6) + (noCurb ? 0 : ROAD_LAYER_LIFT.SIDEWALK);
     if (d.use === 'shop') {
       const T = SHOP_TYPES[d.shop.type];
       const w = b.hx - 0.3;
       // Sample terrain across full storefront width so deep foundation skirt never floats on 10-12% slopes
       const pL = at(-w, 0.08, 0), pR = at(w, 0.08, 0), pC = at(0, 0.08, 0);
-      const minSlopeG = Math.min(H(pL[0], pL[2]), H(pR[0], pR[2]), H(pC[0], pC[2])) + (noCurb ? 0 : ROAD_LIFT + CURB);
+      const minSlopeG = Math.min(H(pL[0], pL[2]), H(pR[0], pR[2]), H(pC[0], pC[2])) + (noCurb ? 0 : ROAD_LAYER_LIFT.SIDEWALK);
       const skirtY = Math.min(gy - 0.35, minSlopeG - 0.65);
-      { // window bays from this shop type's row of the storefront atlas (two bays per 4.8 m)
+      // A22 / A31: Only emit opaque storefront decal & static door on non-carved facades (e.g. tall towers/midrise)
+      if (!isWalkIn) {
         const slot = Math.max(0, STOREFRONT_SLOTS.indexOf(d.shop.type)), v0 = 1 - (slot + 1) / 16 + 0.002, v1 = 1 - slot / 16 - 0.002;
-        const ur = Math.max(1, Math.round((2 * w) / 2.4)) / 2, p0 = at(-w, 0.04, gy - 0.3), p1 = at(w, 0.04, gy - 0.3), p2 = at(w, 0.04, gy + 3.4), p3 = at(-w, 0.04, gy + 3.4);
-        const u0 = hash01(b.x, b.z) < 0.5 ? 0 : 0.5; // start on either bay so neighbours differ
+        const ur = Math.max(1, Math.round((2 * w) / 2.4)) / 2, p0 = at(-w, 0.025, gy - 0.3), p1 = at(w, 0.025, gy - 0.3), p2 = at(w, 0.025, gy + 3.4), p3 = at(-w, 0.025, gy + 3.4);
+        const u0 = hash01(b.x, b.z) < 0.5 ? 0 : 0.5;
         store.quad(store.v(p0[0], p0[1], p0[2], u0, v0, WHITE), store.v(p1[0], p1[1], p1[2], u0 + ur, v0, WHITE), store.v(p2[0], p2[1], p2[2], u0 + ur, v1, WHITE), store.v(p3[0], p3[1], p3[2], u0, v1, WHITE), nx, 0, nz);
+        addAtlasDoor(allDoors, at(d.u - 0.9, 0.065, gy), at(d.u + 0.9, 0.065, gy), at(d.u + 0.9, 0.065, gy + 2.5), at(d.u - 0.9, 0.065, gy + 2.5), F, WHITE, 'shop', doorSeed);
       }
-      // Deep masonry plinth below storefront kickplate to ground wide shops on sloped streets
-      trim.box(fx + nx * 0.05, fz + nz * 0.05, skirtY, gy - 0.02, b.hx, 0.14, b.yaw, [0.34, 0.32, 0.30], 0.5);
-      for (const sg of [-1, 1]) trim.box(fx + c * sg * (b.hx - 0.12) + nx * 0.1, fz + s * sg * (b.hx - 0.12) + nz * 0.1, skirtY, gy + 4.3, 0.15, 0.12, b.yaw, [0.42, 0.38, 0.34], 0.5);
-      trim.box(fx + nx * 0.1, fz + nz * 0.1, gy + 3.4, gy + 3.5, b.hx, 0.14, b.yaw, [0.36, 0.33, 0.3], 0.5);
-      addAtlasDoor(allDoors, at(d.u - 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy), at(d.u + 0.9, 0.08, gy + 2.5), at(d.u - 0.9, 0.08, gy + 2.5), F, WHITE, 0, 0);
+      // Deep masonry plinth & pilasters at staggered depth offsets (A31 / P58)
+      trim.box(fx + nx * 0.025, fz + nz * 0.025, skirtY, gy - 0.02, b.hx, 0.14, b.yaw, [0.34, 0.32, 0.30], 0.5);
+      for (const sg of [-1, 1]) trim.box(fx + c * sg * (b.hx - 0.12) + nx * 0.09, fz + s * sg * (b.hx - 0.12) + nz * 0.09, skirtY, gy + 4.3, 0.15, 0.12, b.yaw, [0.42, 0.38, 0.34], 0.5);
+      trim.box(fx + nx * 0.09, fz + nz * 0.09, gy + 3.4, gy + 3.5, b.hx, 0.14, b.yaw, [0.36, 0.33, 0.3], 0.5);
       // PROP-68: Subtle diegetic glowing OPEN sign / warm threshold strip on enterable shop doors
       lamps.box(fx + c * d.u + nx * 0.14, fz + s * d.u + nz * 0.14, gy + 2.54, gy + 2.72, 0.36, 0.04, b.yaw, [1.35, 1.15, 0.65]);
       lamps.box(fx + c * d.u + nx * 0.24, fz + s * d.u + nz * 0.24, gy + 0.020, gy + 0.040, 0.72, 0.16, b.yaw, [0.95, 0.88, 0.68]);
-      // Proportional name board: clamp width to readable aspect ratio (~4:1..8:1, never stretched 5.7x)
+      // Proportional name board: distinct depth offset (+0.23 m vs backing +0.13 m)
       const signH = 0.65;
       const signHW = Math.min(Math.max(0.9, w - 0.3), Math.max(1.4, (d.shop.name.length * 0.32 + 0.9) * 0.5));
       signs.push({ d, signW: signHW * 2, signH, quad: [at(-signHW, 0.23, gy + 3.55), at(signHW, 0.23, gy + 3.55), at(signHW, 0.23, gy + 3.55 + signH), at(-signHW, 0.23, gy + 3.55 + signH)], F, T });
       trim.box(fx + nx * 0.13, fz + nz * 0.13, gy + 3.5, gy + 4.25, signHW + 0.1, 0.06, b.yaw, [0.2, 0.2, 0.2]);
       const k = (Math.sin(b.x * 3.1 + b.z * 1.7) + 1) / 2;
-      if (k < 0.72) { // striped awning over the windows
+      if (k < 0.72) { // striped awning over the windows (distinct +0.045 m root offset)
         const aw = Math.min(w - 0.2, 3.2 + k * 6), au = Math.max(-w + aw, Math.min(w - aw, d.u * 0.6));
         const col = T.awning[0];
-        awn.face(at(au - aw, 0.05, gy + 3.15), at(au + aw, 0.05, gy + 3.15), at(au + aw, 1.5, gy + 2.6), at(au - aw, 1.5, gy + 2.6), [nx, 1.5, nz], col, (2 * aw) / 1.2, 1);
+        awn.face(at(au - aw, 0.045, gy + 3.15), at(au + aw, 0.045, gy + 3.15), at(au + aw, 1.5, gy + 2.6), at(au - aw, 1.5, gy + 2.6), [nx, 1.5, nz], col, (2 * aw) / 1.2, 1);
         awn.face(at(au - aw, 1.5, gy + 2.6), at(au + aw, 1.5, gy + 2.6), at(au + aw, 1.5, gy + 2.3), at(au - aw, 1.5, gy + 2.3), F, col, (2 * aw) / 1.2, 0.25);
-        for (const sg of [-1, 1]) awn.face(at(au + sg * aw, 0.05, gy + 3.15), at(au + sg * aw, 1.5, gy + 2.6), at(au + sg * aw, 1.5, gy + 2.3), at(au + sg * aw, 0.05, gy + 2.6), [c * sg, 0, s * sg], col, 0.5, 0.5);
+        for (const sg of [-1, 1]) awn.face(at(au + sg * aw, 0.045, gy + 3.15), at(au + sg * aw, 1.5, gy + 2.6), at(au + sg * aw, 1.5, gy + 2.3), at(au + sg * aw, 0.045, gy + 2.6), [c * sg, 0, s * sg], col, 0.5, 0.5);
       }
     } else if (house) {
       const fy = gy + 0.35; // the house stands on a 35 cm foundation: a porch deck and two steps up to the door
       const porchGround = Math.min(gy, H(fx + nx * 0.75, fz + nz * 0.75), H(fx + nx * 1.75, fz + nz * 1.75));
-      addAtlasDoor(allDoors, at(-0.5, 0.09, fy), at(0.5, 0.09, fy), at(0.5, 0.09, fy + 2.1), at(-0.5, 0.09, fy + 2.1), F, WHITE, 1, 0);
+      if (!isWalkIn) {
+        addAtlasDoor(allDoors, at(-0.5, 0.065, fy), at(0.5, 0.065, fy), at(0.5, 0.065, fy + 2.1), at(-0.5, 0.065, fy + 2.1), F, WHITE, 'house', doorSeed);
+      }
       trim.box(fx + nx * 0.75, fz + nz * 0.75, porchGround - 0.3, fy, 1.3, 0.75, b.yaw, [0.66, 0.64, 0.6], 0.5); // porch deck
       trim.box(fx + nx * 1.75, fz + nz * 1.75, porchGround - 0.3, gy + 0.17, 0.7, 0.25, b.yaw, [0.62, 0.6, 0.56], 0.5); // step
       trim.box(fx + nx * 0.8, fz + nz * 0.8, fy + 2.4, fy + 2.5, 1.45, 0.85, b.yaw, [0.85, 0.83, 0.78], 0.5); // porch roof
       for (const sg of [-1, 1]) trim.box(fx + c * sg * 1.25 + nx * 1.45, fz + s * sg * 1.25 + nz * 1.45, fy, fy + 2.4, 0.06, 0.06, b.yaw, [0.94, 0.94, 0.9]);
       lamps.box(fx + c * 0.75 + nx * 0.12, fz + s * 0.75 + nz * 0.12, fy + 1.8, fy + 2.0, 0.06, 0.06, b.yaw, [1.5, 1.35, 0.9]);
-      // a path across the yard to the sidewalk
+      // A29 / P51: Garden path aligned to ROAD_LAYER_LIFT.GARDEN_PATH (0.218) stopping cleanly at sidewalk inner edge
       const L = S.layout.info.get(d.edge);
       const reach = L ? d.lat - (L.hw + L.sw) : 4;
       if (reach > 0.5) {
-        // PROP-80: Subdivide garden path every 1.0 m following H(x, z) so it never clips through slopes
-        const startOut = 1.95, endOut = Math.max(startOut + 0.2, reach - 0.02);
+        const startOut = 1.95, endOut = Math.max(startOut + 0.2, reach - 0.05);
         const span = Math.max(0.2, endOut - startOut);
         const segs = Math.max(1, Math.ceil(span / 1.0));
         let prevL = null, prevR = null;
         for (let k = 0; k <= segs; k++) {
           const t = k / segs;
           const out = startOut + span * t;
-          const lift = 0.05 + (ROAD_LIFT + CURB - 0.05) * t;
+          const lift = ROAD_LAYER_LIFT.GARDEN_PATH - 0.006 * t;
           const qL = at(-0.55, out, 0), qR = at(0.55, out, 0);
           const vL = walk.v(qL[0], H(qL[0], qL[2]) + lift, qL[2], 0, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
           const vR = walk.v(qR[0], H(qR[0], qR[2]) + lift, qR[2], 0.7, (out - startOut) / SLAB, [0.6, 0.58, 0.55]);
@@ -293,16 +298,20 @@ function buildFronts(region, cx, cz, mats, group, sharedBuckets) {
         }
       }
     } else if (d.use === 'garage') {
-      // garage roll-up door is already built by chunk_mesh.js
+      // garage opening / roll-up door handled by chunk_mesh.js & seamless_interiors.js
     } else if (d.use === 'station') {
-      addAtlasDoor(allDoors, at(-0.9, 0.08, gy), at(0.9, 0.08, gy), at(0.9, 0.08, gy + 2.5), at(-0.9, 0.08, gy + 2.5), F, WHITE, 0, 0);
+      if (!isWalkIn) {
+        addAtlasDoor(allDoors, at(-0.9, 0.065, gy), at(0.9, 0.065, gy), at(0.9, 0.065, gy + 2.5), at(-0.9, 0.065, gy + 2.5), F, WHITE, 'station', doorSeed);
+      }
       trim.box(fx + nx * 0.6, fz + nz * 0.6, gy + 2.75, gy + 2.9, 1.5, 0.6, b.yaw, [0.85, 0.25, 0.2], 0.5);
       lamps.box(fx + nx * 0.6, fz + nz * 0.6, gy + 2.7, gy + 2.75, 0.5, 0.25, b.yaw, [1.4, 1.35, 1.1]);
     } else if (d.use === 'warehouse' || d.use === 'barn') {
-      addAtlasDoor(allDoors, at(-1.1, 0.08, gy), at(1.1, 0.08, gy), at(1.1, 0.08, gy + 2.6), at(-1.1, 0.08, gy + 2.6), F, WHITE, 1, 1);
+      if (!isWalkIn) {
+        addAtlasDoor(allDoors, at(-1.1, 0.065, gy), at(1.1, 0.065, gy), at(1.1, 0.065, gy + 2.6), at(-1.1, 0.065, gy + 2.6), F, WHITE, d.use, doorSeed);
+      }
       trim.box(fx + nx * 0.2, fz + nz * 0.2, gy + 2.65, gy + 2.8, 1.25, 0.22, b.yaw, d.use === 'barn' ? [0.42, 0.26, 0.16] : [0.32, 0.34, 0.36], 0.5);
     } else { // apartment or office lobby: double doors under a canopy
-      addAtlasDoor(allDoors, at(-0.9, 0.06, gy), at(0.9, 0.06, gy), at(0.9, 0.06, gy + 2.6), at(-0.9, 0.06, gy + 2.6), F, WHITE, 0, 1);
+      addAtlasDoor(allDoors, at(-0.9, 0.065, gy), at(0.9, 0.065, gy), at(0.9, 0.065, gy + 2.6), at(-0.9, 0.065, gy + 2.6), F, WHITE, 'lobby', doorSeed);
       trim.box(fx + nx * 0.8, fz + nz * 0.8, gy + 2.85, gy + 3.0, 1.6, 0.8, b.yaw, [0.3, 0.3, 0.32], 0.5);
       for (const sg of [-1, 1]) { const px = fx + c * sg * 1.05 + nx * 0.1, pz = fz + s * sg * 1.05 + nz * 0.1; trim.box(px, pz, Math.min(gy - 0.35, H(px, pz) - 0.45), gy + 2.85, 0.15, 0.1, b.yaw, [0.55, 0.52, 0.48], 0.5); }
       lamps.box(fx + nx * 0.8, fz + nz * 0.8, gy + 2.8, gy + 2.85, 0.5, 0.3, b.yaw, [1.4, 1.3, 1.0]);
@@ -521,7 +530,7 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     // PROP-76: Anchor wall props (AC units) to building center ground height H(p.bx, p.bz)
     const g = (base === 'wall' && p.bx != null && p.bz != null) ? H(p.bx, p.bz) : H(p.x, p.z);
     const roadLift = (p.roadKind && ROAD_LAYER_LIFT[p.roadKind] != null) ? ROAD_LAYER_LIFT[p.roadKind] : ROAD_LAYER_LIFT.street;
-    let y = base === 'ground' ? g - 0.05 : base === 'road' ? g + roadLift + 0.025 : base === 'wall' ? g + p.y : g + ROAD_LIFT + CURB;
+    let y = base === 'ground' ? g - 0.05 : base === 'road' ? g + roadLift + 0.025 : base === 'wall' ? g + p.y : g + ROAD_LAYER_LIFT.SIDEWALK;
     if (SLOPE_PROPS.has(kind)) {
       alignToSlope(H, p.x, p.z, -(p.yaw || 0), 1.0, _q);
       const span = WIDE_SLOPE_SPAN[kind];
@@ -529,7 +538,7 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
         // PROP-75: Sample extremities along local X and sink by -0.04 m so wide props never float on 10-12% slopes
         const cy = Math.cos(p.yaw || 0), sy = Math.sin(p.yaw || 0);
         const gMin = Math.min(g, H(p.x + cy * span, p.z + sy * span), H(p.x - cy * span, p.z - sy * span));
-        y = (base === 'ground' ? gMin - 0.05 : gMin + ROAD_LIFT + CURB) - 0.04;
+        y = (base === 'ground' ? gMin - 0.05 : gMin + ROAD_LAYER_LIFT.SIDEWALK) - 0.04;
       } else if (kind === 'picket' || kind === 'hedge' || kind === 'lowWall') {
         y -= 0.06;
       }
@@ -550,19 +559,45 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
       if (gPole) M.add(gPole, _m, GREENS[0]);
       if (gBulb) ML.add(gBulb, _m, GREENS[0]);
       if (gPool) {
+        // A30 / P52: Conform streetlight ground glow pool vertices to terrain + curb height at ROAD_LAYER_LIFT.STREETLIGHT_POOL
         const yaw = -(p.yaw || 0);
-        const poolOffZ = 2.6;
-        const poolX = p.x + Math.sin(yaw) * poolOffZ;
-        const poolZ = p.z + Math.cos(yaw) * poolOffZ;
-        const poolY = H(poolX, poolZ) + roadLift + 0.03;
-        sampleSurfaceNormal(region.ground, poolX, poolZ, _snTmp);
-        _sn.set(_snTmp[0], _snTmp[1], _snTmp[2]).normalize();
-        _qTilt.setFromUnitVectors(_up, _sn);
-        _q.setFromAxisAngle(_up, yaw);
-        _q.premultiply(_qTilt);
-        _v.set(0, 0, poolOffZ).applyQuaternion(_q);
-        _m.compose(_p.set(poolX - _v.x, poolY - _v.y, poolZ - _v.z), _q, _s.set(1, 1, 1));
-        MLP.add(gPool, _m, GREENS[0]);
+        const sy = Math.sin(yaw), cy = Math.cos(yaw);
+        const poolOffZ = 2.2;
+        const poolR = 3.4;
+        const poolCx = p.x + sy * poolOffZ;
+        const poolCz = p.z + cy * poolOffZ;
+        const curbFn = region.ground.curbAt ? region.ground.curbAt : null;
+        const baseV = MLP.vCount;
+        const baseI = MLP.iCount;
+        MLP._growV(baseV + 9);
+        MLP._growI(baseI + 24);
+        const pArr = MLP.p, uvArr = MLP.uv, cArr = MLP.c, iArr = MLP.i;
+        for (let gz = 0; gz <= 2; gz++) {
+          const vz = (gz - 1) * poolR;
+          for (let gx = 0; gx <= 2; gx++) {
+            const vx = (gx - 1) * poolR;
+            const wx = poolCx + cy * vx + sy * vz;
+            const wz = poolCz - sy * vx + cy * vz;
+            const curbLift = curbFn ? curbFn(wx, wz) : 0;
+            const wy = H(wx, wz) + (curbLift > 0.02 ? ROAD_LAYER_LIFT.SIDEWALK + 0.018 : ROAD_LAYER_LIFT.STREETLIGHT_POOL);
+            const vi = baseV + gz * 3 + gx;
+            const pOff = vi * 3, uOff = vi * 2;
+            pArr[pOff] = wx; pArr[pOff + 1] = wy; pArr[pOff + 2] = wz;
+            uvArr[uOff] = gx * 0.5; uvArr[uOff + 1] = gz * 0.5;
+            cArr[pOff] = 1.0; cArr[pOff + 1] = 0.86; cArr[pOff + 2] = 0.58;
+          }
+        }
+        let iOff = baseI;
+        for (let gz = 0; gz < 2; gz++) {
+          for (let gx = 0; gx < 2; gx++) {
+            const i0 = baseV + gz * 3 + gx;
+            const i1 = i0 + 1, i2 = i0 + 4, i3 = i0 + 3;
+            iArr[iOff++] = i0; iArr[iOff++] = i2; iArr[iOff++] = i1;
+            iArr[iOff++] = i0; iArr[iOff++] = i3; iArr[iOff++] = i2;
+          }
+        }
+        MLP.vCount = baseV + 9;
+        MLP.iCount = iOff;
       }
     } else {
       const target = tree ? MT : kind === 'streetlight' ? ML : M;

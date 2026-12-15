@@ -86,6 +86,8 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     // Letterbox bars + crisp PSX stamp (only visible during crash cam)
     let topBar = null, botBar = null, stampEl = null;
     let thermalOverlay = null, flirBadgeEl = null;
+    let unsubLang = null;
+    let disposed = false;
     if (typeof document !== 'undefined' && hudRoot) {
       const visStr = getStrings('vision');
       topBar = document.createElement('div');
@@ -111,7 +113,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       thermalOverlay.appendChild(flirScaleEl);
       hudRoot.appendChild(thermalOverlay);
 
-      onLangChange(function () {
+      unsubLang = onLangChange(function () {
         const curVis = getStrings('vision');
         if (flirBadgeEl) flirBadgeEl.textContent = curVis.flirBanner || 'FLIR THERMAL [I]';
         if (stampEl && !crashActive) stampEl.textContent = curVis.crashCamBanner || 'SEVERE IMPACT // CINEMATIC CAM';
@@ -233,9 +235,10 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       return false;
     }
 
+    let onKeyDown = null;
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('keydown', function (ev) {
-        if (!crashActive || !ev) return;
+      onKeyDown = function (ev) {
+        if (disposed || !crashActive || !ev) return;
         const code = ev.code || '';
         if (code === 'KeyC' || code === 'KeyR' || code === 'Escape' || code === 'Space') {
           cancelCrash();
@@ -245,7 +248,8 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         )) {
           cancelCrash();
         }
-      });
+      };
+      window.addEventListener('keydown', onKeyDown);
     }
 
     function cancelCrash() {
@@ -374,15 +378,10 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
           );
         }
 
-        // Prevent damped trajectory from clipping into terrain or vehicle geometry
-        const camGndY = sampleGroundY(track, camPos.x, camPos.z, desiredGndY);
-        if (camPos.y < camGndY + 0.65) {
-          camPos.y = camGndY + 0.65;
-          if (camVel.y < 0) camVel.y = 0;
-        }
-
+        // A42 / P79: Apply vehicle keep-out push FIRST, then wall/building collision,
+        // vertical elevation fallback if trapped between a wall and the vehicle, and final terrain clamp
+        const minCarKeepOut = Math.max(2.4, carRadius + 0.65);
         if (playerSim && playerSim.pos) {
-          const minCarKeepOut = Math.max(2.4, carRadius + 0.65);
           const ox = camPos.x - playerSim.pos.x;
           const oz = camPos.z - playerSim.pos.z;
           const hDist = Math.hypot(ox, oz);
@@ -397,6 +396,26 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
               camPos.z = playerSim.pos.z + Math.cos(crashOrbitAngle) * minCarKeepOut;
             }
           }
+        }
+
+        if (track) {
+          resolveCameraCollision(focusPt, camPos, track, { minClearance: 0.65, keepOut: 1.8 });
+        }
+
+        // Vertical elevation fallback if a wall pushed the camera back inside the vehicle keep-out radius
+        if (playerSim && playerSim.pos) {
+          const trappedHDist = Math.hypot(camPos.x - playerSim.pos.x, camPos.z - playerSim.pos.z);
+          const minRoofClearY = playerSim.pos.y + carHalfHeight + 1.15;
+          if (trappedHDist < minCarKeepOut && camPos.y < minRoofClearY) {
+            camPos.y = minRoofClearY;
+            if (camVel.y < 0) camVel.y = 0;
+          }
+        }
+
+        const camGndY = sampleGroundY(track, camPos.x, camPos.z, desiredGndY);
+        if (camPos.y < camGndY + 0.65) {
+          camPos.y = camGndY + 0.65;
+          if (camVel.y < 0) camVel.y = 0;
         }
 
         camera.position.set(camPos.x, camPos.y, camPos.z);
@@ -691,12 +710,22 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         return;
       }
       if (typeof target.traverse === 'function') {
+        const baseHeat = Number.isFinite(heat01) ? heat01 : 0.72;
         target.traverse(function (node) {
           if (!node || !node.material) return;
           if (node.userData && (node.userData.isShadowProxy || node.userData.skipThermal)) return;
+          let nodeHeat = baseHeat;
+          const nm = typeof node.name === 'string' ? node.name.toLowerCase() : '';
+          if (nm) {
+            if (nm.indexOf('engine') !== -1 || nm.indexOf('exhaust') !== -1 || nm.indexOf('radiator') !== -1 || nm.indexOf('grille') !== -1 || nm.indexOf('hood') !== -1) {
+              nodeHeat = Math.max(nodeHeat, 0.88);
+            } else if (nm.indexOf('tire') !== -1 || nm.indexOf('wheel') !== -1 || nm.indexOf('brake') !== -1) {
+              nodeHeat = Math.max(nodeHeat, 0.64);
+            }
+          }
           const mats = Array.isArray(node.material) ? node.material : [node.material];
           for (let i = 0; i < mats.length; i++) {
-            applyThermalToMaterial(mats[i], heat01, enable);
+            applyThermalToMaterial(mats[i], nodeHeat, enable);
           }
         });
       } else if (target.material) {
@@ -863,7 +892,30 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       applyThermalToObject: applyThermalToObject,
       applyThermalToMaterial: applyThermalToMaterial,
       registerThermalObject: registerThermalObject,
-      unregisterThermalObject: unregisterThermalObject
+      unregisterThermalObject: unregisterThermalObject,
+      dispose: function dispose() {
+        if (disposed) return;
+        disposed = true;
+        cancelCrash();
+        resetSceneTargets();
+        if (onKeyDown && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('keydown', onKeyDown);
+        }
+        onKeyDown = null;
+        if (typeof unsubLang === 'function') {
+          try { unsubLang(); } catch (_) {}
+        }
+        unsubLang = null;
+        if (topBar && topBar.parentNode) topBar.parentNode.removeChild(topBar);
+        if (botBar && botBar.parentNode) botBar.parentNode.removeChild(botBar);
+        if (thermalOverlay && thermalOverlay.parentNode) thermalOverlay.parentNode.removeChild(thermalOverlay);
+        topBar = null;
+        botBar = null;
+        stampEl = null;
+        thermalOverlay = null;
+        flirBadgeEl = null;
+        onFootProvider = null;
+      }
     };
   }
 

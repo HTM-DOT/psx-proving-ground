@@ -33,7 +33,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       fogFar: 205,
       sunColor: 0xff9a52,
       sunIntensity: 1.05,
-      sunPos: [-110, 28, -55],
+      sunPos: [-110, 28, -55], // A38 / P71: true 12.8 deg visual sun elevation (decoupled from shadow clamp)
       hemiSky: 0xd98a64,
       hemiGround: 0x35252e,
       hemiIntensity: 0.50,
@@ -214,8 +214,8 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     header.className = 'sb-header';
     const title = document.createElement('span');
     title.className = 'sb-title';
-    title.textContent = SB.title || 'SANDBOX MENU [TAB]';
-    langUpdaters.push(function () { title.textContent = SB.title || 'SANDBOX MENU [TAB]'; });
+    title.textContent = SB.title || 'SANDBOX MENU [G]';
+    langUpdaters.push(function () { title.textContent = SB.title || 'SANDBOX MENU [G]'; });
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'sb-close';
@@ -225,9 +225,66 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     header.appendChild(closeBtn);
     drawer.appendChild(header);
 
+    // A44 / P85: 4 compact collapsible tabs (WORLD / VEHICLES / WEATHER-AI / CHAOS)
+    const TAB_DEFS = [
+      { id: 'world', key: 'tabWorld', fallback: 'WORLD' },
+      { id: 'vehicles', key: 'tabVehicles', fallback: 'VEHICLES' },
+      { id: 'weatherAi', key: 'tabWeatherAi', fallback: 'WEATHER/AI' },
+      { id: 'chaos', key: 'tabChaos', fallback: 'CHAOS' }
+    ];
+
+    const tabBar = document.createElement('div');
+    tabBar.className = 'sb-tabs';
+    tabBar.setAttribute('role', 'tablist');
+    drawer.appendChild(tabBar);
+
     const body = document.createElement('div');
     body.className = 'sb-body';
     drawer.appendChild(body);
+
+    const tabBtns = {};
+    const tabPanels = {};
+    let activeTab = 'world';
+    let bodyCollapsed = false;
+
+    function setActiveTab(tabId, allowToggleCollapse) {
+      if (!tabPanels[tabId]) return;
+      if (allowToggleCollapse && activeTab === tabId) {
+        bodyCollapsed = !bodyCollapsed;
+      } else {
+        activeTab = tabId;
+        bodyCollapsed = false;
+      }
+      body.classList.toggle('sb-body-collapsed', bodyCollapsed);
+      for (let i = 0; i < TAB_DEFS.length; i++) {
+        const id = TAB_DEFS[i].id;
+        const isOn = id === activeTab && !bodyCollapsed;
+        tabBtns[id].classList.toggle('sb-tab-active', isOn);
+        tabBtns[id].setAttribute('aria-selected', isOn ? 'true' : 'false');
+        tabPanels[id].classList.toggle('sb-tab-hidden', id !== activeTab);
+      }
+    }
+
+    for (let i = 0; i < TAB_DEFS.length; i++) {
+      const def = TAB_DEFS[i];
+      const tb = document.createElement('button');
+      tb.type = 'button';
+      tb.className = 'sb-tab';
+      tb.setAttribute('role', 'tab');
+      tb.dataset.tab = def.id;
+      tb.textContent = SB[def.key] || def.fallback;
+      langUpdaters.push(function () { tb.textContent = SB[def.key] || def.fallback; });
+      tb.addEventListener('click', function () { setActiveTab(def.id, true); });
+      tabBar.appendChild(tb);
+      tabBtns[def.id] = tb;
+
+      const panel = document.createElement('div');
+      panel.className = 'sb-tab-panel';
+      panel.setAttribute('role', 'tabpanel');
+      panel.dataset.tab = def.id;
+      body.appendChild(panel);
+      tabPanels[def.id] = panel;
+    }
 
     const btnGroups = {};
 
@@ -238,16 +295,29 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       return it.label;
     }
 
-    function addSection(secTitleOrKey, groupKey, items, onPick) {
+    function addSection(tabId, secTitleOrKey, groupKey, items, onPick, collapsedByDefault) {
+      const targetPanel = tabPanels[tabId] || body;
       const sec = document.createElement('div');
-      sec.className = 'sb-sec';
-      const lbl = document.createElement('div');
+      sec.className = 'sb-sec' + (collapsedByDefault ? ' sb-sec-collapsed' : '');
+
+      const lbl = document.createElement('button');
+      lbl.type = 'button';
       lbl.className = 'sb-sec-title';
       const isKey = typeof secTitleOrKey === 'object' && secTitleOrKey !== null;
-      lbl.textContent = isKey ? (SB[secTitleOrKey.key] || secTitleOrKey.fallback) : secTitleOrKey;
+      const lblText = document.createElement('span');
+      const lblCaret = document.createElement('span');
+      lblCaret.className = 'sb-sec-caret';
+      lblCaret.textContent = collapsedByDefault ? '+' : '-';
+      lblText.textContent = isKey ? (SB[secTitleOrKey.key] || secTitleOrKey.fallback) : secTitleOrKey;
       if (isKey) {
-        langUpdaters.push(function () { lbl.textContent = SB[secTitleOrKey.key] || secTitleOrKey.fallback; });
+        langUpdaters.push(function () { lblText.textContent = SB[secTitleOrKey.key] || secTitleOrKey.fallback; });
       }
+      lbl.appendChild(lblText);
+      lbl.appendChild(lblCaret);
+      lbl.addEventListener('click', function () {
+        const isCol = sec.classList.toggle('sb-sec-collapsed');
+        lblCaret.textContent = isCol ? '+' : '-';
+      });
       sec.appendChild(lbl);
 
       const grid = document.createElement('div');
@@ -273,24 +343,36 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
 
       if (groupKey) btnGroups[groupKey] = list;
       sec.appendChild(grid);
-      body.appendChild(sec);
+      targetPanel.appendChild(sec);
     }
 
-    addSection({ key: 'secMap', fallback: 'MAP / BIOME' }, 'map', [
+    // ---- TAB 1: WORLD (Map, Seed, Driving/Camera) ----
+    addSection('world', { key: 'secMap', fallback: 'MAP / BIOME' }, 'map', [
       { key: 'mapProving', label: 'PROVING', value: 'proving' },
       { key: 'mapTouge', label: 'MOUNTAIN TOUGE', value: 'touge' },
       { key: 'mapDerby', label: 'ARENA DERBY', value: 'derby' },
       { key: 'mapMegaRamp', label: 'MEGA RAMP', value: 'megaRamp' },
       { key: 'mapOpenRegion', label: 'OPEN REGION', value: 'cityCross' }
-    ], function (v) { if (callbacks.onSelectMap) callbacks.onSelectMap(v); });
+    ], function (v) { if (callbacks.onSelectMap) callbacks.onSelectMap(v); }, false);
 
-    // open region: map view and world seed
+    // Open region: map view and world seed
     const seedSec = document.createElement('div');
     seedSec.className = 'sb-sec';
-    const seedLbl = document.createElement('div');
+    const seedLbl = document.createElement('button');
+    seedLbl.type = 'button';
     seedLbl.className = 'sb-sec-title';
-    seedLbl.textContent = SB.secSeed || 'OPEN REGION SEED';
-    langUpdaters.push(function () { seedLbl.textContent = SB.secSeed || 'OPEN REGION SEED'; });
+    const seedLblTxt = document.createElement('span');
+    seedLblTxt.textContent = SB.secSeed || 'OPEN REGION SEED';
+    langUpdaters.push(function () { seedLblTxt.textContent = SB.secSeed || 'OPEN REGION SEED'; });
+    const seedCaret = document.createElement('span');
+    seedCaret.className = 'sb-sec-caret';
+    seedCaret.textContent = '-';
+    seedLbl.appendChild(seedLblTxt);
+    seedLbl.appendChild(seedCaret);
+    seedLbl.addEventListener('click', function () {
+      const isCol = seedSec.classList.toggle('sb-sec-collapsed');
+      seedCaret.textContent = isCol ? '+' : '-';
+    });
     const seedGrid = document.createElement('div');
     seedGrid.className = 'sb-grid';
     const seedInput = document.createElement('input');
@@ -334,9 +416,47 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
     }
     seedSec.appendChild(seedLbl);
     seedSec.appendChild(seedGrid);
-    body.appendChild(seedSec);
+    tabPanels.world.appendChild(seedSec);
 
-    addSection({ key: 'secVehicle', fallback: 'VEHICLE' }, 'car', [
+    addSection('world', { key: 'secDriving', fallback: 'DRIVING / RECOVERY' }, 'steerAssist', [
+      { key: 'assistOn', label: 'ASSIST ON', value: true },
+      { key: 'assistOff', label: 'ASSIST OFF', value: false }
+    ], function (v) { if (callbacks.onSetSteerAssist) callbacks.onSetSteerAssist(v); }, false);
+
+    addSection('world', { key: 'secAbs', fallback: 'ABS BRAKES / FLIP' }, 'absEnabled', [
+      { key: 'absOn', label: 'ABS ON', value: true },
+      { key: 'absOff', label: 'ABS OFF', value: false },
+      { key: 'flipNow', label: 'FLIP [F]', value: 'flip_now' }
+    ], function (v) {
+      if (v === 'flip_now') {
+        if (callbacks.onFlipUpright) callbacks.onFlipUpright();
+      } else if (callbacks.onSetABS) {
+        callbacks.onSetABS(v);
+      }
+    }, false);
+
+    addSection('world', { key: 'secGearbox', fallback: 'GEARBOX / REPLAY [P]' }, 'transmissionMode', [
+      { key: 'gearAuto', label: 'AUTO [G]', value: 'auto' },
+      { key: 'gearManual', label: 'MANUAL [G]', value: 'manual' },
+      { key: 'replayNow', label: 'REPLAY [P]', value: 'replay_now' }
+    ], function (v) {
+      if (v === 'replay_now') {
+        if (callbacks.onToggleReplay) callbacks.onToggleReplay();
+      } else if (callbacks.onSetTransmission) {
+        callbacks.onSetTransmission(v);
+      }
+    }, true);
+
+    addSection('world', { key: 'secVision', fallback: 'CRASH CAM [K] / THERMAL [I]' }, 'visionModes', [
+      { key: 'crashCam', label: 'CRASH CAM [K]', value: 'crash_cam' },
+      { key: 'thermal', label: 'THERMAL [I]', value: 'thermal' }
+    ], function (v) {
+      if (v === 'crash_cam' && callbacks.onToggleCrashCam) callbacks.onToggleCrashCam();
+      else if (v === 'thermal' && callbacks.onToggleThermal) callbacks.onToggleThermal();
+    }, true);
+
+    // ---- TAB 2: VEHICLES (Fleet & Garage) ----
+    addSection('vehicles', { key: 'secVehicle', fallback: 'VEHICLE' }, 'car', [
       { label: 'SEDAN 92', value: 'sedan90' },
       { label: 'GT-T 94', value: 'coupeGT' },
       { label: 'RALLY 96', value: 'rally96' },
@@ -345,18 +465,52 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       { label: 'BUS 88', value: 'bus88' },
       { label: 'MONSTER', value: 'monster99' },
       { label: 'BUGGY 04', value: 'buggy04' }
-    ], function (v) { if (callbacks.onSelectCar) callbacks.onSelectCar(v); });
+    ], function (v) { if (callbacks.onSelectCar) callbacks.onSelectCar(v); }, false);
 
-    addSection({ key: 'secWeather', fallback: 'WEATHER / TIME OF DAY' }, 'weather', [
+    addSection('vehicles', { key: 'secPaint', fallback: 'GARAGE: PAINT' }, 'paintColor', [
+      { key: 'paintRed', label: 'RED', value: 0xc83228 },
+      { key: 'paintBlue', label: 'BLUE', value: 0x2658b8 },
+      { key: 'paintYellow', label: 'YELLOW', value: 0xd8a820 },
+      { key: 'paintGreen', label: 'GREEN', value: 0x2a7a3e },
+      { key: 'paintBlack', label: 'BLACK', value: 0x1e222a },
+      { key: 'paintSilver', label: 'SILVER', value: 0xc4ccd4 }
+    ], function (v) { if (callbacks.onSetPaint) callbacks.onSetPaint(v); }, false);
+
+    addSection('vehicles', { key: 'secSuspension', fallback: 'GARAGE: SUSPENSION' }, 'rideHeightScale', [
+      { key: 'suspLowered', label: 'LOWERED', value: 0.68 },
+      { key: 'suspOriginal', label: 'ORIGINAL', value: 1.0 },
+      { key: 'suspLifted', label: 'LIFTED 4X4', value: 1.42 }
+    ], function (v) { if (callbacks.onSetRideHeight) callbacks.onSetRideHeight(v); }, true);
+
+    addSection('vehicles', { key: 'secTires', fallback: 'GARAGE: TIRES' }, 'tireCompound', [
+      { key: 'tireStreet', label: 'STREET', value: 'street' },
+      { key: 'tireSlick', label: 'SLICK', value: 'slick' },
+      { key: 'tireRally', label: 'RALLY', value: 'rally' }
+    ], function (v) { if (callbacks.onSetTireCompound) callbacks.onSetTireCompound(v); }, true);
+
+    addSection('vehicles', { key: 'secEngine', fallback: 'GARAGE: ENGINE / SWAP' }, 'engineSwap', [
+      { key: 'engStock', label: 'NATURAL', value: 'stock' },
+      { key: 'engTurbo', label: 'TURBO BOV', value: 'turbo' },
+      { key: 'engV8', label: 'V8 SWAP', value: 'v8swap' }
+    ], function (v) { if (callbacks.onSetEngineSwap) callbacks.onSetEngineSwap(v); }, true);
+
+    addSection('vehicles', { key: 'secParts', fallback: 'GARAGE: 3D PARTS' }, null, [
+      { key: 'partBullbar', label: 'BULLBAR', value: 'bullbar' },
+      { key: 'partRollcage', label: 'ROLL CAGE', value: 'rollcage' },
+      { key: 'partSpoiler', label: 'SPOILER', value: 'spoiler' }
+    ], function (v) { if (callbacks.onToggleGaragePart) callbacks.onToggleGaragePart(v); }, true);
+
+    // ---- TAB 3: WEATHER / AI ----
+    addSection('weatherAi', { key: 'secWeather', fallback: 'WEATHER / TIME OF DAY' }, 'weather', [
       { key: 'weatherDay', label: 'DAY', value: 'day' },
       { key: 'weatherSunset', label: 'SUNSET', value: 'sunset' },
       { key: 'weatherNight', label: 'NIGHT', value: 'night' },
       { key: 'weatherAuto', label: 'AUTO CYCLE', value: 'auto' },
       { key: 'weatherFog', label: 'DENSE FOG', value: 'fog' },
       { key: 'weatherRain', label: 'HEAVY RAIN', value: 'rain' }
-    ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); });
+    ], function (v) { if (callbacks.onSelectWeather) callbacks.onSelectWeather(v); }, false);
 
-    addSection({ key: 'secAiFleet', fallback: 'AI FLEET (CARS)' }, 'aiCount', [
+    addSection('weatherAi', { key: 'secAiFleet', fallback: 'AI FLEET (CARS)' }, 'aiCount', [
       { labelFn: function (s) { return '0 ' + (s.aiUnit || 'AI'); }, value: 0 },
       { labelFn: function (s) { return '1 ' + (s.aiUnit || 'AI'); }, value: 1 },
       { labelFn: function (s) { return '2 ' + (s.aiUnit || 'AI'); }, value: 2 },
@@ -364,17 +518,18 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       { labelFn: function (s) { return '4 ' + (s.aiUnit || 'AI'); }, value: 4 },
       { labelFn: function (s) { return '6 ' + (s.aiUnit || 'AI'); }, value: 6 },
       { labelFn: function (s) { return '8 ' + (s.aiUnit || 'AI'); }, value: 8 }
-    ], function (v) { if (callbacks.onSelectAICount) callbacks.onSelectAICount(v); });
+    ], function (v) { if (callbacks.onSelectAICount) callbacks.onSelectAICount(v); }, false);
 
-    addSection({ key: 'secAiMode', fallback: 'AI MODE' }, 'aiMode', [
+    addSection('weatherAi', { key: 'secAiMode', fallback: 'AI MODE' }, 'aiMode', [
       { aiModeKey: 'IDLE', label: 'IDLE', value: 'IDLE' },
       { aiModeKey: 'TRAFFIC', label: 'TRAFFIC', value: 'TRAFFIC' },
       { aiModeKey: 'CHASE', label: 'CHASE', value: 'CHASE' },
       { aiModeKey: 'POLICE', label: 'POLICE', value: 'POLICE' },
       { aiModeKey: 'DERBY', label: 'DERBY', value: 'DERBY' }
-    ], function (v) { if (callbacks.onSelectAIMode) callbacks.onSelectAIMode(v); });
+    ], function (v) { if (callbacks.onSelectAIMode) callbacks.onSelectAIMode(v); }, false);
 
-    addSection({ key: 'secSpawnProps', fallback: 'SPAWN OBJECTS AHEAD' }, null, [
+    // ---- TAB 4: CHAOS (Props, Extras, Physics Tuning) ----
+    addSection('chaos', { key: 'secSpawnProps', fallback: 'SPAWN OBJECTS AHEAD' }, null, [
       { key: 'propBarrels', label: '+ TNT BARRELS', value: 'barrel_explosive' },
       { key: 'propBrickWall', label: '+ BRICK WALL', value: 'brick_wall' },
       { key: 'propCrates', label: '+ CRATES', value: 'crate' },
@@ -388,42 +543,9 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       } else if (callbacks.onSpawnProp) {
         callbacks.onSpawnProp(v);
       }
-    });
+    }, false);
 
-    addSection({ key: 'secPaint', fallback: 'GARAGE: PAINT' }, 'paintColor', [
-      { key: 'paintRed', label: 'RED', value: 0xc83228 },
-      { key: 'paintBlue', label: 'BLUE', value: 0x2658b8 },
-      { key: 'paintYellow', label: 'YELLOW', value: 0xd8a820 },
-      { key: 'paintGreen', label: 'GREEN', value: 0x2a7a3e },
-      { key: 'paintBlack', label: 'BLACK', value: 0x1e222a },
-      { key: 'paintSilver', label: 'SILVER', value: 0xc4ccd4 }
-    ], function (v) { if (callbacks.onSetPaint) callbacks.onSetPaint(v); });
-
-    addSection({ key: 'secSuspension', fallback: 'GARAGE: SUSPENSION' }, 'rideHeightScale', [
-      { key: 'suspLowered', label: 'LOWERED', value: 0.68 },
-      { key: 'suspOriginal', label: 'ORIGINAL', value: 1.0 },
-      { key: 'suspLifted', label: 'LIFTED 4X4', value: 1.42 }
-    ], function (v) { if (callbacks.onSetRideHeight) callbacks.onSetRideHeight(v); });
-
-    addSection({ key: 'secTires', fallback: 'GARAGE: TIRES' }, 'tireCompound', [
-      { key: 'tireStreet', label: 'STREET', value: 'street' },
-      { key: 'tireSlick', label: 'SLICK', value: 'slick' },
-      { key: 'tireRally', label: 'RALLY', value: 'rally' }
-    ], function (v) { if (callbacks.onSetTireCompound) callbacks.onSetTireCompound(v); });
-
-    addSection({ key: 'secEngine', fallback: 'GARAGE: ENGINE / SWAP' }, 'engineSwap', [
-      { key: 'engStock', label: 'NATURAL', value: 'stock' },
-      { key: 'engTurbo', label: 'TURBO BOV', value: 'turbo' },
-      { key: 'engV8', label: 'V8 SWAP', value: 'v8swap' }
-    ], function (v) { if (callbacks.onSetEngineSwap) callbacks.onSetEngineSwap(v); });
-
-    addSection({ key: 'secParts', fallback: 'GARAGE: 3D PARTS' }, null, [
-      { key: 'partBullbar', label: 'BULLBAR', value: 'bullbar' },
-      { key: 'partRollcage', label: 'ROLL CAGE', value: 'rollcage' },
-      { key: 'partSpoiler', label: 'SPOILER', value: 'spoiler' }
-    ], function (v) { if (callbacks.onToggleGaragePart) callbacks.onToggleGaragePart(v); });
-
-    addSection({ key: 'secExtras', fallback: 'SANDBOX: TORNADO / WINCH / MODES' }, null, [
+    addSection('chaos', { key: 'secExtras', fallback: 'SANDBOX: TORNADO / WINCH / MODES' }, null, [
       { key: 'extraTornado', label: 'TORNADO [Z]', value: 'tornado' },
       { key: 'extraWinch', label: 'WINCH [U]', value: 'winch' },
       { key: 'extraSpikes', label: 'SPIKES [J]', value: 'spikes' },
@@ -435,63 +557,28 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       else if (v === 'spikes' && callbacks.onDeploySpikes) callbacks.onDeploySpikes();
       else if (v === 'survival' && callbacks.onToggleSurvival) callbacks.onToggleSurvival();
       else if (v === 'photo' && callbacks.onTogglePhoto) callbacks.onTogglePhoto();
-    });
+    }, false);
 
-    addSection({ key: 'secGravity', fallback: 'TUNING: GRAVITY' }, 'gravity', [
+    addSection('chaos', { key: 'secGravity', fallback: 'TUNING: GRAVITY' }, 'gravity', [
       { key: 'gravEarth', label: 'EARTH 1X', value: 1.0 },
       { key: 'gravMoon', label: 'MOON 0.25X', value: 0.25 },
       { key: 'gravMars', label: 'MARS 0.45X', value: 0.45 },
       { key: 'gravHeavy', label: 'HEAVY 1.8X', value: 1.8 }
-    ], function (v) { if (callbacks.onSetGravity) callbacks.onSetGravity(v); });
+    ], function (v) { if (callbacks.onSetGravity) callbacks.onSetGravity(v); }, false);
 
-    addSection({ key: 'secPower', fallback: 'TUNING: POWER / TURBO' }, 'power', [
+    addSection('chaos', { key: 'secPower', fallback: 'TUNING: POWER / TURBO' }, 'power', [
       { key: 'powStock', label: 'STOCK 1X', value: 1.0 },
       { key: 'powTurbo', label: 'TURBO 1.5X', value: 1.5 },
       { key: 'powInsane', label: 'INSANE 2.5X', value: 2.5 }
-    ], function (v) { if (callbacks.onSetPower) callbacks.onSetPower(v); });
+    ], function (v) { if (callbacks.onSetPower) callbacks.onSetPower(v); }, true);
 
-    addSection({ key: 'secDamage', fallback: 'TUNING: DAMAGE SCALE' }, 'damage', [
+    addSection('chaos', { key: 'secDamage', fallback: 'TUNING: DAMAGE SCALE' }, 'damage', [
       { key: 'dmgReal', label: 'REAL 1X', value: 1.0 },
       { key: 'dmgFragile', label: 'FRAGILE 2.2X', value: 2.2 },
       { key: 'dmgZero', label: 'ZERO 0X', value: 0.0 }
-    ], function (v) { if (callbacks.onSetDamage) callbacks.onSetDamage(v); });
+    ], function (v) { if (callbacks.onSetDamage) callbacks.onSetDamage(v); }, true);
 
-    addSection({ key: 'secDriving', fallback: 'DRIVING / RECOVERY' }, 'steerAssist', [
-      { key: 'assistOn', label: 'ASSIST ON', value: true },
-      { key: 'assistOff', label: 'ASSIST OFF', value: false }
-    ], function (v) { if (callbacks.onSetSteerAssist) callbacks.onSetSteerAssist(v); });
-
-    addSection({ key: 'secAbs', fallback: 'ABS BRAKES / FLIP' }, 'absEnabled', [
-      { key: 'absOn', label: 'ABS ON', value: true },
-      { key: 'absOff', label: 'ABS OFF', value: false },
-      { key: 'flipNow', label: 'FLIP [F]', value: 'flip_now' }
-    ], function (v) {
-      if (v === 'flip_now') {
-        if (callbacks.onFlipUpright) callbacks.onFlipUpright();
-      } else if (callbacks.onSetABS) {
-        callbacks.onSetABS(v);
-      }
-    });
-
-    addSection({ key: 'secGearbox', fallback: 'GEARBOX / REPLAY [P]' }, 'transmissionMode', [
-      { key: 'gearAuto', label: 'AUTO [G]', value: 'auto' },
-      { key: 'gearManual', label: 'MANUAL [G]', value: 'manual' },
-      { key: 'replayNow', label: 'REPLAY [P]', value: 'replay_now' }
-    ], function (v) {
-      if (v === 'replay_now') {
-        if (callbacks.onToggleReplay) callbacks.onToggleReplay();
-      } else if (callbacks.onSetTransmission) {
-        callbacks.onSetTransmission(v);
-      }
-    });
-
-    addSection({ key: 'secVision', fallback: 'CRASH CAM [K] / THERMAL [I]' }, 'visionModes', [
-      { key: 'crashCam', label: 'CRASH CAM [K]', value: 'crash_cam' },
-      { key: 'thermal', label: 'THERMAL [I]', value: 'thermal' }
-    ], function (v) {
-      if (v === 'crash_cam' && callbacks.onToggleCrashCam) callbacks.onToggleCrashCam();
-      else if (v === 'thermal' && callbacks.onToggleThermal) callbacks.onToggleThermal();
-    });
+    setActiveTab('world', false);
 
     const unsubLang = onLangChange(function () {
       SB = getStrings('sandbox');
@@ -560,6 +647,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       setOpen: setOpen,
       toggle: function () { setOpen(!open); return open; },
       isOpen: function () { return open; },
+      setActiveTab: function (tabId) { setActiveTab(tabId, false); },
       syncState: syncState,
       setMapViewAvailable: setMapViewAvailable,
       dispose: function () {

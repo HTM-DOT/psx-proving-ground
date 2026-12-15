@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
+import { sharedSkyTop } from './volumetric_atmosphere.js';
 
 // Distant scenery: a gradient sky dome plus a ring of silhouettes (hills, peaks, mesas, skyline)
 // that follows the camera. Colors are re-derived from scene.fog every frame, so time of day,
@@ -7,11 +8,9 @@ import { registry } from '../registry.js';
 
 const RING_RADIUS = 200;   // base geometry radius; dynamically scaled to camera.far * 0.88
 const DOME_RADIUS = 228;   // base geometry radius; dynamically scaled to camera.far * 0.94
-// The ring is ~2400 screen pixels around at 480x360 but only ~120 tall, so 512 columns
-// stretched each texel ~4.6 px wide against ~2 px tall and every slope read as a staircase.
-// 1024x128 keeps the texels chunky, close to square and about one screen pixel tall.
-const TEX_W = 1024;
-const TEX_H = 128;
+// A40 / P74: 2048x256 silhouette canvas with smooth top/bottom alpha feathering (eliminates staircase jaggies & harsh Bayer cutoff)
+const TEX_W = 2048;
+const TEX_H = 256;
 const BASE_W = 512, BASE_H = 64; // the grid the profiles and lit windows were designed at
 
 // kind: 'hills' smooth, 'peaks' sharp ridges, 'mesa' flat tops, 'skyline' rectangles.
@@ -95,27 +94,32 @@ function silhouetteTexture(layer) {
   const prof = ridgeProfile(layer, TEX_W);
   const r = rand(layer.seed * 7 + 3);
   const set = (x, y, v, g, b, a = 255) => { const i = (y * TEX_W + x) * 4; px[i] = v; px[i + 1] = g; px[i + 2] = b; px[i + 3] = a; };
-  const span = TEX_W / BASE_W;
+  const TOP_FEATHER = 4.0;
+  const BOT_FEATHER = 14.0;
   for (let x = 0; x < TEX_W; x++) {
-    const top = Math.round(TEX_H - prof[x] * TEX_H);
-    // Ordered 4x4 Bayer dithered coastal fade so the ring stays in the opaque sky pass (never painting over the city)
+    const topF = TEX_H - prof[x] * TEX_H;
+    const topStart = Math.max(0, Math.floor(topF - 1));
+    // Smooth coastal alpha fade instead of harsh Bayer cutoff
     const coastAlpha = layer.coastalMask ? Math.max(0, Math.min(1, prof[x] / 0.14)) : 1;
-    if (coastAlpha <= 0.01) continue;
-    for (let y = top; y < TEX_H; y++) {
-      if (coastAlpha < 0.99) {
-        const bayer = (((x & 1) << 1) | (y & 1)) * 4 + ((((x >> 1) & 1) << 1) | ((y >> 1) & 1));
-        if (coastAlpha <= (bayer + 0.5) / 16) continue;
-      }
-      // white base (tinted by material color); a little vertical shading and grain
-      const depth = (y - top) / TEX_H;
-      const v = Math.max(0, Math.min(255, 200 + depth * 55 + (r() - 0.5) * 18)) | 0;
-      set(x, y, v, v, v, 255);
+    if (coastAlpha <= 0.004) continue;
+    for (let y = topStart; y < TEX_H; y++) {
+      // Smooth alpha feathering at the top ridge and bottom base
+      const tTop = Math.max(0, Math.min(1, (y - topF + 1.0) / TOP_FEATHER));
+      const topAlpha = tTop * tTop * (3 - 2 * tTop);
+      const tBot = Math.max(0, Math.min(1, (TEX_H - 1 - y) / BOT_FEATHER));
+      const botAlpha = tBot * tBot * (3 - 2 * tBot);
+      const alpha = Math.round(topAlpha * botAlpha * coastAlpha * 255);
+      if (alpha <= 0) continue;
+      // white base (tinted by material color); subtle vertical shading and grain
+      const depth = Math.max(0, (y - topF) / TEX_H);
+      const v = Math.max(0, Math.min(255, 200 + depth * 55 + (r() - 0.5) * 14)) | 0;
+      set(x, y, v, v, v, alpha);
     }
   }
   ctx.putImageData(img, 0, 0);
   const tex = new THREE.CanvasTexture(c);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
   tex.wrapS = THREE.RepeatWrapping;
   return tex;
@@ -193,8 +197,8 @@ function buildSkirtedRingGeo(radius, height) {
 
 function followHorizonRing(mesh) {
   mesh.onBeforeRender = function (renderer, scene, camera) {
-    // PROP-102: Altitude-tracked infinite backdrop baseY prevents vertical sky gap on high climbs
-    const baseY = camera.position.y * 0.65 - 24;
+    // A40 / P74: Anchor horizon ring at camera.y - 18 so it never sinks below rooftops/hills
+    const baseY = camera.position.y - 18;
     mesh.position.set(camera.position.x, baseY, camera.position.z);
     mesh.updateMatrixWorld();
   };
@@ -265,15 +269,23 @@ export function createHorizon(scene) {
   let curRingScale = 1;
   const skylineNightUniform = { value: 0.0 };
 
+  function applyRingScale(ring) {
+    const baseR = (ring.userData && ring.userData.baseRadius) || RING_RADIUS;
+    const maxH = (ring.userData && ring.userData.styleMaxHeight) || 40;
+    // A40 / P74: Scale cylinder height proportionally to radius * 0.22 for constant ~12-16 deg angular height
+    const worldRadius = baseR * curRingScale;
+    const yScale = (worldRadius * 0.22) / Math.max(1, maxH);
+    ring.scale.set(curRingScale, yScale, curRingScale);
+  }
+
   function syncCameraFar(camera) {
     if (!camera || !camera.far || camera.far === lastCameraFar) return;
     lastCameraFar = camera.far;
     const domeScale = (camera.far * 0.94) / DOME_RADIUS;
     curRingScale = (camera.far * 0.88) / RING_RADIUS;
     dome.scale.setScalar(domeScale);
-    // PROP-56: Non-uniform horizontal scale (rScale, 1.0, rScale) preserves natural mountain heights (never 368 m stretch)
     for (let i = 0; i < rings.length; i++) {
-      rings[i].scale.set(curRingScale, 1.0, curRingScale);
+      applyRingScale(rings[i]);
     }
   }
 
@@ -317,8 +329,9 @@ export function createHorizon(scene) {
       }
       ring.material.color.copy(tmp).lerp(fog, fogMix);
     }
-    if (registry.PSXPipeline && registry.PSXPipeline.setAtmosphereUniforms) {
-      registry.PSXPipeline.setAtmosphereUniforms({ skyTop: zenith, skyHorizon: fog });
+    // A40 / P74: sharedSkyTop is owned centrally by volumetric_atmosphere.js (no competing onBeforeRender write race)
+    if (sharedSkyTop && sharedSkyTop.isColor && scene && scene.userData && scene.userData.weatherPreset) {
+      domeUniforms.uZenithColor.value.lerp(sharedSkyTop, 0.35);
     }
   }
 
@@ -336,14 +349,17 @@ export function createHorizon(scene) {
   function setMap(mapId) {
     style = HORIZON_STYLES[mapId] || HORIZON_STYLES.proving;
     clearRings();
+    let styleMaxHeight = 1;
+    for (let k = 0; k < style.layers.length; k++) {
+      if (style.layers[k].height > styleMaxHeight) styleMaxHeight = style.layers[k].height;
+    }
     style.layers.forEach((layer, i) => {
       const radius = RING_RADIUS - i * 18; // 2 concentric parallax silhouette planes
       const geo = buildSkirtedRingGeo(radius, layer.height);
-      // PROP-102: Infinite backdrop rendering (depthTest: false, depthWrite: false, renderOrder: -50 + i)
-      // so horizon silhouettes never clip through LOD2 chunks regardless of camera.far.
+      // PROP-102 + A40 / P74: Infinite backdrop with smooth alpha feathering (transparent: true, no harsh alphaTest cutoff)
       const mat = new THREE.MeshBasicMaterial({
         map: silhouetteTexture(layer), side: THREE.BackSide, fog: false,
-        alphaTest: 0.5, depthWrite: false, depthTest: false,
+        transparent: true, depthWrite: false, depthTest: true,
       });
       let winMaskTex = null;
       if (layer.kind === 'skyline') {
@@ -366,10 +382,12 @@ export function createHorizon(scene) {
       ring.renderOrder = -50 + i;
       ring.frustumCulled = false;
       ring.userData.shade = layer.shade;
+      ring.userData.baseRadius = radius;
+      ring.userData.styleMaxHeight = styleMaxHeight;
       if (typeof layer.tint === 'number') ring.userData.tint = layer.tint;
       if (typeof layer.fogMix === 'number') ring.userData.fogMix = layer.fogMix;
       if (winMaskTex) ring.userData.winMaskTex = winMaskTex;
-      ring.scale.set(curRingScale, 1.0, curRingScale);
+      applyRingScale(ring);
       followHorizonRing(ring);
       root.add(ring);
       rings.push(ring);

@@ -1,19 +1,28 @@
 import * as THREE from 'three';
 
-/** Height of near (LOD0) road ribbons above the terrain; anything drawn on a road sits above it. */
-export const ROAD_LIFT = 0.06;
+/** A26 / P47: Authoritative road & streetscape layer lift hierarchy (mirrored identically from ground.js; CROSSWALK 0.088 < SIDEWALK 0.200). */
+export const ROAD_LAYER_LIFT = Object.freeze({
+  CURB_BASE: 0.050,
+  ASPHALT: 0.055,
+  ROAD_MARKING: 0.072,
+  CROSSWALK: 0.088,
+  STREETLIGHT_POOL: 0.095,
+  DRIVEWAY: 0.115,
+  SIDEWALK: 0.200,
+  GARDEN_PATH: 0.218,
+  // Per-road-class & legacy lowercase aliases (strictly below SIDEWALK 0.200, crossings === CROSSWALK 0.088)
+  dirt: 0.045,
+  rural: 0.055,
+  street: 0.055,
+  avenue: 0.062,
+  ring: 0.068,
+  highway: 0.072,
+  junction: 0.080,
+  crossings: 0.088,
+});
 
-/** PROP-71: Deterministic road layer elevation hierarchy (eliminates coplanar Z-fighting). */
-export const ROAD_LAYER_LIFT = {
-  dirt: 0.04,
-  rural: 0.06,
-  street: 0.06,
-  avenue: 0.075,
-  ring: 0.09,
-  highway: 0.09,
-  junction: 0.105,
-  crossings: 0.12,
-};
+/** Height of near (LOD0) road ribbons above the terrain; anything drawn on a road sits above it. */
+export const ROAD_LIFT = ROAD_LAYER_LIFT.ASPHALT;
 
 // A38: Module-level preallocated TypedArray scratch buffers (zero per-call array allocations)
 const _cornersXZ = new Float32Array(8);

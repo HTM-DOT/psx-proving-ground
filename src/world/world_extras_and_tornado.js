@@ -4,8 +4,8 @@ import { clamp } from '../shared/math.js';
 
 /**
  * Items 13, 14, 15: Physical Volumetric PSX Tornado, Police Spike Strips & Destructible Scenery Props
- * - Volumetric multi-tier spinning PSX tornado funnel with real aerodynamic lift & swirl forces
- * - Deployable & map-placed police spike strips that puncture individual wheels on contact
+ * - Volumetric multi-tier spinning PSX tornado funnel (single InstancedMesh, 1 draw call) with aerodynamic lift & swirl forces
+ * - Deployable & map-placed police spike strips (shared geometry/materials, capped at 6) that puncture individual wheels on contact
  * - Destructible poles, traffic lights, signs, cones, crates, fences, and erupting water hydrants
  */
 (function (root, factory) {
@@ -15,6 +15,8 @@ import { clamp } from '../shared/math.js';
   }
 })(registry, function () {
   'use strict';
+
+  const MAX_SPIKE_STRIPS = 6;
 
   function makeVolumetricPuffTex(rBase, gBase, bBase) {
     if (typeof document === 'undefined' || typeof THREE === 'undefined') return null;
@@ -73,7 +75,7 @@ import { clamp } from '../shared/math.js';
     const dustTex = makeVolumetricPuffTex(142, 134, 122);
     const waterTex = makeVolumetricPuffTex(175, 224, 245);
 
-    // --- 1. Physical Volumetric PSX Tornado ---
+    // --- 1. Physical Volumetric PSX Tornado (A45/P89: single InstancedMesh, 1 draw call) ---
     const tornado = {
       active: false,
       x: 34,
@@ -81,9 +83,14 @@ import { clamp } from '../shared/math.js';
       angle: 0,
       radius: 30,
       group: null,
+      instancedMesh: null,
       layers: [],
       debrisPuffs: []
     };
+
+    const _instMat = (typeof THREE !== 'undefined') ? new THREE.Matrix4() : null;
+    let tornadoGeo = null;
+    let tornadoMat = null;
 
     function makePSXOpaque(opts) {
       if (registry.PSXPipeline && typeof registry.PSXPipeline.makePSXMaterial === 'function') {
@@ -101,67 +108,110 @@ import { clamp } from '../shared/math.js';
     if (group && typeof THREE !== 'undefined') {
       const tGroup = new THREE.Group();
       tGroup.visible = false;
-      const puffMat = applyPSXDither(new THREE.MeshBasicMaterial({
+      tornadoGeo = new THREE.PlaneGeometry(1, 0.72);
+      tornadoMat = applyPSXDither(new THREE.MeshBasicMaterial({
         map: dustTex,
         transparent: true,
-        opacity: 0.56,
+        opacity: 0.54,
         depthWrite: false,
         side: THREE.DoubleSide
       }), 'tornado_puff');
-      const darkMat = applyPSXDither(new THREE.MeshBasicMaterial({
-        map: dustTex,
-        color: 0x625e58,
-        transparent: true,
-        opacity: 0.48,
-        depthWrite: false,
-        side: THREE.DoubleSide
-      }), 'tornado_dark');
 
-      // 18 stacked volumetric swirling cloud rings forming a tall twisting PSX funnel
+      // 18 stacked volumetric swirling cloud rings (90 puffs total) in 1 InstancedMesh
+      let totalPuffs = 0;
+      for (let i = 0; i < 18; i++) {
+        totalPuffs += 4 + (i % 3);
+      }
+      const instMesh = new THREE.InstancedMesh(tornadoGeo, tornadoMat, totalPuffs);
+      instMesh.frustumCulled = false;
+
+      const lightCol = new THREE.Color(0xffffff);
+      const darkCol = new THREE.Color(0x625e58);
+      let instIdx = 0;
       for (let i = 0; i < 18; i++) {
         const frac = i / 17;
         const r = 1.6 + Math.pow(frac, 1.45) * 14.5;
         const h = frac * 38.0;
-        const ring = new THREE.Group();
-        ring.position.y = h;
+        const sz = 2.8 + frac * 7.5;
         const puffsPerRing = 4 + (i % 3);
+        const ringColor = (i % 2 === 0) ? lightCol : darkCol;
+        const baseAngles = new Float32Array(puffsPerRing);
+        const startIdx = instIdx;
         for (let p = 0; p < puffsPerRing; p++) {
           const a = (p / puffsPerRing) * Math.PI * 2;
-          const sz = 2.8 + frac * 7.5;
-          const mesh = new THREE.Mesh(new THREE.PlaneGeometry(sz, sz * 0.72), (i % 2 === 0 ? puffMat : darkMat));
-          mesh.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
-          ring.add(mesh);
+          baseAngles[p] = a;
+          const e = _instMat.elements;
+          e[0] = sz; e[1] = 0;  e[2] = 0;  e[3] = 0;
+          e[4] = 0;  e[5] = sz; e[6] = 0;  e[7] = 0;
+          e[8] = 0;  e[9] = 0;  e[10] = 1; e[11] = 0;
+          e[12] = Math.cos(a) * r; e[13] = h; e[14] = Math.sin(a) * r; e[15] = 1;
+          instMesh.setMatrixAt(instIdx, _instMat);
+          instMesh.setColorAt(instIdx, ringColor);
+          instIdx++;
         }
-        tGroup.add(ring);
-        tornado.layers.push({ ring: ring, frac: frac, speed: 3.4 - frac * 1.4, swayPhase: i * 0.45 });
+        tornado.layers.push({
+          startIdx: startIdx,
+          count: puffsPerRing,
+          baseAngles: baseAngles,
+          ringAngle: 0,
+          r: r,
+          h: h,
+          sz: sz,
+          frac: frac,
+          speed: 3.4 - frac * 1.4,
+          swayPhase: i * 0.45
+        });
       }
+      instMesh.instanceMatrix.needsUpdate = true;
+      if (instMesh.instanceColor) instMesh.instanceColor.needsUpdate = true;
+      tGroup.add(instMesh);
       group.add(tGroup);
       tornado.group = tGroup;
+      tornado.instancedMesh = instMesh;
     }
 
-    // --- 2. Police Spike Strips ---
+    // --- 2. Police Spike Strips (shared geometry/materials, capped at MAX_SPIKE_STRIPS) ---
     const spikeStrips = [];
     const spikeMat = (typeof THREE !== 'undefined') ? makePSXOpaque({ color: 0x26292e }) : null;
     const toothMat = (typeof THREE !== 'undefined') ? makePSXOpaque({ color: 0xd8dce0 }) : null;
     const stripeMat = (typeof THREE !== 'undefined') ? makePSXOpaque({ color: 0xdba822 }) : null;
+    let spikeBarGeo = null;
+    let spikeTrimGeo = null;
+    let spikeToothGeo = null;
 
-    function addSpikeStrip(cx, cz, yaw, length) {
+    function ensureSpikeGeos() {
+      if (typeof THREE === 'undefined') return;
+      if (!spikeBarGeo) spikeBarGeo = new THREE.BoxGeometry(1, 0.06, 0.42);
+      if (!spikeTrimGeo) spikeTrimGeo = new THREE.BoxGeometry(1, 0.07, 0.08);
+      if (!spikeToothGeo) spikeToothGeo = new THREE.ConeGeometry(0.035, 0.14, 4);
+    }
+
+    function addSpikeStrip(cx, cz, yaw, length, isDeployed) {
       const len = length || 6.4;
       const baseY = sampleGround(track, cx, cz);
+      // Cap active spike strips at MAX_SPIKE_STRIPS (6), recycling oldest
+      while (spikeStrips.length >= MAX_SPIKE_STRIPS) {
+        const oldest = spikeStrips.shift();
+        if (oldest && oldest.mesh && group) {
+          group.remove(oldest.mesh);
+        }
+      }
       let mesh = null;
       if (group && typeof THREE !== 'undefined') {
+        ensureSpikeGeos();
         mesh = new THREE.Group();
-        const bar = new THREE.Mesh(new THREE.BoxGeometry(len, 0.06, 0.42), spikeMat);
+        const bar = new THREE.Mesh(spikeBarGeo, spikeMat);
+        bar.scale.x = len;
         bar.position.y = 0.03;
         mesh.add(bar);
-        const trim = new THREE.Mesh(new THREE.BoxGeometry(len, 0.07, 0.08), stripeMat);
+        const trim = new THREE.Mesh(spikeTrimGeo, stripeMat);
+        trim.scale.x = len;
         trim.position.set(0, 0.035, 0.18);
         mesh.add(trim);
         const count = Math.max(8, Math.floor(len * 2.4));
-        const toothGeo = new THREE.ConeGeometry(0.035, 0.14, 4);
         for (let i = 0; i < count; i++) {
           const tx = -len * 0.46 + (i / (count - 1)) * len * 0.92;
-          const tMesh = new THREE.Mesh(toothGeo, toothMat);
+          const tMesh = new THREE.Mesh(spikeToothGeo, toothMat);
           tMesh.position.set(tx, 0.11, (i % 2 === 0 ? -0.07 : 0.07));
           mesh.add(tMesh);
         }
@@ -170,13 +220,14 @@ import { clamp } from '../shared/math.js';
         group.add(mesh);
       }
       spikeStrips.push({
-        cx: cx, cz: cz, yaw: yaw || 0, halfLen: len * 0.5, halfWidth: 0.36, mesh: mesh
+        cx: cx, cz: cz, yaw: yaw || 0, halfLen: len * 0.5, halfWidth: 0.36, mesh: mesh, deployed: Boolean(isDeployed)
       });
     }
 
     // --- 3. Destructible Scenery Props (Poles, Traffic Lights, Hydrants, Cones, Crates, Fences) ---
     const props = [];
     const geysers = [];
+    let geyserGeo = null;
     const propMats = (typeof THREE !== 'undefined') ? {
       pole: makePSXOpaque({ color: 0x626a72 }),
       cone: makePSXOpaque({ color: 0xe65c1e }),
@@ -268,9 +319,10 @@ import { clamp } from '../shared/math.js';
 
     function spawnHydrantGeyser(x, y, z) {
       if (!group || typeof THREE === 'undefined') return;
+      if (!geyserGeo) geyserGeo = new THREE.PlaneGeometry(1.1, 1.4);
       const puffs = [];
       for (let i = 0; i < 10; i++) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.4), propMats.geyser);
+        const m = new THREE.Mesh(geyserGeo, propMats.geyser);
         m.position.set(x, y + i * 0.75, z);
         group.add(m);
         puffs.push({ mesh: m, phase: i * 0.1 });
@@ -282,7 +334,7 @@ import { clamp } from '../shared/math.js';
       if (track && Array.isArray(track.extrasLayout)) {
         // maps that generate their own sites (the open world) say where street props go
         for (const e of track.extrasLayout) {
-          if (e.type === 'spike') addSpikeStrip(e.x, e.z, e.yaw || 0, e.len || 6.4);
+          if (e.type === 'spike') addSpikeStrip(e.x, e.z, e.yaw || 0, e.len || 6.4, false);
           else addProp(e.type, e.x, e.z, e.yaw || 0);
         }
       } else if (mid === 'megaRamp') {
@@ -299,7 +351,7 @@ import { clamp } from '../shared/math.js';
         addProp('pole', 10, 15, Math.PI);
         addProp('fence', -12, -10, Math.PI * 0.5);
         addProp('fence', 12, 35, Math.PI * 0.5);
-        addSpikeStrip(0, 26, 0, 6.4);
+        addSpikeStrip(0, 26, 0, 6.4, false);
       } else if (mid === 'derby') {
         addProp('crate', -16, -16, 0.4);
         addProp('crate', 16, 16, -0.3);
@@ -317,7 +369,7 @@ import { clamp } from '../shared/math.js';
         addProp('pole', 16, -34, 0);
         addProp('pole', -16, -34, Math.PI);
         addProp('hydrant', 14, 18, 0);
-        addSpikeStrip(24, -4, 0, 6.4);
+        addSpikeStrip(24, -4, 0, 6.4, false);
       }
     }
 
@@ -344,14 +396,14 @@ import { clamp } from '../shared/math.js';
       const cy = Math.cos(sim.yaw || 0);
       const sx = sim.pos.x - sy * 12.0;
       const sz = sim.pos.z - cy * 12.0;
-      addSpikeStrip(sx, sz, sim.yaw || 0, 6.8);
+      addSpikeStrip(sx, sz, sim.yaw || 0, 6.8, true);
     }
 
     function update(dt, vehicles, camera, indoorMode) {
       const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
       let tornadoProximity = 0;
 
-      // 1. Update Physical Volumetric Tornado (PROP-89: player-relative orbit + building avoidance + indoor mute)
+      // 1. Update Physical Volumetric Tornado (PROP-89 + A45/P89: InstancedMesh cylindrical billboarding)
       if (tornado.active) {
         tornado.angle += stepDt * 0.42;
         tornado.x = tornado.originX + Math.cos(tornado.angle) * 34 + Math.sin(tornado.angle * 2.1) * 10;
@@ -374,19 +426,43 @@ import { clamp } from '../shared/math.js';
           }
         }
         const gy = sampleGround(track, tornado.x, tornado.z);
-        if (tornado.group) {
+        if (tornado.group && tornado.instancedMesh && _instMat) {
           tornado.group.position.set(tornado.x, gy, tornado.z);
+          const instMesh = tornado.instancedMesh;
+          const e = _instMat.elements;
+          const hasCam = !!(camera && camera.position);
+          const camX = hasCam ? camera.position.x : 0;
+          const camZ = hasCam ? camera.position.z : 1;
           for (let i = 0; i < tornado.layers.length; i++) {
             const L = tornado.layers[i];
-            L.ring.rotation.y += stepDt * L.speed;
-            L.ring.position.x = Math.sin(tornado.angle * 4.0 + L.swayPhase) * (0.4 + L.frac * 2.2);
-            L.ring.position.z = Math.cos(tornado.angle * 3.6 + L.swayPhase) * (0.4 + L.frac * 2.2);
-            if (camera) {
-              for (let c = 0; c < L.ring.children.length; c++) {
-                L.ring.children[c].lookAt(camera.position);
+            L.ringAngle += stepDt * L.speed;
+            const swayX = Math.sin(tornado.angle * 4.0 + L.swayPhase) * (0.4 + L.frac * 2.2);
+            const swayZ = Math.cos(tornado.angle * 3.6 + L.swayPhase) * (0.4 + L.frac * 2.2);
+            const r = L.r;
+            const py = L.h;
+            const sz = L.sz;
+            const baseAngles = L.baseAngles;
+            for (let p = 0; p < L.count; p++) {
+              const a = L.ringAngle + baseAngles[p];
+              const px = swayX + Math.cos(a) * r;
+              const pz = swayZ + Math.sin(a) * r;
+              let cs = 1, sn = 0;
+              if (hasCam) {
+                const dx = camX - (tornado.x + px);
+                const dz = camZ - (tornado.z + pz);
+                const len = Math.hypot(dx, dz) || 1;
+                sn = dx / len;
+                cs = dz / len;
               }
+              // Cylindrical camera-facing billboard matrix with scale (sz, sz, 1)
+              e[0] = cs * sz; e[1] = 0;  e[2] = -sn * sz; e[3] = 0;
+              e[4] = 0;       e[5] = sz; e[6] = 0;        e[7] = 0;
+              e[8] = sn;      e[9] = 0;  e[10] = cs;      e[11] = 0;
+              e[12] = px;     e[13] = py; e[14] = pz;     e[15] = 1;
+              instMesh.setMatrixAt(L.startIdx + p, _instMat);
             }
           }
+          instMesh.instanceMatrix.needsUpdate = true;
         }
         if (Array.isArray(vehicles)) {
           for (let vi = 0; vi < vehicles.length; vi++) {
@@ -539,10 +615,33 @@ import { clamp } from '../shared/math.js';
         }
       }
       geysers.length = 0;
+      // Cleanly dispose transient shared geyser geometry on reset (lazily recreated on next hydrant hit)
+      if (geyserGeo && typeof geyserGeo.dispose === 'function') {
+        geyserGeo.dispose();
+        geyserGeo = null;
+      }
+      // Remove dynamically deployed spike strips on reset and dispose shared spike geos if none remain
+      for (let si = spikeStrips.length - 1; si >= 0; si--) {
+        if (spikeStrips[si].deployed) {
+          if (spikeStrips[si].mesh && group) group.remove(spikeStrips[si].mesh);
+          spikeStrips.splice(si, 1);
+        }
+      }
+      if (spikeStrips.length === 0) {
+        if (spikeBarGeo && typeof spikeBarGeo.dispose === 'function') { spikeBarGeo.dispose(); spikeBarGeo = null; }
+        if (spikeTrimGeo && typeof spikeTrimGeo.dispose === 'function') { spikeTrimGeo.dispose(); spikeTrimGeo = null; }
+        if (spikeToothGeo && typeof spikeToothGeo.dispose === 'function') { spikeToothGeo.dispose(); spikeToothGeo = null; }
+      }
     }
 
     function dispose() {
       reset();
+      if (geyserGeo && typeof geyserGeo.dispose === 'function') { geyserGeo.dispose(); geyserGeo = null; }
+      if (spikeBarGeo && typeof spikeBarGeo.dispose === 'function') { spikeBarGeo.dispose(); spikeBarGeo = null; }
+      if (spikeTrimGeo && typeof spikeTrimGeo.dispose === 'function') { spikeTrimGeo.dispose(); spikeTrimGeo = null; }
+      if (spikeToothGeo && typeof spikeToothGeo.dispose === 'function') { spikeToothGeo.dispose(); spikeToothGeo = null; }
+      if (tornadoGeo && typeof tornadoGeo.dispose === 'function') { tornadoGeo.dispose(); tornadoGeo = null; }
+      if (tornadoMat && typeof tornadoMat.dispose === 'function') { tornadoMat.dispose(); tornadoMat = null; }
       if (group) {
         const seenGeo = new Set();
         const seenMat = new Set();
@@ -565,6 +664,8 @@ import { clamp } from '../shared/math.js';
         });
         if (group.parent) group.parent.remove(group);
       }
+      if (dustTex && typeof dustTex.dispose === 'function') dustTex.dispose();
+      if (waterTex && typeof waterTex.dispose === 'function') waterTex.dispose();
     }
 
     return {

@@ -174,7 +174,7 @@ export function generateLots(terrain, roads, seed, detail) {
             if (dc > 150 || dc < 22) continue; // leave the crossroads itself open
             const hx = 4.6 + rng() * 2.4, hz = 6 + rng() * 2;
             const off = e.width / 2 + 3 + hz;
-            const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(5.8 + rng() * 1.8).toFixed(1), kind: 'shop', e: e.id, f: -side };
+            const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(5.8 + rng() * 1.8).toFixed(1), kind: 'shop', e: e.id, f: -side, setback: 3, roadHalfWidth: e.width / 2 };
             if (nearBuildings(b, 0.4)) continue;
             if (tryBuilding(b, 1.5, 0.4)) t += hx * 2;
           }
@@ -209,12 +209,12 @@ export function generateLots(terrain, roads, seed, detail) {
           // houses sit back behind a full-size front yard (7.5 m); downtown builds up to the sidewalk (3 m)
           const off = e.width / 2 + (spec.kind === 'house' ? 7.5 : 3) + spec.hz;
           // e: the edge it fronts; f: which local-z face looks at that road (its street front)
-          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind, e: e.id, f: -side };
+          const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx: spec.hx, hz: spec.hz, yaw, h: +spec.h.toFixed(1), kind: spec.kind, e: e.id, f: -side, setback: spec.kind === 'house' ? 7.5 : 3, roadHalfWidth: e.width / 2 };
           if (spec.kind === 'house') Object.assign(b, { storeys: spec.storeys, pal: spec.pal, roof: spec.roof, chimney: spec.chimney });
           if (tryBuilding(b) && spec.kind === 'house' && spec.garage) {
             // an attached single garage beside the house, its door flush with the house front
             const gs = spec.garage, gu = gs * (spec.hx + 0.1 + 1.75), goff = off - spec.hz + 3.0;
-            const g = { x: mx + tx * gu - tz * goff * side, z: mz + tz * gu + tx * goff * side, hx: 1.75, hz: 3.0, yaw, h: 2.6, kind: 'garage', e: e.id, f: -side, pal: spec.pal, roof: spec.roof };
+            const g = { x: mx + tx * gu - tz * goff * side, z: mz + tz * gu + tx * goff * side, hx: 1.75, hz: 3.0, yaw, h: 2.6, kind: 'garage', e: e.id, f: -side, pal: spec.pal, roof: spec.roof, setback: 7.5, roadHalfWidth: e.width / 2 };
             if (tryBuilding(g, 1.2, 0.3)) b.garage = gs; // which side (along the house's x axis) it stands on
           }
         }
@@ -246,7 +246,7 @@ export function generateLots(terrain, roads, seed, detail) {
             const hx = 5 + rng() * 4, hz = 6 + rng() * 3;
             const off = e.width / 2 + 3 + hz;
             const mx = a.x + tx * t, mz = a.z + tz * t;
-            const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(7 + rng() * 5.5).toFixed(1), kind: 'shop', e: e.id, f: -side };
+            const b = { x: mx - tz * off * side, z: mz + tx * off * side, hx, hz, yaw, h: +(7 + rng() * 5.5).toFixed(1), kind: 'shop', e: e.id, f: -side, setback: 3, roadHalfWidth: e.width / 2 };
             // the cheap overlap test first: most gaps along a block are already taken
             if (nearBuildings(b, 0.6)) { t += 3; continue; }
             if (tryBuilding(b, 1.5, 0.6)) t += hx * 2;
@@ -371,4 +371,90 @@ export function generateLots(terrain, roads, seed, detail) {
     get(cx, cz) { return chunks.get(cx + ',' + cz); },
     keys() { return Array.from(chunks.keys()).sort(); },
   };
+}
+
+/** A22 / P34: Ground-floor building archetypes that support seamless walk-in doorways & split perimeter OBBs. */
+export const ENTERABLE_BUILDING_KINDS = new Set(['shop', 'house', 'garage', 'station', 'warehouse', 'barn']);
+
+export function isEnterableBuilding(b) {
+  if (!b || !b.f) return false;
+  if (!ENTERABLE_BUILDING_KINDS.has(b.kind)) return false;
+  return (b.hx >= 1.6 && b.hz >= 2.2);
+}
+
+/**
+ * A22 / P34, P35: Compute the doorway opening geometry in building-local coordinates
+ * (u along front facade X, halfW, height, floorOffset).
+ * Aligns 1:1 with streetscape.js door placement when doorU is provided.
+ */
+export function getDoorOpeningSpec(b, doorU = 0) {
+  const isHouse = b.kind === 'house';
+  const isGarage = b.kind === 'garage';
+  const isWide = isGarage || b.kind === 'warehouse' || b.kind === 'barn';
+  const rawHalfW = isGarage ? 1.25 : isWide ? 1.05 : isHouse ? 0.72 : 0.85;
+  const maxHalfW = Math.max(0.55, b.hx - 0.35);
+  const halfW = Math.min(rawHalfW, maxHalfW);
+  const maxU = Math.max(0, b.hx - halfW - 0.32);
+  const u = Math.max(-maxU, Math.min(maxU, Number.isFinite(doorU) ? doorU : 0));
+  const height = isGarage ? 2.2 : isHouse ? 2.35 : 2.45;
+  const baseOffset = (isHouse || isGarage) ? 0.35 : 0.0;
+  return { u, halfW, height, baseOffset, isHouse, isGarage };
+}
+
+/**
+ * A22 / P35: Split an enterable building footprint into 4 perimeter walls (left, right, back,
+ * plus split front-left and front-right piers flanking the walkable doorway gap) so players
+ * and NPCs can physically walk straight through the doorway at ground level.
+ */
+export function buildPerimeterWallOBBs(b, groundY, doorU = 0) {
+  const spec = getDoorOpeningSpec(b, doorU);
+  const c = Math.cos(b.yaw || 0), s = Math.sin(b.yaw || 0);
+  const f = b.f || 1;
+  const nx = -s * f, nz = c * f; // outward front normal
+  const wallT = 0.22; // half-thickness (0.44 m thick wall)
+  const base = groundY - 1.5;
+  const top = groundY + b.h + spec.baseOffset;
+  const wallCy = (base + top) * 0.5;
+  const wallHy = (top - base) * 0.5;
+  const out = [];
+  const pushBox = (lu, lv, hx, hz, cy, hy, label) => {
+    if (hx < 0.04 || hz < 0.04 || hy < 0.04) return;
+    // local u along (c, s), local v along front outward normal (nx, nz)
+    const wx = b.x + c * lu + nx * lv;
+    const wz = b.z + s * lu + nz * lv;
+    const y = -(b.yaw || 0);
+    out.push({
+      cx: wx, cz: wz, cy, hy, hx, hz,
+      yaw: y, cosYaw: Math.cos(y), sinYaw: Math.sin(y),
+      solid: true, label,
+    });
+  };
+
+  // Back wall (opposite front face)
+  pushBox(0, -(b.hz - wallT), b.hx, wallT, wallCy, wallHy, b.kind + '_wall_back');
+  // Left & Right side walls (inset by wallT at ends to avoid corner overlap)
+  const sideHz = Math.max(0.1, b.hz - wallT * 2);
+  pushBox(-(b.hx - wallT), 0, wallT, sideHz, wallCy, wallHy, b.kind + '_wall_left');
+  pushBox(b.hx - wallT, 0, wallT, sideHz, wallCy, wallHy, b.kind + '_wall_right');
+
+  // Front wall split around doorway [u - halfW, u + halfW]
+  const gapMin = spec.u - spec.halfW;
+  const gapMax = spec.u + spec.halfW;
+  const frontV = b.hz - wallT;
+  const leftSpan = gapMin - (-b.hx);
+  if (leftSpan > 0.12) {
+    pushBox(-b.hx + leftSpan * 0.5, frontV, leftSpan * 0.5, wallT, wallCy, wallHy, b.kind + '_wall_front_l');
+  }
+  const rightSpan = b.hx - gapMax;
+  if (rightSpan > 0.12) {
+    pushBox(gapMax + rightSpan * 0.5, frontV, rightSpan * 0.5, wallT, wallCy, wallHy, b.kind + '_wall_front_r');
+  }
+  // Lintel collider above doorway so tall vehicles/flyers don't pass through upper wall
+  const lintelBot = groundY + spec.baseOffset + spec.height;
+  if (top > lintelBot + 0.15) {
+    const lCy = (lintelBot + top) * 0.5;
+    const lHy = (top - lintelBot) * 0.5;
+    pushBox(spec.u, frontV, spec.halfW, wallT, lCy, lHy, b.kind + '_lintel');
+  }
+  return out;
 }

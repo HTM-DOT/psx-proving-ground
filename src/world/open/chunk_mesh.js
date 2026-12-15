@@ -4,6 +4,10 @@ import { valueNoise2 } from './rng.js';
 import { Bucket, ROAD_LIFT } from './bucket.js';
 import { ROAD_LAYER_LIFT } from './ground.js';
 import { buildStreetLevel } from './street_mesh.js';
+import { junctionTrimRadius, dirtRoadWeightAt } from './roads.js';
+import { isEnterableBuilding, getDoorOpeningSpec } from './lots.js';
+import { doorAtlasUV } from './materials.js';
+import { streetscape } from './streetscape.js';
 
 const BAYER_FALLBACK_GLSL = 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
 const NOOP_RENDER = function () {};
@@ -348,7 +352,11 @@ function buildTerrain(region, cx, cz, lod, mats, group) {
   for (let j = 0; j < pn; j++) for (let i = 0; i < pn; i++) {
     const gx = x0 + (i - 1) * step, gz = z0 + (j - 1) * step;
     let gh = H(gx, gz);
-    if (rwFn && rwFn(gx, gz) > 0.5) gh -= rwDrop;
+    const pw = rwFn ? rwFn(gx, gz) : 0;
+    const dw = dirtRoadWeightAt(region.roads, gx, gz);
+    if (pw > 0.5 || dw > 0.35) {
+      gh -= (pw > 0.5 ? rwDrop : rwDrop * Math.min(1, dw));
+    }
     hp[j * pn + i] = gh;
   }
   for (let j = 0; j < vn; j++) for (let i = 0; i < vn; i++) {
@@ -519,8 +527,8 @@ function buildRoads(region, cx, cz, lod, mats, group) {
       let totalLen = 0;
       for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
       const degA = cache.deg.get(e.a) || 0, degB = cache.deg.get(e.b) || 0;
-      const trimA = (lod <= 1 && e.kind !== 'dirt' && degA >= 3) ? Math.min(totalLen * 0.25, (cache.wid.get(e.a) || e.width) * 0.42) : 0;
-      const trimB = (lod <= 1 && e.kind !== 'dirt' && degB >= 3) ? Math.min(totalLen * 0.25, (cache.wid.get(e.b) || e.width) * 0.42) : 0;
+      const trimA = (e.kind !== 'dirt' && degA >= 3) ? Math.min(totalLen * 0.45, junctionTrimRadius(cache.wid.get(e.a), e.width)) : 0;
+      const trimB = (e.kind !== 'dirt' && degB >= 3) ? Math.min(totalLen * 0.45, junctionTrimRadius(cache.wid.get(e.b), e.width)) : 0;
       let dist = 0;
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i];
@@ -600,7 +608,9 @@ function buildRoads(region, cx, cz, lod, mats, group) {
   for (let i = 0; i < roadLayers.length; i++) {
     const [B, mat, name] = roadLayers[i];
     if (!B || B.empty()) continue;
-    const m = new THREE.Mesh(B.geometry(), mat);
+    const geo = B.geometry();
+    geo.computeBoundingSphere();
+    const m = new THREE.Mesh(geo, mat);
     m.name = name;
     m.receiveShadow = true;
     group.add(m);
@@ -870,10 +880,24 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     props: Bucket.forLod(lod, true),
     gdoor: Bucket.forLod(lod, true),
     drive: Bucket.forLod(lod, true),
+    winGlass: Bucket.forLod(lod, true),
   });
   const quads = lod === 0 ? [makeBucketSet(), makeBucketSet(), makeBucketSet(), makeBucketSet()] : [makeBucketSet()];
   const quadOf = lod === 0 ? (x, z) => (x >= midX ? 1 : 0) | (z >= midZ ? 2 : 0) : () => 0;
   const signList = [];
+  // A22 / P34: Map building -> streetscape door.u so carved doorways align 1:1 with walk-in doors
+  let doorsByBuilding = null;
+  if (lod === 0) {
+    const ss = streetscape(region);
+    const sc = ss && typeof ss.chunk === 'function' ? ss.chunk(cx, cz) : null;
+    if (sc && sc.doors && sc.doors.length) {
+      doorsByBuilding = new Map();
+      for (let di = 0; di < sc.doors.length; di++) {
+        const d = sc.doors[di];
+        if (d.building) doorsByBuilding.set(d.building, d);
+      }
+    }
+  }
 
   for (let bi = 0; bi < chunk.buildings.length; bi++) {
     const b = chunk.buildings[bi];
@@ -889,7 +913,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     // A32: Stamp per-building seed onto all buckets touched by this building
     B.glass.setSeed(bSeed); B.office.setSeed(bSeed); B.house.setSeed(bSeed); B.siding.setSeed(bSeed);
     B.metal.setSeed(bSeed); B.wood.setSeed(bSeed); B.concrete.setSeed(bSeed); B.roof.setSeed(bSeed);
-    B.shingles.setSeed(bSeed); B.props.setSeed(bSeed); B.gdoor.setSeed(bSeed); B.drive.setSeed(bSeed);
+    B.shingles.setSeed(bSeed); B.props.setSeed(bSeed); B.gdoor.setSeed(bSeed); B.drive.setSeed(bSeed); B.winGlass.setSeed(bSeed);
 
     if (b.kind === 'silo') {
       const seg = lod === 0 ? 8 : 5;
@@ -940,12 +964,72 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     const yAo = Math.min(top, ground + 2.5);
     const splitAo = (yAo > base + 0.25 && yAo < top - 0.5);
     const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([u, v]) => [b.x + c * u * b.hx - s * v * b.hz, b.z + s * u * b.hx + c * v * b.hz]);
+    const carveFront = (lod === 0 && isEnterableBuilding(b));
+    const frontNx = -s * (b.f || 1), frontNz = c * (b.f || 1);
+    const doorRec = carveFront && doorsByBuilding ? doorsByBuilding.get(b) : null;
+    const doorSpec = carveFront ? getDoorOpeningSpec(b, doorRec ? doorRec.u : 0) : null;
     for (let q = 0; q < 4; q++) {
       const [ax, az] = corners[q], [bx, bz] = corners[(q + 1) % 4];
-      const ur = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / spec.bay)) * uvScale;
+      const faceLen = Math.hypot(bx - ax, bz - az) || 1;
+      const ur = Math.max(1, Math.round(faceLen / spec.bay)) * uvScale;
       const vr = vrWhole * uvScale;
       const nx = (ax + bx) / 2 - b.x, nz = (az + bz) / 2 - b.z;
-      if (splitAo) {
+      const nLen = Math.hypot(nx, nz) || 1;
+      const isFrontFace = carveFront && ((nx / nLen) * frontNx + (nz / nLen) * frontNz > 0.72);
+      if (isFrontFace && doorSpec) {
+        // Split front facade around real walk-in doorway + transparent glass shopfront/house windows
+        const tx = (bx - ax) / faceLen, tz = (bz - az) / faceLen;
+        const fnx = nx / nLen, fnz = nz / nLen;
+        // Project building-local doorSpec.u (along (c, s)) onto face tangent (tx, tz)
+        const dirSign = (tx * c + tz * s) >= 0 ? 1 : -1;
+        const centerS = faceLen * 0.5 + doorSpec.u * dirSign;
+        const dL = Math.max(0.22, centerS - doorSpec.halfW);
+        const dR = Math.min(faceLen - 0.22, centerS + doorSpec.halfW);
+        const yDoorTop = Math.min(top - 0.12, base + doorSpec.height);
+        const sillH = doorSpec.isGarage ? 0.0 : (doorSpec.isHouse ? 0.92 : 0.70);
+        const ySill = Math.min(yDoorTop - 0.35, base + sillH);
+        const yWinTop = Math.min(yDoorTop, base + (doorSpec.isHouse ? 2.15 : 2.38));
+        const totalH = Math.max(0.01, top - base);
+        const emitPanel = (s0, s1, ya, yb, target = bucket, outOff = 0, pCol = null) => {
+          if (s1 - s0 < 0.04 || yb - ya < 0.04) return;
+          const x0p = ax + tx * s0 + fnx * outOff, z0p = az + tz * s0 + fnz * outOff;
+          const x1p = ax + tx * s1 + fnx * outOff, z1p = az + tz * s1 + fnz * outOff;
+          const u0p = (s0 / faceLen) * ur, u1p = (s1 / faceLen) * ur;
+          const v0p = ((ya - base) / totalH) * vr, v1p = ((yb - base) / totalH) * vr;
+          const cBot = pCol || tint(col, aoScale(ya, ground));
+          const cTop = pCol || tint(col, aoScale(yb, ground));
+          const i0 = target.v(x0p, ya, z0p, u0p, v0p, cBot);
+          const i1 = target.v(x1p, ya, z1p, u1p, v0p, cBot);
+          const i2 = target.v(x1p, yb, z1p, u1p, v1p, cTop);
+          const i3 = target.v(x0p, yb, z0p, u0p, v1p, cTop);
+          target.quad(i0, i1, i2, i3, nx, 0, nz);
+        };
+        const emitFlank = (sA, sB) => {
+          const span = sB - sA;
+          if (span < 0.04) return;
+          if (!doorSpec.isGarage && span > 1.1) {
+            const pier = Math.min(0.42, span * 0.2);
+            const w0 = sA + pier, w1 = sB - pier;
+            emitPanel(sA, w0, base, yDoorTop);
+            emitPanel(w1, sB, base, yDoorTop);
+            emitPanel(w0, w1, base, ySill);
+            emitPanel(w0, w1, yWinTop, yDoorTop);
+            // Transparent glass pane inset -0.025 m so zero Z-fighting with facade
+            emitPanel(w0, w1, ySill, yWinTop, B.winGlass, -0.025, [0.82, 0.90, 0.96]);
+          } else {
+            emitPanel(sA, sB, base, yDoorTop);
+          }
+        };
+        emitFlank(0, dL);
+        emitFlank(dR, faceLen);
+        // Lintel + upper storeys spanning full width above doorway
+        emitPanel(0, faceLen, yDoorTop, top);
+        // A31 / P58: Door jamb trim at distinct +0.025 m offset
+        const trimCol = [0.22, 0.20, 0.19];
+        emitPanel(Math.max(0, dL - 0.10), dL, base, yDoorTop, B.props, 0.025, trimCol);
+        emitPanel(dR, Math.min(faceLen, dR + 0.10), base, yDoorTop, B.props, 0.025, trimCol);
+        emitPanel(Math.max(0, dL - 0.10), Math.min(faceLen, dR + 0.10), yDoorTop, Math.min(top, yDoorTop + 0.14), B.props, 0.025, trimCol);
+      } else if (splitAo) {
         const vMid = vr * ((yAo - base) / Math.max(0.01, top - base));
         const i0 = bucket.v(ax, base, az, 0, 0, baseAoCol), i1 = bucket.v(bx, base, bz, ur, 0, baseAoCol);
         const m1 = bucket.v(bx, yAo, bz, ur, vMid, col), m0 = bucket.v(ax, yAo, az, 0, vMid, col);
@@ -992,16 +1076,26 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         B.props.box(b.x + c * cu - s * cv, b.z + s * cu + c * cv, top + rise * 0.4, top + rise + 0.9, 0.32, 0.4, b.yaw, [0.62, 0.32, 0.24], 0.5);
       }
       if (lod === 0 && b.kind === 'garage') {
-        const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.08), fz = b.z + nz * (b.hz + 0.08);
+        const nx = -s * b.f, nz = c * b.f, fx = b.x + nx * (b.hz + 0.045), fz = b.z + nz * (b.hz + 0.045);
         const P = (u, out, y) => [fx + c * u + nx * out, y, fz + s * u + nz * out];
-        B.gdoor.face(P(-1.35, 0, ground), P(1.35, 0, ground), P(1.35, 0, ground + 2.2), P(-1.35, 0, ground + 2.2), [nx, 0, nz], WHITE);
+        if (!carveFront) {
+          const uv = doorAtlasUV('garage', Math.floor(bSeed * 997));
+          const p0 = P(-1.35, 0, ground), p1 = P(1.35, 0, ground), p2 = P(1.35, 0, ground + 2.2), p3 = P(-1.35, 0, ground + 2.2);
+          const v0 = B.gdoor.v(p0[0], p0[1], p0[2], uv.u0, uv.v0, WHITE);
+          const v1 = B.gdoor.v(p1[0], p1[1], p1[2], uv.u1, uv.v0, WHITE);
+          const v2 = B.gdoor.v(p2[0], p2[1], p2[2], uv.u1, uv.v1, WHITE);
+          const v3 = B.gdoor.v(p3[0], p3[1], p3[2], uv.u0, uv.v1, WHITE);
+          B.gdoor.quad(v0, v1, v2, v3, nx, 0, nz);
+        }
         const dSegs = 6;
         const dCol = [0.8, 0.79, 0.76], dEdge = [0.64, 0.63, 0.60];
+        // A29 / P51: Align driveway span to actual setback minus sidewalk width and use ROAD_LAYER_LIFT.DRIVEWAY
+        const driveLen = Math.max(2.2, (b.setback != null ? b.setback : 7.5) - 2.35);
         let prevDL = null, prevDR = null, prevSL = null, prevSR = null;
         for (let ds = 0; ds <= dSegs; ds++) {
           const t = ds / dSegs;
-          const out = 5.6 * t;
-          const lift = 0.05 + (ROAD_LIFT + 0.15 + 0.020 - 0.05) * t;
+          const out = driveLen * t;
+          const lift = ROAD_LAYER_LIFT.DRIVEWAY + 0.025 * (1 - t);
           const qL = P(-1.5, out, 0), qR = P(1.5, out, 0);
           const yL = H(qL[0], qL[2]) + lift, yR = H(qR[0], qR[2]) + lift;
           const vL = B.drive.v(qL[0], yL, qL[2], 0, out / 2.0, dCol);
@@ -1148,7 +1242,8 @@ function buildStructures(region, cx, cz, lod, mats, group) {
   const names = {
     glass: mats.glass, office: mats.office, house: mats.house, siding: mats.siding,
     metal: mats.metal, wood: mats.wood, concrete: mats.concrete, roof: mats.roof,
-    shingles: mats.shingles || mats.roof, props: mats.props, gdoor: mats.doorGarage, drive: mats.sidewalk,
+    shingles: mats.shingles || mats.roof, props: mats.props, gdoor: mats.doors || mats.doorGarage, drive: mats.sidewalk,
+    winGlass: mats.windowGlass || mats.glass,
   };
   const bgroup = new THREE.Group();
   bgroup.name = 'buildings';
@@ -1166,10 +1261,11 @@ function buildStructures(region, cx, cz, lod, mats, group) {
         const bucket = quads[qi][k];
         if (bucket.empty()) continue;
         const geo = bucket.geometry();
+        geo.computeBoundingSphere();
         const m = new THREE.Mesh(geo, names[k]);
         m.name = 'b-' + k + '-q' + qi;
-        m.castShadow = (k !== 'drive');
-        m.receiveShadow = true;
+        m.castShadow = (k !== 'drive' && k !== 'winGlass');
+        m.receiveShadow = (k !== 'winGlass');
         bgroup.add(m);
       }
       continue;
@@ -1184,10 +1280,12 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       else merged.appendBucket(qb);
     }
     if (merged && !merged.empty()) {
-      const m = new THREE.Mesh(merged.geometry(), names[k]);
+      const geo = merged.geometry();
+      geo.computeBoundingSphere();
+      const m = new THREE.Mesh(geo, names[k]);
       m.name = 'b-' + k;
-      m.castShadow = (k !== 'drive');
-      m.receiveShadow = true;
+      m.castShadow = (k !== 'drive' && k !== 'winGlass');
+      m.receiveShadow = (k !== 'winGlass');
       bgroup.add(m);
     }
   }

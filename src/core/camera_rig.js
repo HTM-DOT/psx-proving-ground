@@ -113,9 +113,10 @@ export function clipInteriorSegment(pivX, pivY, pivZ, tgtX, tgtY, tgtZ, cols, cM
 }
 
 /**
- * PROP-089: Pull-in camera collision & strict room-bounds clamp for interiors.
+ * PROP-089 / A23 / P77: Pull-in camera collision & strict room-bounds clamp for interiors.
  * Runs a 5-ray narrow sphere-cast against all interior walls & partitions and clamps
- * strictly inside the room box so the camera never clips into the void.
+ * strictly inside the room box (half-extents) so the camera never clips into the void.
+ * Supports both pocket interiors and seamless world-space interiors (`interior.worldSpace`).
  * Mutates `camPos` in place (zero allocations) and returns true if clipped.
  */
 export function clipInteriorCamera(pivX, pivY, pivZ, camPos, interior, camYaw = 0) {
@@ -142,15 +143,33 @@ export function clipInteriorCamera(pivX, pivY, pivZ, camPos, interior, camYaw = 
     camPos.z = pivZ + (camPos.z - pivZ) * safeT;
   }
 
-  // 2. Strict room-bounds clamp in interior local space (narrower 0.22 m wall margin)
-  if (interior.centre && interior.size) {
-    const ox = interior.centre.x, oz = interior.centre.z;
+  // 2. Strict room-bounds clamp in interior local space using true half-extents (A23/P77)
+  const hasOrigin = !!(interior.centre || (Number.isFinite(interior.cx) && Number.isFinite(interior.cz)));
+  if (hasOrigin && interior.size) {
+    const ox = interior.centre ? interior.centre.x : interior.cx;
+    const oz = interior.centre ? interior.centre.z : interior.cz;
     const cs = Math.cos(interior.yaw || 0), sn = Math.sin(interior.yaw || 0);
-    const pad = 0.22;
-    const maxX = Math.max(0.35, (interior.size.W || 3.2) - pad);
-    const maxZ = Math.max(0.35, (interior.size.D || 3.2) - pad);
-    const minY = (interior.floorY || 0) + 0.42;
-    const maxY = (interior.floorY || 0) + (interior.size.H || 3.0) - pad;
+    const pad = 0.28;
+    const maxX = Math.max(0.35, (interior.size.W || 3.2) * 0.5 - pad);
+    const maxZ = Math.max(0.35, (interior.size.D || 3.2) * 0.5 - pad);
+    // For world-space seamless interiors, resolve floorY from world coordinates (cx, cy, cz)
+    // and guard against snapping to pocket depth Y = -400.
+    let floorY;
+    if (interior.worldSpace) {
+      if (Number.isFinite(interior.cy)) {
+        floorY = interior.cy;
+      } else if (interior.centre && Number.isFinite(interior.centre.y)) {
+        floorY = interior.centre.y;
+      } else if (Number.isFinite(interior.floorY) && interior.floorY > -200) {
+        floorY = interior.floorY;
+      } else {
+        floorY = pivY - 1.55;
+      }
+    } else {
+      floorY = Number.isFinite(interior.floorY) ? interior.floorY : 0;
+    }
+    const minY = floorY + 0.42;
+    const maxY = floorY + (interior.size.H || 3.0) - pad;
     const dx = camPos.x - ox, dz = camPos.z - oz;
     const rawLx = dx * cs - dz * sn;
     const rawLz = dx * sn + dz * cs;
@@ -168,15 +187,45 @@ export function clipInteriorCamera(pivX, pivY, pivZ, camPos, interior, camYaw = 
 }
 
 /**
- * PROP-94 / PROP-089: Unified world camera clipper delegating to resolveCameraCollision
+ * PROP-94 / PROP-089 / A23 / P77: Unified world camera clipper delegating to resolveCameraCollision
  * (5-point terrain slope clearance + Segment-vs-OBB occlusion, zero allocations).
- * When `interior` is provided, enforces tight interior wall/partition pull-in clamp.
+ * When `interior` is provided, enforces tight interior wall/partition pull-in clamp
+ * and propagates the real `camYaw` so the 5 lateral occlusion rays follow the player's facing direction.
+ * For `interior.worldSpace` seamless walk-in interiors, clips against world wall OBBs and interior-local
+ * bounds without snapping to pocket depth Y = -400.
  * Returns true if the camera position was pulled in or lifted by collision.
  */
-export function clipCameraToWorld(px, py, pz, camPos, track, skipCarLift, interior) {
+export function clipCameraToWorld(px, py, pz, camPos, track, skipCarLift, interior, camYaw) {
   if (!camPos) return false;
   if (interior) {
-    return clipInteriorCamera(px, py, pz, camPos, interior, 0);
+    let resolvedYaw = 0;
+    if (typeof camYaw === 'number' && Number.isFinite(camYaw)) {
+      resolvedYaw = camYaw;
+    } else {
+      const dxYaw = camPos.x - px, dzYaw = camPos.z - pz;
+      if (dxYaw * dxYaw + dzYaw * dzYaw > 1e-6) {
+        resolvedYaw = Math.atan2(dxYaw, dzYaw);
+      }
+    }
+    if (interior.worldSpace) {
+      const origX = camPos.x, origY = camPos.y, origZ = camPos.z;
+      let clipped = false;
+      if (track) {
+        _focusScratch.x = px;
+        _focusScratch.y = py;
+        _focusScratch.z = pz;
+        _optsScratch.minClearance = 0.45;
+        _optsScratch.pad = 0.28;
+        _optsScratch.keepOut = 0;
+        resolveCameraCollision(_focusScratch, camPos, track, _optsScratch);
+      }
+      if ((interior.colliders && interior.colliders.length) || interior.size) {
+        clipped = clipInteriorCamera(px, py, pz, camPos, interior, resolvedYaw);
+      }
+      const dx = camPos.x - origX, dy = camPos.y - origY, dz = camPos.z - origZ;
+      return clipped || (dx * dx + dy * dy + dz * dz) > 1e-4;
+    }
+    return clipInteriorCamera(px, py, pz, camPos, interior, resolvedYaw);
   }
   const origX = camPos.x, origY = camPos.y, origZ = camPos.z;
   _focusScratch.x = px;

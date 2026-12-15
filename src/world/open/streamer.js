@@ -1,6 +1,7 @@
 import { buildChunk, disposeChunk, beginChunkFade, setChunkFade, finishChunkFade } from './chunk_mesh.js';
 import { streetscape, PROP_SIZE } from './streetscape.js';
 import { ROAD_LIFT } from './bucket.js';
+import { isEnterableBuilding, buildPerimeterWallOBBs } from './lots.js';
 
 // Streams open-world chunks around the player across 3 LOD rings (LOD0 / LOD1 / LOD2)
 // with asymmetric 16 m hysteresis, frustum-prioritized strict <= 3.0 ms frame budgeting,
@@ -24,13 +25,14 @@ const DEFAULT_SHADOW_FRUSTUM_RADIUS = 140;
 const DEFAULT_MAX_SHADOW_THROW = 60;
 const SHADOW_HYSTERESIS = 24;
 const LOD_HYSTERESIS = 16;     // A32: 16 m hysteresis band between LOD downgrade & upgrade
-const MAX_FRAME_BUDGET_MS = 3.0; // A38: strict <= 3.0 ms per-frame build budget
+const MAX_FRAME_BUDGET_MS = 2.5; // A33 / P59: strict <= 2.5 ms per-frame main-thread build budget
 const COLLIDER_CACHE_MAX = 128;
 const FADE_DURATION_MS = 180;  // A41: 180 ms Bayer dither fade-in / cross-fade
-const MAX_FADING_OUT = 2;      // A41: cap fadingOut to max 2 chunks (evict oldest immediately)
+const MAX_FADING_OUT = 8;      // A34 / P62: allow up to 8 concurrent fading chunks so fast turns never pop
 const LOOKAHEAD_SEC = 2.5;
 const LOOKAHEAD_MAX_M = 180;
 const ADAPT_HYSTERESIS_MS = 3000;
+const ADAPT_COOLDOWN_MS = 2500; // A34 / P63: >= 2.0 s cooldown after any lodAdaptTier transition
 
 /** PROP-096: Packed integer chunk key (eliminates string template allocation in hot Maps/Sets). */
 export function chunkKey(cx, cz) {
@@ -113,15 +115,17 @@ export function createStreamer(region, parent, mats, opts = {}) {
   const lod1 = opts.lod1Radius || 640;
   const lod2 = opts.lod2Radius || Math.max(lod1 + 256, 1280);
   const perUpdate = opts.buildsPerUpdate || 4;
-  const steadyBudgetMs = Math.min(MAX_FRAME_BUDGET_MS, Math.max(1.0, opts.budgetMs || 3.0));
+  const steadyBudgetMs = Math.min(MAX_FRAME_BUDGET_MS, Math.max(1.0, opts.budgetMs || MAX_FRAME_BUDGET_MS));
   const rendererRef = opts.renderer || null;
 
-  // A38 / A41: Adaptive LoD driven by clamped frameWorkMs (or frame dt fallback) with 3 s hysteresis
+  // A34 / P63: Adaptive LoD with deadband (14.0..18.5 ms) + 3.0 s hysteresis + >= 2.5 s cooldown
   let emaFrameMs = 12.0;
   let lastFrameNow = 0;
   let highLoadMs = 0;
   let lowLoadMs = 0;
+  let lastAdaptSwitchMs = -1e9;
   let lodAdaptTier = 0; // 0 = full, 1 = throttled
+  let loadedVersion = 0;
   let effLod0 = lod0;
   let effLod1 = lod1;
   let effLod2 = lod2;
@@ -161,9 +165,14 @@ export function createStreamer(region, parent, mats, opts = {}) {
     return { cx, cz, cy, hy, hx, hz, yaw: y, cosYaw: Math.cos(y), sinYaw: Math.sin(y), solid, label };
   }
 
-  function appendBuildingColliders(b, ground, out) {
-    const base = ground - 2, top = ground + b.h + (b.kind === 'silo' ? 3 : 0);
-    out.push(makeCollider(b.x, b.z, (base + top) / 2, (top - base) / 2, b.hx, b.hz, -b.yaw, true, b.kind));
+  function appendBuildingColliders(b, ground, out, doorU = 0) {
+    if (isEnterableBuilding(b)) {
+      const walls = buildPerimeterWallOBBs(b, ground, doorU);
+      for (let wi = 0; wi < walls.length; wi++) out.push(walls[wi]);
+    } else {
+      const base = ground - 2, top = ground + b.h + (b.kind === 'silo' ? 3 : 0);
+      out.push(makeCollider(b.x, b.z, (base + top) / 2, (top - base) / 2, b.hx, b.hz, -b.yaw, true, b.kind));
+    }
     if (b.kind === 'station') {
       const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
       const cxS = b.x + c * (b.hx + 5), czS = b.z + s * (b.hx + 5);
@@ -230,9 +239,22 @@ export function createStreamer(region, parent, mats, opts = {}) {
       const trees = [];
       const c = region.lots.get(cx, cz);
       if (c) {
+        let doorsByBldg = null;
+        if (hasStreetscape) {
+          if (!streetscapeCache) streetscapeCache = streetscape(region);
+          const sc = streetscapeCache.chunk(cx, cz);
+          if (sc && sc.doors && sc.doors.length) {
+            doorsByBldg = new Map();
+            for (let di = 0; di < sc.doors.length; di++) {
+              const d = sc.doors[di];
+              if (d.building) doorsByBldg.set(d.building, d.u || 0);
+            }
+          }
+        }
         for (let i = 0; i < c.buildings.length; i++) {
           const b = c.buildings[i];
-          appendBuildingColliders(b, H(b.x, b.z), macro);
+          const doorU = doorsByBldg && doorsByBldg.has(b) ? doorsByBldg.get(b) : 0;
+          appendBuildingColliders(b, H(b.x, b.z), macro, doorU);
         }
         for (let i = 0; i < c.props.length; i++) {
           const p = c.props[i];
@@ -464,26 +486,31 @@ export function createStreamer(region, parent, mats, opts = {}) {
         ? Math.min(100, Math.max(1, frameWorkMs))
         : dtMs;
       emaFrameMs = emaFrameMs * 0.9 + loadSample * 0.1;
-      if (emaFrameMs > 18.0) {
+      const cooldownReady = (frameStart - lastAdaptSwitchMs) >= ADAPT_COOLDOWN_MS;
+      if (emaFrameMs > 18.5) {
         highLoadMs += dtMs;
         lowLoadMs = 0;
-        if (lodAdaptTier === 0 && highLoadMs >= ADAPT_HYSTERESIS_MS) {
+        if (lodAdaptTier === 0 && cooldownReady && highLoadMs >= ADAPT_HYSTERESIS_MS) {
           lodAdaptTier = 1;
+          lastAdaptSwitchMs = frameStart;
+          highLoadMs = 0;
           effLod0 = Math.max(160, Math.round(lod0 * 0.78));
           effLod1 = Math.max(360, Math.round(lod1 * 0.80));
           effLod2 = Math.max(effLod1 + SIZE, Math.round(lod2 * 0.85));
           effPerUpdate = Math.max(1, Math.min(2, perUpdate - 1));
-          effSteadyBudgetMs = Math.min(steadyBudgetMs, 2.2);
+          effSteadyBudgetMs = Math.min(steadyBudgetMs, 2.0);
           radiiState.lod0 = effLod0;
           radiiState.lod1 = effLod1;
           radiiState.lod2 = effLod2;
           radiiState.guaranteedEdge = effLod2 - SIZE;
         }
-      } else if (emaFrameMs < 14.5) {
+      } else if (emaFrameMs < 14.0) {
         lowLoadMs += dtMs;
         highLoadMs = 0;
-        if (lodAdaptTier === 1 && lowLoadMs >= ADAPT_HYSTERESIS_MS) {
+        if (lodAdaptTier === 1 && cooldownReady && lowLoadMs >= ADAPT_HYSTERESIS_MS) {
           lodAdaptTier = 0;
+          lastAdaptSwitchMs = frameStart;
+          lowLoadMs = 0;
           effLod0 = lod0;
           effLod1 = lod1;
           effLod2 = lod2;
@@ -584,7 +611,10 @@ export function createStreamer(region, parent, mats, opts = {}) {
       evictGroup(v.group);
       dropKeys.push(k);
     }
-    for (let i = 0; i < dropKeys.length; i++) loaded.delete(dropKeys[i]);
+    if (dropKeys.length > 0) {
+      for (let i = 0; i < dropKeys.length; i++) loaded.delete(dropKeys[i]);
+      loadedVersion++;
+    }
 
     todo.length = 0;
     let hasNearMissing = false;
@@ -597,8 +627,8 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
     if (todo.length > 1) todo.sort(cmpTodoScore);
 
-    // A38: Strict <= 3.0 ms per-frame build budget, max 1 LOD0 build per frame during motion
-    const budgetMs = hasNearMissing ? Math.min(MAX_FRAME_BUDGET_MS, Math.max(effSteadyBudgetMs, 3.0)) : effSteadyBudgetMs;
+    // A33 / P59: Strict <= 2.5 ms per-frame main-thread build budget, max 1 LOD0 build per frame during motion
+    const budgetMs = hasNearMissing ? MAX_FRAME_BUDGET_MS : effSteadyBudgetMs;
     const maxBuilds = Math.min(todo.length, effPerUpdate);
     let built = 0;
     let lod0Built = 0;
@@ -628,6 +658,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
       }
       parent.add(group);
       loaded.set(w.key, { cx: w.cx, cz: w.cz, lod: w.lod, group, shadowCasters, lod1Receivers, casting: true, fadeStartMs });
+      loadedVersion++;
       built++;
       if (w.lod === 0) lod0Built++;
     }
@@ -680,6 +711,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
         collectShadowLists(group, 0, shadowCasters, lod1Receivers);
         parent.add(group);
         loaded.set(k, { cx, cz, lod: 0, group, shadowCasters, lod1Receivers, casting: true, fadeStartMs: -1 });
+        loadedVersion++;
       }
     }
     update(x, z, heading);
@@ -738,6 +770,15 @@ export function createStreamer(region, parent, mats, opts = {}) {
     loadedCount: () => loaded.size,
     get chunkCount() { return loaded.size; },
     getStreamStats,
+    getEffectiveLod0Radius: () => effLod0,
+    getEffectiveLod1Radius: () => effLod1,
+    getEffectiveLod2Radius: () => effLod2,
+    isChunkLoadedAtLod: (cx, cz, maxLod = 0) => {
+      const v = loaded.get(chunkKey(cx, cz));
+      return Boolean(v && v.lod <= maxLod);
+    },
+    getLoadedChunks: () => loaded,
+    getLoadedVersion: () => loadedVersion,
     radii: radiiState,
     dispose,
   };

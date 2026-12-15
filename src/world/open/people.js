@@ -348,6 +348,71 @@ export function routeAt(route, s, out) {
   return res;
 }
 
+/**
+ * A07 / P11: Collect ALL crosswalk segments at an intersection starting from `fromIdx`
+ * (covering multi-leg / consecutive crossings at the same junction, not just the first segment).
+ * Writes segment end-point indices into `outIndices` (zero-alloc) and returns count.
+ */
+export function crosswalkSegmentsAt(route, fromIdx, outIndices) {
+  outIndices.length = 0;
+  if (!route || !route.pts || fromIdx < 1 || fromIdx >= route.pts.length) return 0;
+  const pts = route.pts;
+  if (!pts[fromIdx] || !pts[fromIdx].cross) return 0;
+  const anchorNode = pts[fromIdx].nodeId != null ? pts[fromIdx].nodeId : -1;
+  // Walk backward to the very first cross segment of this intersection
+  let start = fromIdx;
+  while (start > 1 && pts[start - 1] && pts[start - 1].cross) {
+    const prevNode = pts[start - 1].nodeId != null ? pts[start - 1].nodeId : -1;
+    if (anchorNode >= 0 && prevNode >= 0 && prevNode !== anchorNode) break;
+    start--;
+  }
+  // Walk forward across all cross segments (including corner-bridged multi-leg crossings at same nodeId)
+  for (let i = start; i < pts.length; i++) {
+    const pt = pts[i];
+    if (!pt) break;
+    if (pt.cross) {
+      if (anchorNode >= 0 && pt.nodeId >= 0 && pt.nodeId !== anchorNode) break;
+      outIndices.push(i);
+    } else if (i > start) {
+      // Allow bridging a single short corner waypoint (< 6 m) inside the same intersection
+      const next = pts[i + 1];
+      if (next && next.cross && (anchorNode < 0 || next.nodeId === anchorNode)) {
+        const d = Math.hypot(pt.x - pts[i - 1].x, pt.z - pts[i - 1].z);
+        if (d < 6.0) continue;
+      }
+      break;
+    }
+  }
+  return outIndices.length;
+}
+
+/**
+ * A09 / P17: Canonical bench & cafeTable seating slots with guaranteed >= 0.75 m spacing.
+ */
+export const MIN_SEAT_SPACING = 0.75;
+export function seatSlotsForPlace(place) {
+  if (!place) return [];
+  const px = Math.round(place.x * 10);
+  const pz = Math.round(place.z * 10);
+  const y = place.face || 0;
+  const c = Math.cos(y), s = Math.sin(y);
+  if (place.spot === 'bench') {
+    // Two bench slots spaced 0.88 m apart (>= 0.75 m)
+    return [
+      { key: 'b:' + px + ',' + pz + ':0', x: place.x + c * (-0.44) + s * 0.62, z: place.z + s * (-0.44) - c * 0.62, yaw: Math.PI - y, sit: 1 },
+      { key: 'b:' + px + ',' + pz + ':1', x: place.x + c * 0.44 + s * 0.62, z: place.z + s * 0.44 - c * 0.62, yaw: Math.PI - y, sit: 1 },
+    ];
+  }
+  if (place.spot === 'cafeTable') {
+    // Two opposite cafe chairs spaced 1.12 m apart (>= 0.75 m)
+    return [
+      { key: 'c:' + px + ',' + pz + ':0', x: place.x - c * 0.56, z: place.z - s * 0.56, yaw: Math.atan2(c, s), sit: 1 },
+      { key: 'c:' + px + ',' + pz + ':1', x: place.x + c * 0.56, z: place.z + s * 0.56, yaw: Math.atan2(-c, -s), sit: 1 },
+    ];
+  }
+  return [];
+}
+
 // ---- places ---------------------------------------------------------------------------------
 
 const cities = new WeakMap();

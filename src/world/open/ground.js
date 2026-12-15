@@ -1,19 +1,119 @@
 import { makeCurbQuery, CURB } from './streetscape.js';
 import { ROAD_LIFT } from './bucket.js';
 
-/** PROP-070: Strictly distinct monotonic road layer heights (0.05..0.225 m, 25 mm steps). */
-export const ROAD_LAYER_LIFT = {
-  dirt: 0.05,
-  rural: 0.075,
-  street: 0.10,
-  avenue: 0.125,
-  ring: 0.15,
-  highway: 0.175,
-  junction: 0.20,
-  crossings: 0.225,
-};
+/** A26 / P47: Single authoritative road & streetscape layer lift hierarchy (CROSSWALK 0.088 < SIDEWALK 0.200). */
+export const ROAD_LAYER_LIFT = Object.freeze({
+  CURB_BASE: 0.050,
+  ASPHALT: 0.055,
+  ROAD_MARKING: 0.072,
+  CROSSWALK: 0.088,
+  STREETLIGHT_POOL: 0.095,
+  DRIVEWAY: 0.115,
+  SIDEWALK: 0.200,
+  GARDEN_PATH: 0.218,
+  // Per-road-class & legacy lowercase aliases (strictly below SIDEWALK 0.200, crossings === CROSSWALK 0.088)
+  dirt: 0.045,
+  rural: 0.055,
+  street: 0.055,
+  avenue: 0.062,
+  ring: 0.068,
+  highway: 0.072,
+  junction: 0.080,
+  crossings: 0.088,
+});
 const roadLiftFor = (kind) => (kind && ROAD_LAYER_LIFT[kind] != null ? ROAD_LAYER_LIFT[kind] : ROAD_LIFT);
 const CURB_CHAMFER = 0.22; // PROP-051: 22 cm chamfered curb ramp width
+const INTERIOR_DOOR_RAMP = 0.30; // A20 / P42: 0.3 m smooth ramp at walk-in building doorway thresholds
+
+// A20 / P42: Registered walk-in building interior floor pads (zero-allocation query)
+const _interiorFloorPads = [];
+let _interiorPadVersion = 0;
+
+/**
+ * Registers a walk-in building interior floor pad so groundAt(x, z) returns the exact
+ * interior threshold/floor height with a smooth 0.3 m doorway threshold ramp.
+ * Accepts { cx, cz, hx, hz, yFloor, yaw?, rampWidth? } or AABB { minX, maxX, minZ, maxZ, yFloor }.
+ */
+export function registerInteriorFloorPad(box) {
+  if (!box) return null;
+  let cx, cz, hx, hz;
+  if (Number.isFinite(box.minX) && Number.isFinite(box.maxX)) {
+    cx = (box.minX + box.maxX) * 0.5;
+    hx = Math.abs(box.maxX - box.minX) * 0.5;
+  } else {
+    cx = Number.isFinite(box.cx) ? box.cx : (Number.isFinite(box.x) ? box.x : 0);
+    hx = Math.abs(Number.isFinite(box.hx) ? box.hx : ((Number.isFinite(box.width) ? box.width : 0) * 0.5));
+  }
+  if (Number.isFinite(box.minZ) && Number.isFinite(box.maxZ)) {
+    cz = (box.minZ + box.maxZ) * 0.5;
+    hz = Math.abs(box.maxZ - box.minZ) * 0.5;
+  } else {
+    cz = Number.isFinite(box.cz) ? box.cz : (Number.isFinite(box.z) ? box.z : 0);
+    hz = Math.abs(Number.isFinite(box.hz) ? box.hz : ((Number.isFinite(box.depth) ? box.depth : 0) * 0.5));
+  }
+  const yFloor = Number.isFinite(box.yFloor)
+    ? box.yFloor
+    : (Number.isFinite(box.floorY) ? box.floorY : (Number.isFinite(box.y) ? box.y : (Number.isFinite(box.height) ? box.height : 0)));
+  const yaw = Number.isFinite(box.yaw) ? box.yaw : 0;
+  const ramp = Number.isFinite(box.rampWidth) && box.rampWidth > 0 ? box.rampWidth : INTERIOR_DOOR_RAMP;
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const pad = {
+    cx, cz, hx, hz, yFloor, yaw, cos, sin, ramp,
+    boundR: Math.hypot(hx + ramp, hz + ramp),
+  };
+  _interiorFloorPads.push(pad);
+  _interiorPadVersion++;
+  return pad;
+}
+
+/** Clears all registered walk-in building interior floor pads. */
+export function clearInteriorFloorPads() {
+  if (_interiorFloorPads.length > 0) {
+    _interiorFloorPads.length = 0;
+    _interiorPadVersion++;
+  }
+}
+
+/**
+ * Evaluates registered interior floor pads at (x, z) given exterior ground height outerY.
+ * Returns NaN if outside all pads + their 0.3 m doorway threshold ramps.
+ */
+function sampleInteriorFloorAt(x, z, outerY) {
+  const n = _interiorFloorPads.length;
+  if (n === 0) return NaN;
+  let bestY = -Infinity;
+  let matched = false;
+  for (let i = 0; i < n; i++) {
+    const p = _interiorFloorPads[i];
+    const dx = x - p.cx;
+    const dz = z - p.cz;
+    if (dx > p.boundR || dx < -p.boundR || dz > p.boundR || dz < -p.boundR) continue;
+    const lx = p.yaw !== 0 ? (dx * p.cos + dz * p.sin) : dx;
+    const lz = p.yaw !== 0 ? (-dx * p.sin + dz * p.cos) : dz;
+    const ox = Math.abs(lx) - p.hx;
+    const oz = Math.abs(lz) - p.hz;
+    if (ox <= 0 && oz <= 0) {
+      if (!matched || p.yFloor > bestY) {
+        bestY = p.yFloor;
+        matched = true;
+      }
+    } else if (ox < p.ramp && oz < p.ramp) {
+      const ex = ox > 0 ? ox : 0;
+      const ez = oz > 0 ? oz : 0;
+      const distOut = Math.sqrt(ex * ex + ez * ez);
+      if (distOut < p.ramp) {
+        const t = 1 - smooth(distOut / p.ramp);
+        const y = outerY + (p.yFloor - outerY) * t;
+        if (!matched || y > bestY) {
+          bestY = y;
+          matched = true;
+        }
+      }
+    }
+  }
+  return matched ? bestY : NaN;
+}
 
 // Ground queries for the open world: terrain bent to the roads, house porches, surface type and grip.
 
@@ -174,7 +274,7 @@ export function makeGround(terrain, roads, lots) {
   }
 
   function chamferedCurbLift(roadLift, curb, distIn) {
-    const sidewalkTop = ROAD_LIFT + CURB;
+    const sidewalkTop = ROAD_LAYER_LIFT.SIDEWALK;
     const rawFrac = Math.min(1, curb / CURB);
     const ramp = distIn < CURB_CHAMFER ? Math.min(rawFrac, smooth(distIn / CURB_CHAMFER)) : rawFrac;
     return roadLift + (sidewalkTop - roadLift) * ramp;
@@ -184,16 +284,26 @@ export function makeGround(terrain, roads, lots) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
     const h = rW > 0 ? base + (rY - base) * rW : base;
-    if (rSeg && rD <= rSeg.hw) return h + roadLiftFor(rSeg.kind);
-    const porchY = porchAbsHeightAt(x, z);
-    if (Number.isFinite(porchY)) return porchY;
-    if (!rSeg) return h;
-    const roadLift = roadLiftFor(rSeg.kind);
-    const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
-    const shoulder = rD - rSeg.hw;
-    if (curb > 0) return h + chamferedCurbLift(roadLift, curb, shoulder);
-    if (shoulder < 0.35) return h + roadLift * (1 - smooth(shoulder / 0.35));
-    return h;
+    let outY = h;
+    if (rSeg && rD <= rSeg.hw) {
+      outY = h + roadLiftFor(rSeg.kind);
+    } else {
+      const porchY = porchAbsHeightAt(x, z);
+      if (Number.isFinite(porchY)) {
+        outY = porchY;
+      } else if (rSeg) {
+        const roadLift = roadLiftFor(rSeg.kind);
+        const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
+        const shoulder = rD - rSeg.hw;
+        if (curb > 0) outY = h + chamferedCurbLift(roadLift, curb, shoulder);
+        else if (shoulder < 0.35) outY = h + roadLift * (1 - smooth(shoulder / 0.35));
+      }
+    }
+    if (_interiorFloorPads.length > 0) {
+      const intY = sampleInteriorFloorAt(x, z, outY);
+      if (Number.isFinite(intY)) return intY;
+    }
+    return outY;
   }
 
   const _groundScratch = { height: 0, normal: { x: 0, y: 1, z: 0 }, surface: 'dirt', grip: GRIP.dirt, inRoad: false };
@@ -205,8 +315,13 @@ export function makeGround(terrain, roads, lots) {
     { x: NaN, z: NaN, height: 0, nx: 0, ny: 1, nz: 0, surface: 'dirt', grip: GRIP.dirt, inRoad: false },
   ];
   let _giCachePtr = 0;
+  let _giPadVersion = _interiorPadVersion;
 
   function getGroundInfo(x, z, out) {
+    if (_giPadVersion !== _interiorPadVersion) {
+      _giPadVersion = _interiorPadVersion;
+      for (let i = 0; i < 4; i++) _giCache[i].x = NaN;
+    }
     for (let i = 0; i < 4; i++) {
       const c = _giCache[i];
       if (Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
@@ -257,6 +372,14 @@ export function makeGround(terrain, roads, lots) {
       }
       height = hBase + lift;
     }
+    if (_interiorFloorPads.length > 0) {
+      const intY = sampleInteriorFloorAt(x, z, height);
+      if (Number.isFinite(intY)) {
+        height = intY;
+        surface = 'concrete';
+        nearRoadOrCurb = true;
+      }
+    }
     // Use tighter 0.30 m stencil near curbs/shoulders/porches so the slope reflects in the normal
     const e = nearRoadOrCurb ? 0.30 : 0.5;
     const sampleFn = nearRoadOrCurb ? sampleSurfaceHeight : sampleHeight;
@@ -296,5 +419,19 @@ export function makeGround(terrain, roads, lots) {
     return best;
   }
 
-  return { sampleHeight, sampleSurface, sampleSurfaceNormal: (x, z, out) => sampleSurfaceNormal(sampleHeight, x, z, out), getGroundInfo, nearestRoadPoint, curbAt, porchLiftAt, porchAbsHeightAt, roadWeightAt };
+  return {
+    sampleHeight,
+    sampleSurfaceHeight,
+    groundAt: sampleSurfaceHeight,
+    sampleSurface,
+    sampleSurfaceNormal: (x, z, out) => sampleSurfaceNormal(sampleHeight, x, z, out),
+    getGroundInfo,
+    nearestRoadPoint,
+    curbAt,
+    porchLiftAt,
+    porchAbsHeightAt,
+    roadWeightAt,
+    registerInteriorFloorPad,
+    clearInteriorFloorPads,
+  };
 }

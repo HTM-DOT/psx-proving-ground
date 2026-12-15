@@ -1,7 +1,14 @@
 /**
- * PROP-96: Zero-allocation frame scratch pools & hoisted hot-path helpers
- * extracted from main.js frame() so the 60 Hz simulation loop allocates 0 objects/frame.
+ * PROP-96 / A45 / P90:
+ * 1. Zero-allocation frame scratch pools & hoisted hot-path helpers.
+ * 2. Fixed-Timestep Accumulator loop (FIXED_DT = 1/60, MAX_SUBSTEPS = 3, clamped rawDt <= 0.1s)
+ *    with backward compatibility for single-callback tick(dt) callers.
  */
+
+export const FIXED_DT = 1 / 60;
+export const MAX_SUBSTEPS = 3;
+export const MAX_FRAME_DT = 0.1;
+
 export function createFrameScratch() {
   const pedWheelPool = [];
   const pedWheels = [];
@@ -75,5 +82,102 @@ export function createFrameScratch() {
     pushPedWheel,
     resetFootBumps,
     pushFootBump
+  };
+}
+
+/**
+ * A45 / P90: Fixed-Timestep Accumulator game loop.
+ *
+ * Accepts either:
+ *   - `{ beforeFrame?(rawDt), stepFixed(fixedDt), render?(alpha, rawDt) }`
+ *   - a single `tick(dt)` function (backward-compatible mode: runs `tick(FIXED_DT)` inside accumulator)
+ *
+ * If `beforeFrame(rawDt)` returns `false`, fixed simulation & render are skipped for that frame
+ * (useful when photo mode or replay mode handles its own frame).
+ */
+export function createFixedTimestepLoop(config) {
+  const isFn = typeof config === 'function';
+  const beforeFrame = (!isFn && config && typeof config.beforeFrame === 'function') ? config.beforeFrame : null;
+  const stepFixed = isFn ? config : (config && typeof config.stepFixed === 'function' ? config.stepFixed : null);
+  const render = (!isFn && config && typeof config.render === 'function') ? config.render : null;
+  const fixedDt = (!isFn && config && Number.isFinite(config.fixedDt) && config.fixedDt > 0) ? config.fixedDt : FIXED_DT;
+  const maxSubsteps = (!isFn && config && Number.isFinite(config.maxSubsteps) && config.maxSubsteps >= 1)
+    ? Math.floor(config.maxSubsteps)
+    : MAX_SUBSTEPS;
+  const maxFrameDt = (!isFn && config && Number.isFinite(config.maxFrameDt) && config.maxFrameDt > 0)
+    ? config.maxFrameDt
+    : MAX_FRAME_DT;
+
+  let accumulator = 0;
+  let lastTs = 0;
+  let running = false;
+  let rafId = 0;
+
+  function onFrame(now) {
+    if (!running) return;
+    rafId = requestAnimationFrame(onFrame);
+
+    let rawDt = fixedDt;
+    if (lastTs > 0 && Number.isFinite(now)) {
+      rawDt = (now - lastTs) * 0.001;
+    }
+    lastTs = Number.isFinite(now) ? now : (performance.now ? performance.now() : 0);
+    if (!Number.isFinite(rawDt) || rawDt < 0) rawDt = 0;
+    if (rawDt > maxFrameDt) rawDt = maxFrameDt;
+
+    if (beforeFrame && beforeFrame(rawDt) === false) {
+      accumulator = 0;
+      return;
+    }
+
+    accumulator += rawDt;
+    let steps = 0;
+    while (accumulator >= fixedDt && steps < maxSubsteps) {
+      if (stepFixed) stepFixed(fixedDt);
+      accumulator -= fixedDt;
+      steps++;
+    }
+    // Spiral-of-death guard: shed excess backlog if tab lagged behind maxSubsteps
+    if (accumulator >= fixedDt) {
+      accumulator = accumulator % fixedDt;
+    }
+
+    if (render) {
+      render(accumulator / fixedDt, rawDt);
+    }
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    lastTs = 0;
+    accumulator = 0;
+    rafId = requestAnimationFrame(onFrame);
+  }
+
+  function stop() {
+    running = false;
+    if (rafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = 0;
+  }
+
+  function reset() {
+    accumulator = 0;
+    lastTs = 0;
+  }
+
+  function isRunning() {
+    return running;
+  }
+
+  return {
+    start,
+    stop,
+    reset,
+    isRunning,
+    FIXED_DT: fixedDt,
+    MAX_SUBSTEPS: maxSubsteps
   };
 }

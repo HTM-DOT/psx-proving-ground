@@ -138,6 +138,7 @@ export function createOnFoot() {
     down: 0, // seconds left lying on the ground after a car hit or moving-car roll
     downYaw: 0,
     lastHit: 0,
+    lastHitCooldown: 0,
     lastSafeX: 0,
     lastSafeZ: 0,
     hp: 100,
@@ -188,6 +189,18 @@ export function createOnFoot() {
   const _ptScratch = { x: 0, z: 0 };
   const _enterResult = { car: null, doorX: 0, doorZ: 0, dist: Infinity, isPlayerCar: false, side: -1 };
   const _mantleCand = { found: false, endX: 0, endY: 0, endZ: 0, ledgeH: 0 };
+  const _exitTries = [
+    [0, 0], [0, 0], [0, 0], [0, 0],
+    [0, 0], [0, 0], [0, 0], [0, 0],
+  ];
+  const _exitSpot = { x: 0, z: 0, lat: 0, lon: 0 };
+  const _standCandidates = [
+    [0, 0], [0, 0], [0, 0], [0, 0], [0, 0],
+  ];
+  const _doorAnchorScratch = { x: 0, z: 0, dist: 0, side: -1 };
+  let _roofCarRef = null;
+  let _roofPrevVx = 0;
+  let _roofPrevVz = 0;
   let _lastTrack = null;
   let _lastCars = null;
 
@@ -272,7 +285,7 @@ export function createOnFoot() {
 
     for (let i = 0; i < cols.length; i++) {
       const c = cols[i];
-      if (!c || !c.solid) continue;
+      if (!c || c.solid === false) continue;
       if (c.noMantle || c.label === 'roof_parapet') continue;
       if (c.label === 'wall' && (c.hy || 0) > 1.0) continue;
       const top = c.cy + c.hy;
@@ -299,7 +312,7 @@ export function createOnFoot() {
       let hasSupport = false;
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i];
-        if (!c || !c.solid || c === bestCollider) continue;
+        if (!c || c.solid === false || c === bestCollider) continue;
         const cTop = c.cy + c.hy;
         if (bestTop - cTop <= 2.5 && cTop <= bestTop + 0.15 && pointInOBB(endX, endZ, c, R * 0.5)) {
           hasSupport = true;
@@ -313,7 +326,7 @@ export function createOnFoot() {
     // Verify headroom & no tall wall blocking the landing spot
     for (let i = 0; i < cols.length; i++) {
       const c = cols[i];
-      if (!c || !c.solid || c === bestCollider) continue;
+      if (!c || c.solid === false || c === bestCollider) continue;
       const top = c.cy + c.hy;
       const bot = c.cy - c.hy;
       if (top <= endY + 0.15 || bot >= endY + PLAYER_H) continue;
@@ -334,17 +347,23 @@ export function createOnFoot() {
     const hw = (sim.spec && sim.spec.halfWidth) || 0.9, hl = (sim.spec && sim.spec.halfLength) || 2.2;
     const carGi = sampleGround(track, sim.pos.x, sim.pos.z);
     const refY = Math.min(sim.pos.y, carGi.height);
-    const tries = [
-      [-(hw + 0.58), -0.18], [-(hw + 0.98), -0.18],
-      [hw + 0.58, -0.18], [hw + 0.98, -0.18],
-      [0, hl + 0.78], [0, -(hl + 0.78)],
-      [-(hw + 0.68), hl + 0.4], [hw + 0.68, hl + 0.4],
-    ];
+    _exitTries[0][0] = -(hw + 0.58); _exitTries[0][1] = -0.18;
+    _exitTries[1][0] = -(hw + 0.98); _exitTries[1][1] = -0.18;
+    _exitTries[2][0] = hw + 0.58;    _exitTries[2][1] = -0.18;
+    _exitTries[3][0] = hw + 0.98;    _exitTries[3][1] = -0.18;
+    _exitTries[4][0] = 0;            _exitTries[4][1] = hl + 0.78;
+    _exitTries[5][0] = 0;            _exitTries[5][1] = -(hl + 0.78);
+    _exitTries[6][0] = -(hw + 0.68); _exitTries[6][1] = hl + 0.4;
+    _exitTries[7][0] = hw + 0.68;    _exitTries[7][1] = hl + 0.4;
     let spot = null;
-    for (let i = 0; i < tries.length; i++) {
-      const lat = tries[i][0], lon = tries[i][1];
+    for (let i = 0; i < _exitTries.length; i++) {
+      const lat = _exitTries[i][0], lon = _exitTries[i][1];
       const x = sim.pos.x + rx * lat + fx * lon, z = sim.pos.z + rz * lat + fz * lon;
-      if (freeAt(track, x, z, refY, cars, props, sim.pos.x, sim.pos.z)) { spot = { x, z, lat, lon }; break; }
+      if (freeAt(track, x, z, refY, cars, props, sim.pos.x, sim.pos.z)) {
+        _exitSpot.x = x; _exitSpot.z = z; _exitSpot.lat = lat; _exitSpot.lon = lon;
+        spot = _exitSpot;
+        break;
+      }
     }
     if (!spot) return false;
     const gi = sampleGround(track, spot.x, spot.z);
@@ -409,7 +428,11 @@ export function createOnFoot() {
       bestD = d; bestX = dx; bestZ = dz; bestSide = s; found = true;
     }
     if (!found) return null;
-    return { x: bestX, z: bestZ, dist: bestD, side: bestSide };
+    _doorAnchorScratch.x = bestX;
+    _doorAnchorScratch.z = bestZ;
+    _doorAnchorScratch.dist = bestD;
+    _doorAnchorScratch.side = bestSide;
+    return _doorAnchorScratch;
   }
 
   /** PROP-64: Close enough (< 1.85 m) to a valid, unoccluded left/right door anchor of an upright, slow car? */
@@ -536,16 +559,14 @@ export function createOnFoot() {
     const fx = -Math.sin(st.seatYaw), fz = -Math.cos(st.seatYaw);
     const rx = Math.cos(st.seatYaw), rz = -Math.sin(st.seatYaw);
     // Candidate offsets: forward off bench, slightly further forward, side steps, in-place
-    const candidates = [
-      [fx * 0.42, fz * 0.42],
-      [fx * 0.68, fz * 0.68],
-      [rx * 0.55 + fx * 0.20, rz * 0.55 + fz * 0.20],
-      [-rx * 0.55 + fx * 0.20, -rz * 0.55 + fz * 0.20],
-      [0, 0],
-    ];
-    for (let i = 0; i < candidates.length; i++) {
-      const cx = st.seatX + candidates[i][0];
-      const cz = st.seatZ + candidates[i][1];
+    _standCandidates[0][0] = fx * 0.42; _standCandidates[0][1] = fz * 0.42;
+    _standCandidates[1][0] = fx * 0.68; _standCandidates[1][1] = fz * 0.68;
+    _standCandidates[2][0] = rx * 0.55 + fx * 0.20; _standCandidates[2][1] = rz * 0.55 + fz * 0.20;
+    _standCandidates[3][0] = -rx * 0.55 + fx * 0.20; _standCandidates[3][1] = -rz * 0.55 + fz * 0.20;
+    _standCandidates[4][0] = 0; _standCandidates[4][1] = 0;
+    for (let i = 0; i < _standCandidates.length; i++) {
+      const cx = st.seatX + _standCandidates[i][0];
+      const cz = st.seatZ + _standCandidates[i][1];
       const gi = sampleGround(track, cx, cz);
       if (isDeepWater(gi, track)) continue;
       if (hasStandingClearance(cx, cz, gi.height, track, cars)) {
@@ -579,8 +600,9 @@ export function createOnFoot() {
     if (st.blinkTimer > 4.4) st.blinkTimer -= 4.4;
     if (st.doorOpenTimer > 0) st.doorOpenTimer = Math.max(0, st.doorOpenTimer - dt);
     if (st.staggerT > 0) st.staggerT = Math.max(0, st.staggerT - dt);
+    if (st.lastHitCooldown > 0) st.lastHitCooldown = Math.max(0, st.lastHitCooldown - dt);
 
-    // PROP-091: Smooth 0.35 s step-out animation from vehicle door sill
+    // PROP-091 + A43/P81: Smooth 0.35 s step-out animation from vehicle door sill (with live sweptCarHit)
     if (st.exitAnimT > 0) {
       st.exitAnimT = Math.max(0, st.exitAnimT - dt);
       const u = 1 - st.exitAnimT / 0.35;
@@ -593,6 +615,45 @@ export function createOnFoot() {
       st.phase += dt * 6.5;
       st.grounded = true;
       st.airborne = false;
+      if (cars && cars.length && st.lastHitCooldown <= 0) {
+        for (let i = 0; i < cars.length; i++) {
+          const car = cars[i];
+          if (!car) continue;
+          const v = Math.hypot(car.vx || 0, car.vz || 0);
+          if (v <= 2.5) continue;
+          const carBaseY = car.y != null ? car.y : st.pos.y;
+          const carRoofH = car.h != null ? car.h : 1.38;
+          if (st.pos.y >= carBaseY + carRoofH - 0.08 || st.pos.y + PLAYER_H <= carBaseY) continue;
+          if (sweptCarHit(st.pos, car, dt, _sweptOut)) {
+            st.exitAnimT = 0;
+            st.lastHitCooldown = 0.45;
+            _carBox.cx = _sweptOut.hitX;
+            _carBox.cz = _sweptOut.hitZ;
+            _carBox.hx = car.hw;
+            _carBox.hz = car.hl;
+            _carBox.yaw = car.yaw || 0;
+            pushOutOfBox(st.pos, _carBox, R);
+            const dmg = v > 24.0 ? st.maxHp : Math.max(8, Math.round((v - 2.5) * 4.5));
+            st.hp = Math.max(0, st.hp - dmg);
+            st.down = Math.min(3.0, 0.9 + v * 0.08);
+            st.downYaw = Math.atan2(car.vx, car.vz);
+            st.vel.x = car.vx * 0.8; st.vel.z = car.vz * 0.8;
+            st.vy = Math.max(st.vy, Math.min(8.5, 2.0 + v * 0.22));
+            st.grounded = false;
+            st.airborne = true;
+            st.staggerT = 0.8;
+            if (st.hp <= 0) {
+              _fatalEvent.speed = v;
+              _fatalEvent.hp = 0;
+              return _fatalEvent;
+            }
+            _hitEvent.speed = v;
+            _hitEvent.damage = dmg;
+            _hitEvent.hp = st.hp;
+            return _hitEvent;
+          }
+        }
+      }
       return null;
     }
 
@@ -610,6 +671,7 @@ export function createOnFoot() {
           if (st.seatY >= carBaseY + carRoofH - 0.08 || st.seatY + PLAYER_H <= carBaseY) continue;
           if (sweptCarHit(st.pos, car, dt, _sweptOut)) {
             st.seated = false;
+            st.lastHitCooldown = 0.45;
             _carBox.cx = _sweptOut.hitX;
             _carBox.cz = _sweptOut.hitZ;
             _carBox.hx = car.hw;
@@ -809,7 +871,8 @@ export function createOnFoot() {
       }
     }
 
-    // PROP-62 & PROP-63: Cars — 2.5D climbable hoods/roofs + swept collision with speed-scaled knockdown & HP
+    // PROP-62 & PROP-63 + A43/P81: Cars — 2.5D climbable hoods/roofs + swept collision with speed-scaled knockdown & HP
+    let roofCar = null;
     if (cars && cars.length) {
       for (let i = 0; i < cars.length; i++) {
         const car = cars[i];
@@ -835,12 +898,27 @@ export function createOnFoot() {
             objSupportY = surfTop;
             st.onVehicleRoof = true;
           }
-          // Ride gently with slow cars if standing on roof
-          const cv = Math.hypot(car.vx || 0, car.vz || 0);
-          if (cv > 0.1 && cv < 6.0) {
-            p.x += (car.vx || 0) * dt * 0.85;
-            p.z += (car.vz || 0) * dt * 0.85;
+          // A43/P81: Inherit 1.0 of car horizontal velocity with progressive slip proportional to lateral/braking acceleration
+          roofCar = car;
+          const cvx = car.vx || 0, cvz = car.vz || 0;
+          const carSpd = Math.hypot(cvx, cvz);
+          const ax = (car === _roofCarRef) ? (cvx - _roofPrevVx) / safeDt : 0;
+          const az = (car === _roofCarRef) ? (cvz - _roofPrevVz) / safeDt : 0;
+          const accelMag = Math.hypot(ax, az);
+          const yawRate = (car.angVel && Number.isFinite(car.angVel.y)) ? car.angVel.y : 0;
+          const latAccel = Math.max(accelMag, Math.abs(yawRate) * carSpd);
+          const excessAccel = Math.max(0, latAccel - 4.5);
+          const inherit = Math.max(0.15, 1.0 - excessAccel * 0.065);
+          p.x += cvx * dt * inherit;
+          p.z += cvz * dt * inherit;
+          if (excessAccel > 0 && accelMag > 0.5) {
+            const slide = Math.min(3.5, excessAccel * 0.18) * dt;
+            p.x -= (ax / accelMag) * slide;
+            p.z -= (az / accelMag) * slide;
           }
+          _roofCarRef = car;
+          _roofPrevVx = cvx;
+          _roofPrevVz = cvz;
           continue;
         }
         // Above car roof while jumping: no horizontal collision
@@ -861,16 +939,22 @@ export function createOnFoot() {
         }
         if (!hit) continue;
 
-        if (v > 4.0 && st.down <= 0) {
-          // PROP-63: Speed-scaled knockdown, vertical launch, and HP damage
+        if (v > 4.0 && st.lastHitCooldown <= 0) {
+          // PROP-63 + A43/P81: Speed-scaled knockdown & crush damage (short cooldown prevents st.down invincibility)
+          st.lastHitCooldown = 0.45;
+          const wasDown = st.down > 0;
           const dmg = v > 24.0 ? st.maxHp : Math.max(8, Math.round((v - 4.0) * 4.5));
           st.hp = Math.max(0, st.hp - dmg);
-          st.down = Math.min(3.0, 0.9 + v * 0.08);
+          st.down = Math.max(st.down, Math.min(3.0, 0.9 + v * 0.08));
           st.downYaw = Math.atan2(car.vx, car.vz);
           st.vel.x = car.vx * 0.8; st.vel.z = car.vz * 0.8;
-          st.vy = Math.max(st.vy, Math.min(8.5, 2.0 + v * 0.22));
-          st.grounded = false;
-          st.airborne = true;
+          if (!wasDown) {
+            st.vy = Math.max(st.vy, Math.min(8.5, 2.0 + v * 0.22));
+            st.grounded = false;
+            st.airborne = true;
+          } else {
+            st.vy = Math.max(st.vy, Math.min(4.5, 1.0 + v * 0.12));
+          }
           st.staggerT = 0.8;
           if (st.hp <= 0) {
             _fatalEvent.speed = v;
@@ -887,6 +971,11 @@ export function createOnFoot() {
           st.vel.z += (p.z - bz) / Math.max(dt, 1e-3) * 0.2;
         }
       }
+    }
+    if (!roofCar) {
+      _roofCarRef = null;
+      _roofPrevVx = 0;
+      _roofPrevVz = 0;
     }
 
     // Water barrier / shoreline protection: never allow walking underwater
@@ -980,8 +1069,12 @@ export function createOnFoot() {
     st.stamina = 1.0;
     st.down = 0;
     st.downYaw = 0;
+    st.lastHitCooldown = 0;
     st.staggerT = 0;
     st.exitRoll = false;
+    _roofCarRef = null;
+    _roofPrevVx = 0;
+    _roofPrevVz = 0;
     st.vel.x = 0;
     st.vel.z = 0;
     st.vy = 0;
@@ -1011,6 +1104,7 @@ export function createOnFoot() {
       st.exitRoll = false;
       st.down = 0;
       st.downYaw = 0;
+      st.lastHitCooldown = 0;
       st.staggerT = 0;
       st.vel.x = 0;
       st.vel.z = 0;
@@ -1019,6 +1113,9 @@ export function createOnFoot() {
       st.grounded = true;
       st.airborne = false;
       st.onVehicleRoof = false;
+      _roofCarRef = null;
+      _roofPrevVx = 0;
+      _roofPrevVz = 0;
       _lastTrack = null;
       _lastCars = null;
     }

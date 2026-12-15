@@ -37,7 +37,7 @@ export function getLaneOffset(edgeKind, roadWidth, laneIndex = 0) {
   const maxSafe = Math.max(1.2, w * 0.5 - 1.35);
   return off < 1.2 ? 1.2 : (off > maxSafe ? maxSafe : off);
 }
-const MAX_GRADE = { highway: 0.08, ring: 0.08, avenue: 0.1, street: 0.12, rural: 0.12, dirt: 0.16 };
+const MAX_GRADE = { highway: 0.08, ring: 0.08, avenue: 0.1, street: 0.12, rural: 0.12, dirt: 0.14 };
 const RING_R = 1400;
 const PREFIX = ['Ash', 'Bram', 'Cedar', 'Elm', 'Fair', 'Glen', 'Hart', 'Iron', 'Kings', 'Lark', 'Mill', 'North',
   'Oak', 'Pine', 'Red', 'Silver', 'Stone', 'Thorn', 'West', 'Wolf', 'Amber', 'Bright', 'Cold', 'Dun'];
@@ -448,4 +448,66 @@ export function generateRoads(terrain, seed) {
   const outEdges = edges.map((e, i) => ({ id: i, a: remap.get(e.a), b: remap.get(e.b), kind: e.kind, width: e.width, pts: e.pts }));
 
   return { nodes: outNodes, edges: outEdges, settlements, farms: farms.map((f) => ({ x: f.x, z: f.z })) };
+}
+
+/** A27 / P49: Canonical junction boundary trim radius so straight road ribbons stop cleanly at junctions. */
+export function junctionTrimRadius(nodeWidth, edgeWidth) {
+  const w = Math.max(nodeWidth || 0, edgeWidth || 0, 6);
+  return Math.max(0, w * 0.68 + 1.4 - 0.15);
+}
+
+const _DIRT_CELL = 32;
+const _DIRT_BLEND = 10;
+const _dirtKey = (i, j) => (i + 1000) * 4096 + (j + 1000);
+const _dirtSmooth = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+
+/**
+ * A28 / P50: Dirt road blend weight at (x, z) in [0..1] so terrain along dirt road
+ * centerlines is depressed/leveled and hill crests never poke through dirt road ribbons.
+ */
+export function dirtRoadWeightAt(roads, x, z) {
+  if (!roads || !roads.edges) return 0;
+  let cells = roads._dirtCells;
+  if (!cells) {
+    cells = new Map();
+    for (let ei = 0; ei < roads.edges.length; ei++) {
+      const e = roads.edges[ei];
+      if (e.kind !== 'dirt') continue;
+      const hw = (e.width || 6.5) * 0.5;
+      const r = hw + _DIRT_BLEND;
+      for (let i = 1; i < e.pts.length; i++) {
+        const a = e.pts[i - 1], b = e.pts[i];
+        const dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz;
+        if (L2 < 1e-6) continue;
+        const seg = { ax: a.x, az: a.z, dx, dz, L2, hw };
+        const i0 = Math.floor((Math.min(a.x, b.x) - r) / _DIRT_CELL);
+        const i1 = Math.floor((Math.max(a.x, b.x) + r) / _DIRT_CELL);
+        const j0 = Math.floor((Math.min(a.z, b.z) - r) / _DIRT_CELL);
+        const j1 = Math.floor((Math.max(a.z, b.z) + r) / _DIRT_CELL);
+        for (let ci = i0; ci <= i1; ci++) {
+          for (let cj = j0; cj <= j1; cj++) {
+            const k = _dirtKey(ci, cj);
+            let list = cells.get(k);
+            if (!list) { list = []; cells.set(k, list); }
+            list.push(seg);
+          }
+        }
+      }
+    }
+    roads._dirtCells = cells;
+  }
+  const list = cells.get(_dirtKey(Math.floor(x / _DIRT_CELL), Math.floor(z / _DIRT_CELL)));
+  if (!list) return 0;
+  let bestW = 0;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    let t = ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.L2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const px = s.ax + s.dx * t - x, pz = s.az + s.dz * t - z;
+    const d = Math.sqrt(px * px + pz * pz);
+    if (d > s.hw + _DIRT_BLEND) continue;
+    const w = d <= s.hw ? 1.0 : 1.0 - _dirtSmooth((d - s.hw) / _DIRT_BLEND);
+    if (w > bestW) bestW = w;
+  }
+  return bestW;
 }

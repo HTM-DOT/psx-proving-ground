@@ -2939,6 +2939,7 @@ import { clamp, lerp } from '../shared/math.js';
     let policeMode = false;
     let policeFlashT = 0;
     let thermalVision = false;
+    let cockpitActive = false;
     let customBodyColor = bodyColor;
     let customTrimColor = trimColor;
     let customFinish = 'gloss';
@@ -3608,7 +3609,7 @@ import { clamp, lerp } from '../shared/math.js';
 
       // B11: External visible surfaces in FLIR (tires, front grille, hood, brake calipers)
       if (thermalVision) {
-        const tireHeat = clamp(0.16 + Math.abs(speedMs) * 0.018 + clamp(tireSlip, 0, 1) * 0.55, 0.16, 0.95);
+        const tireHeat = clamp(0.28 + Math.abs(speedMs) * 0.024 + clamp(tireSlip, 0, 1) * 0.55, 0.28, 0.96);
         applyHeatRGB(tireMat, tireHeat, boost * 0.88);
         const grilleHeat = clamp(engHeat * 0.72 + radHeat * 0.42, 0.24, 1.0);
         applyHeatRGB(grilleMat, grilleHeat, boost * 1.05);
@@ -3629,6 +3630,14 @@ import { clamp, lerp } from '../shared/math.js';
       const rpm = s.rpm !== undefined ? s.rpm : spec.idleRpm;
       const speedMs = s.speedMs !== undefined ? s.speedMs : 0;
       lastThermal.speedMs = speedMs;
+      if (thermalVision) {
+        const absSpd = Math.abs(speedMs);
+        if (absSpd > 0.2 || rpm > spec.idleRpm * 1.15) {
+          lastThermal.engineTemp = Math.max(lastThermal.engineTemp || 75, 86 + clamp(absSpd * 0.9, 0, 18));
+          lastThermal.coolantTemp = Math.max(lastThermal.coolantTemp || 75, 84 + clamp(absSpd * 0.6, 0, 14));
+        }
+        updateThermalTint(lastThermal);
+      }
       const steerAngle = s.steerAngle !== undefined ? s.steerAngle : 0;
       const coolantTemp = s.coolantTemp !== undefined ? s.coolantTemp : 82;
       const wheelStates = s.wheelStates || null;
@@ -3651,8 +3660,10 @@ import { clamp, lerp } from '../shared/math.js';
         driveshaftGroup.rotation.z += dsOmega * step;
       }
 
-      // PROP-048: Animate 3D steering wheel & PROP-039 driver head anticipation smoothly with live steering
-      steerWheel.rotation.z = -steerAngle * 3.1;
+      // PROP-048 / A41: Animate 3D steering wheel (skip when cockpit view is active — cockpit_view.js owns smoothed rotation)
+      if (!cockpitActive) {
+        steerWheel.rotation.z = -steerAngle * 3.1;
+      }
       if (driverHead) {
         driverHead.rotation.y = clamp(steerAngle * 0.48, -0.38, 0.38);
       }
@@ -3812,10 +3823,10 @@ import { clamp, lerp } from '../shared/math.js';
 
     // --- Sculpted Specialty Details for Bus, Monster Truck & Tubular Buggy ---
     const steelTubeMat = makePSX({ color: 0x2c3036, map: tf.gantrySteel || tf.rustChassis });
-    const chromeTubeMat = makePSX({ color: 0xc8ced6, map: tf.metalBody });
-    const busWindowMat = makePSX({ color: 0x3b586e, map: tf.glass, transparent: true, opacity: 0.78 });
+    let busWindowMat = null;
 
     if (specKey === 'bus88') {
+      busWindowMat = makePSX({ color: 0x3b586e, map: tf.glass, transparent: true, opacity: 0.78 });
       // PROP-84: Deformable sculpted bus upper shell panels + 12 shatterable side windows
       const busZMin = -hl * 0.91;
       const busZMax = hl * 0.95;
@@ -3870,7 +3881,7 @@ import { clamp, lerp } from '../shared/math.js';
       const monsterStrutGeo = cachedGeo('monster_strut', function () { return new THREE.CylinderGeometry(0.055, 0.055, 0.88, 6); });
       for (let side = -1; side <= 1; side += 2) {
         for (let end = -1; end <= 1; end += 2) {
-          const strut = new THREE.Mesh(monsterStrutGeo, chromeTubeMat);
+          const strut = new THREE.Mesh(monsterStrutGeo, chromeMat);
           strut.position.set(side * (hw * 0.62), -hh * 0.55, end * (hl * 0.58));
           chassisGroup.add(strut);
         }
@@ -3899,7 +3910,7 @@ import { clamp, lerp } from '../shared/math.js';
       }
       const buggyPipeGeo = cachedGeo('buggy_pipe', function () { return new THREE.CylinderGeometry(0.055, 0.045, 0.72, 6); });
       for (let side = -1; side <= 1; side += 2) {
-        const pipe = new THREE.Mesh(buggyPipeGeo, chromeTubeMat);
+        const pipe = new THREE.Mesh(buggyPipeGeo, chromeMat);
         pipe.rotation.x = Math.PI * 0.42;
         pipe.position.set(side * 0.32, hh * 0.25, hl * 0.92);
         chassisGroup.add(pipe);
@@ -4245,6 +4256,7 @@ import { clamp, lerp } from '../shared/math.js';
       ejectEngine: ejectEngine,
       detachRearAxle: detachRearAxle,
       setDriverVisible: function setDriverVisible(v) {
+        cockpitActive = !Boolean(v);
         if (driverSilhouette) driverSilhouette.visible = Boolean(v);
         const targetOp = v ? 0.44 : 0.20;
         if (glassMat) {
@@ -4307,6 +4319,10 @@ import { clamp, lerp } from '../shared/math.js';
             }
           }
         });
+        if (busWindowMat && !disposedMats.has(busWindowMat) && typeof busWindowMat.dispose === 'function') {
+          disposedMats.add(busWindowMat);
+          busWindowMat.dispose();
+        }
       }
     };
   }

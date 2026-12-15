@@ -11,13 +11,14 @@ import { getLaneOffset, isMultiLaneRoad, ROAD_SPEED_LIMIT } from './roads.js';
 const SPEED = ROAD_SPEED_LIMIT;
 export const ROAD_PRIORITY = { highway: 4, ring: 3, avenue: 2, rural: 2, street: 1, alley: 0, dirt: 0 };
 
-// PROP-045 / PROP-054: Per-archetype headlight/taillight Y offsets + heights, and aligned van LOD mapping
+// PROP-045 / PROP-054 / A18: Per-archetype headlight/taillight Y offsets + heights, and distinct van92 archetype
 const SHAPES = [
   { name: 'sedan',  hx: 0.90, hz: 2.20, wr: 0.34, wfZ: -1.38, wrZ: 1.38, specKey: 'sedan90',   hlY: 0.68, hlH: 0.14, tlY: 0.72, tlH: 0.15, seatY: 0.88, seatZ: -0.18 },
   { name: 'hatch',  hx: 0.86, hz: 1.92, wr: 0.32, wfZ: -1.18, wrZ: 1.18, specKey: 'rally96',   hlY: 0.64, hlH: 0.14, tlY: 0.68, tlH: 0.14, seatY: 0.86, seatZ: -0.10 },
-  { name: 'van',    hx: 1.04, hz: 2.58, wr: 0.38, wfZ: -1.68, wrZ: 1.62, specKey: 'pickup4x4', hlY: 0.84, hlH: 0.18, tlY: 0.90, tlH: 0.20, seatY: 1.16, seatZ: -0.82 },
+  { name: 'van',    hx: 1.04, hz: 2.58, wr: 0.38, wfZ: -1.68, wrZ: 1.62, specKey: 'van92',     hlY: 0.84, hlH: 0.18, tlY: 0.90, tlH: 0.20, seatY: 1.16, seatZ: -0.82 },
   { name: 'pickup', hx: 1.00, hz: 2.55, wr: 0.40, wfZ: -1.62, wrZ: 1.62, specKey: 'pickup4x4', hlY: 0.82, hlH: 0.16, tlY: 0.86, tlH: 0.18, seatY: 1.08, seatZ: -0.25 },
 ];
+const HIT_DAMAGE_COOLDOWN = 0.35;
 const SHAPE_WEIGHTS = [0.42, 0.26, 0.16, 0.16];
 const DEADLOCK_TIMEOUT = 6.0;
 const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a8f96, 0x6b2d5c];
@@ -213,10 +214,33 @@ export function laneOffsetPoint(edge, i, t, dir, customOff) {
 }
 
 /**
- * PROP-044 / PROP-045: Procedural 512x512 Canvas2D vehicle atlas with mipmaps & alpha paint mask.
+ * PROP-044 / PROP-045 / A12 / A13: Procedural 512x512 Canvas2D vehicle atlas with mipmaps & alpha paint mask.
  * Alpha channel = 255 on paintable body panels (tinted by instanceColor), 0 on windows, headlights,
- * taillights, grilles, bumpers, trim, and license plates so instanceColor never bleeds into them.
+ * taillights, grilles, bumpers, trim, bed liner, and license plates so instanceColor never bleeds into them.
+ *
+ * Clean non-overlapping UV layout (flipY = true: v = 1 - cy/512):
+ *   UV_SIDE        [0.02, 0.67, 0.48, 0.98] -> Side body doors (seams, handles, rub-strip, lower rocker)
+ *   UV_PAINT       [0.02, 0.52, 0.23, 0.64] -> Clean solid painted panel (roof, hood, trunk, pillars, fenders)
+ *   UV_TRIM        [0.27, 0.52, 0.36, 0.64] -> Untinted dark charcoal bumper / mirror / roof-rail / wheel-arch
+ *   UV_BED         [0.39, 0.52, 0.48, 0.64] -> Untinted dark ribbed pickup cargo bed liner
+ *   UV_GLASS_SIDE  [0.52, 0.77, 0.98, 0.98] -> Untinted side windows WITH vertical B-pillar divider
+ *   UV_GLASS_CLEAN [0.52, 0.52, 0.98, 0.73] -> Untinted clean windshield / rear window glass (NO B-pillar!)
+ *   UV_FRONT       [0.02, 0.02, 0.48, 0.48] -> Front fascia (paint surround, grille, badge, headlights, plate, bumper)
+ *   UV_REAR        [0.52, 0.02, 0.98, 0.48] -> Rear fascia (paint surround, taillights, rear plate, rear bumper)
+ *   UV_GRILLE      [0.16, 0.28, 0.34, 0.39] -> Untinted slatted front grille
+ *   UV_PLATE       [0.18, 0.16, 0.32, 0.22] -> Untinted license plate
  */
+const UV_SIDE        = [0.02, 0.67, 0.48, 0.98];
+const UV_PAINT       = [0.02, 0.52, 0.23, 0.64];
+const UV_TRIM        = [0.27, 0.52, 0.36, 0.64];
+const UV_BED         = [0.39, 0.52, 0.48, 0.64];
+const UV_GLASS_SIDE  = [0.52, 0.77, 0.98, 0.98];
+const UV_GLASS_CLEAN = [0.52, 0.52, 0.98, 0.73];
+const UV_FRONT       = [0.02, 0.02, 0.48, 0.48];
+const UV_REAR        = [0.52, 0.02, 0.98, 0.48];
+const UV_GRILLE      = [0.16, 0.28, 0.34, 0.39];
+const UV_PLATE       = [0.18, 0.16, 0.32, 0.22];
+
 let _trafficAtlasTex = null;
 function createTrafficAtlasTexture() {
   if (_trafficAtlasTex) return _trafficAtlasTex;
@@ -232,14 +256,12 @@ function createTrafficAtlasTexture() {
   mc.width = W; mc.height = H;
   const mctx = mc.getContext('2d');
 
-  // Helper to paint an untinted feature onto mask (alpha 0)
   const maskNoPaint = (x, y, w, h) => {
     if (!mctx) return;
     mctx.fillStyle = '#000000';
     mctx.fillRect(x, y, w, h);
   };
 
-  // Start mask all white (paintable)
   if (mctx) {
     mctx.fillStyle = '#ffffff';
     mctx.fillRect(0, 0, W, H);
@@ -249,59 +271,113 @@ function createTrafficAtlasTexture() {
   ctx.fillStyle = '#eceef2';
   ctx.fillRect(0, 0, W, H);
 
-  // ---- Upper-left quadrant [0..256, 0..256]: Side & roof body panels ----
-  ctx.strokeStyle = 'rgba(20,24,30,0.28)';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(8, 8, 240, 240);
+  // ---- Upper-left [0..256, 0..176]: Side body panels with door seams, handles, rub-strip, rocker ----
+  const sideGrad = ctx.createLinearGradient(0, 0, 0, 176);
+  sideGrad.addColorStop(0.0, '#f4f6fa');
+  sideGrad.addColorStop(0.35, '#eceef2');
+  sideGrad.addColorStop(0.75, '#d6dae0');
+  sideGrad.addColorStop(1.0, '#bcc2cc');
+  ctx.fillStyle = sideGrad;
+  ctx.fillRect(0, 0, 256, 176);
+  // Subtle shoulder crease line
+  ctx.fillStyle = 'rgba(255,255,255,0.28)';
+  ctx.fillRect(4, 24, 248, 4);
+  ctx.fillStyle = 'rgba(18,22,28,0.18)';
+  ctx.fillRect(4, 28, 248, 3);
   // Door seam lines
-  ctx.strokeStyle = 'rgba(18,22,28,0.34)';
+  ctx.strokeStyle = 'rgba(18,22,28,0.36)';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.moveTo(92, 14); ctx.lineTo(92, 242);
-  ctx.moveTo(176, 14); ctx.lineTo(176, 242);
+  ctx.moveTo(86, 8); ctx.lineTo(86, 152);
+  ctx.moveTo(172, 8); ctx.lineTo(172, 152);
   ctx.stroke();
   // Rub-strip trim (untinted dark rubber)
   ctx.fillStyle = '#22262c';
-  ctx.fillRect(12, 138, 232, 14);
-  maskNoPaint(12, 138, 232, 14);
+  ctx.fillRect(8, 102, 240, 12);
+  maskNoPaint(8, 102, 240, 12);
   // Door handles (untinted)
+  ctx.fillStyle = '#191d23';
+  ctx.fillRect(94, 62, 22, 8);
+  ctx.fillRect(180, 62, 22, 8);
+  maskNoPaint(94, 62, 22, 8);
+  maskNoPaint(180, 62, 22, 8);
+  // Lower rocker dark trim
   ctx.fillStyle = '#1b1f25';
-  ctx.fillRect(98, 96, 24, 9);
-  ctx.fillRect(182, 96, 24, 9);
-  maskNoPaint(98, 96, 24, 9);
-  maskNoPaint(182, 96, 24, 9);
-  // Subtle lower rocker dark trim
-  ctx.fillStyle = '#1c2026';
-  ctx.fillRect(0, 224, 256, 32);
-  maskNoPaint(0, 224, 256, 32);
+  ctx.fillRect(0, 154, 256, 22);
+  maskNoPaint(0, 154, 256, 22);
 
-  // ---- Upper-right quadrant [256..512, 0..256]: Windshield & side glass (100% untinted) ----
-  const grad = ctx.createLinearGradient(256, 0, 512, 256);
-  grad.addColorStop(0.0, '#9ac4e4');
-  grad.addColorStop(0.32, '#44627e');
-  grad.addColorStop(0.72, '#1d2b3a');
-  grad.addColorStop(1.0, '#101822');
-  ctx.fillStyle = grad;
-  ctx.fillRect(256, 0, 256, 256);
-  // Diagonal Fresnel highlight streaks
-  ctx.fillStyle = 'rgba(225,244,255,0.22)';
+  // ---- Mid-left [0..128, 176..256]: Clean solid painted panel (roof, hood, trunk, pillars, bed rails) ----
+  const paintGrad = ctx.createLinearGradient(0, 176, 128, 256);
+  paintGrad.addColorStop(0.0, '#f4f6fa');
+  paintGrad.addColorStop(0.5, '#eceef2');
+  paintGrad.addColorStop(1.0, '#e2e6ec');
+  ctx.fillStyle = paintGrad;
+  ctx.fillRect(0, 176, 128, 80);
+
+  // ---- Mid-center [128..192, 176..256]: Untinted dark charcoal trim (bumpers, mirrors, wheel arches, roof rails) ----
+  ctx.fillStyle = '#1d2128';
+  ctx.fillRect(128, 176, 64, 80);
+  ctx.fillStyle = '#252a33';
+  ctx.fillRect(128, 176, 64, 14);
+  maskNoPaint(128, 176, 64, 80);
+
+  // ---- Mid-center-right [192..256, 176..256]: Untinted dark ribbed cargo bed liner ----
+  ctx.fillStyle = '#171a20';
+  ctx.fillRect(192, 176, 64, 80);
+  ctx.fillStyle = '#232830';
+  for (let bx = 196; bx < 254; bx += 8) ctx.fillRect(bx, 180, 3, 72);
+  maskNoPaint(192, 176, 64, 80);
+
+  // ---- Upper-right TOP half [256..512, 0..128]: Side glass WITH B-pillar (100% untinted) ----
+  const sideGlassGrad = ctx.createLinearGradient(256, 0, 512, 128);
+  sideGlassGrad.addColorStop(0.0, '#86b2d6');
+  sideGlassGrad.addColorStop(0.35, '#3b5772');
+  sideGlassGrad.addColorStop(0.75, '#192634');
+  sideGlassGrad.addColorStop(1.0, '#0f1720');
+  ctx.fillStyle = sideGlassGrad;
+  ctx.fillRect(256, 0, 256, 128);
+  ctx.fillStyle = 'rgba(225,244,255,0.20)';
   ctx.beginPath();
-  ctx.moveTo(286, 16); ctx.lineTo(356, 16); ctx.lineTo(316, 240); ctx.lineTo(270, 240);
+  ctx.moveTo(286, 8); ctx.lineTo(342, 8); ctx.lineTo(314, 120); ctx.lineTo(272, 120);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = 'rgba(225,244,255,0.12)';
   ctx.beginPath();
-  ctx.moveTo(372, 16); ctx.lineTo(404, 16); ctx.lineTo(364, 240); ctx.lineTo(342, 240);
+  ctx.moveTo(410, 8); ctx.lineTo(444, 8); ctx.lineTo(416, 120); ctx.lineTo(394, 120);
   ctx.closePath();
   ctx.fill();
-  // Window pillar frame
+  // Window frame + B-pillar vertical divider (side windows ONLY)
   ctx.strokeStyle = '#14181e';
-  ctx.lineWidth = 12;
-  ctx.strokeRect(262, 6, 244, 244);
-  // B-pillar vertical divider
+  ctx.lineWidth = 10;
+  ctx.strokeRect(261, 5, 246, 118);
   ctx.fillStyle = '#161a20';
-  ctx.fillRect(380, 0, 12, 256);
-  maskNoPaint(256, 0, 256, 256);
+  ctx.fillRect(380, 0, 12, 128);
+  maskNoPaint(256, 0, 256, 128);
+
+  // ---- Upper-right BOTTOM half [256..512, 128..256]: Clean Windshield / Rear Glass (A13: NO B-pillar!) ----
+  const windGrad = ctx.createLinearGradient(256, 128, 512, 256);
+  windGrad.addColorStop(0.0, '#96c2e4');
+  windGrad.addColorStop(0.32, '#415f7c');
+  windGrad.addColorStop(0.74, '#1b2836');
+  windGrad.addColorStop(1.0, '#101822');
+  ctx.fillStyle = windGrad;
+  ctx.fillRect(256, 128, 256, 128);
+  // Subtle diagonal Fresnel reflection streaks
+  ctx.fillStyle = 'rgba(230,246,255,0.22)';
+  ctx.beginPath();
+  ctx.moveTo(292, 136); ctx.lineTo(356, 136); ctx.lineTo(324, 248); ctx.lineTo(276, 248);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = 'rgba(230,246,255,0.11)';
+  ctx.beginPath();
+  ctx.moveTo(378, 136); ctx.lineTo(408, 136); ctx.lineTo(376, 248); ctx.lineTo(356, 248);
+  ctx.closePath();
+  ctx.fill();
+  // Outer rubber gasket frame only — zero center bar!
+  ctx.strokeStyle = '#14181e';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(260, 132, 248, 120);
+  maskNoPaint(256, 128, 256, 128);
 
   // ---- Lower-left quadrant [0..256, 256..512]: Front fascia (paintable surround + untinted grille/headlights/plate/bumper) ----
   ctx.fillStyle = '#dfe3e9';
@@ -434,34 +510,60 @@ function applyAlphaPaintMaskShader(mat) {
   return mat;
 }
 
-/** Add a quad with explicit atlas UV rect [u0, v0, u1, v1]. */
-function addAtlasQuad(b, p0, p1, p2, p3, n, col, u0, v0, u1, v1) {
-  const i0 = b.v(p0[0], p0[1], p0[2], u0, v0, col);
-  const i1 = b.v(p1[0], p1[1], p1[2], u1, v0, col);
-  const i2 = b.v(p2[0], p2[1], p2[2], u1, v1, col);
-  const i3 = b.v(p3[0], p3[1], p3[2], u0, v1, col);
+/** Add a quad with explicit atlas UV rect [u0, v0, u1, v1] and per-vertex baked AO colors. */
+function addAtlasQuadAO(b, p0, p1, p2, p3, n, c0, c1, c2, c3, uv) {
+  const i0 = b.v(p0[0], p0[1], p0[2], uv[0], uv[1], c0);
+  const i1 = b.v(p1[0], p1[1], p1[2], uv[2], uv[1], c1);
+  const i2 = b.v(p2[0], p2[1], p2[2], uv[2], uv[3], c2);
+  const i3 = b.v(p3[0], p3[1], p3[2], uv[0], uv[3], c3);
   b.quad(i0, i1, i2, i3, n[0], n[1], n[2]);
 }
 
-/** Tapered 3D frustum mapped cleanly onto the 512x512 traffic atlas. */
-function addAtlasFrustum(b, bx, bzF, bzR, y0, tx, tzF, tzR, y1, colTop, colFront, colRear, colSides, isCabin) {
+/** Axis-aligned box with exact per-face atlas UV rects and vertical baked Vertex AO (zero garbled 0..1 UVs). */
+function addAtlasBox(b, cx, cz, y0, y1, hx, hz, uvFront, uvRear, uvSides, uvTop, colBot, colTop) {
+  const bFL = [cx - hx, y0, cz - hz], bFR = [cx + hx, y0, cz - hz];
+  const bRR = [cx + hx, y0, cz + hz], bRL = [cx - hx, y0, cz + hz];
+  const tFL = [cx - hx, y1, cz - hz], tFR = [cx + hx, y1, cz - hz];
+  const tRR = [cx + hx, y1, cz + hz], tRL = [cx - hx, y1, cz + hz];
+  addAtlasQuadAO(b, bFL, bFR, tFR, tFL, [0, 0, -1], colBot, colBot, colTop, colTop, uvFront);
+  addAtlasQuadAO(b, bRR, bRL, tRL, tRR, [0, 0, 1],  colBot, colBot, colTop, colTop, uvRear);
+  addAtlasQuadAO(b, bRL, bFL, tFL, tRL, [-1, 0, 0], colBot, colBot, colTop, colTop, uvSides);
+  addAtlasQuadAO(b, bFR, bRR, tRR, tFR, [1, 0, 0],  colBot, colBot, colTop, colTop, uvSides);
+  addAtlasQuadAO(b, tFL, tFR, tRR, tRL, [0, 1, 0],  colTop, colTop, colTop, colTop, uvTop);
+}
+
+/** Tapered 3D frustum mapped cleanly onto exact per-face atlas UVs with vertical baked Vertex AO. */
+function addAtlasFrustum(b, bx, bzF, bzR, y0, tx, tzF, tzR, y1, colBot, colTop, uvFront, uvRear, uvSides, uvTop) {
   const bFL = [-bx, y0, bzF], bFR = [bx, y0, bzF], bRR = [bx, y0, bzR], bRL = [-bx, y0, bzR];
   const tFL = [-tx, y1, tzF], tFR = [tx, y1, tzF], tRR = [tx, y1, tzR], tRL = [-tx, y1, tzR];
   const dy = y1 - y0;
-  if (isCabin) {
-    // Glass faces use upper-right Fresnel glass quadrant [0.52..0.98, 0.52..0.98]
-    addAtlasQuad(b, bFL, bFR, tFR, tFL, [0, tzF - bzF, -dy], colFront, 0.52, 0.52, 0.98, 0.98);
-    addAtlasQuad(b, bRR, bRL, tRL, tRR, [0, bzR - tzR, dy], colRear, 0.52, 0.52, 0.98, 0.98);
-    addAtlasQuad(b, bRL, bFL, tFL, tRL, [-dy, bx - tx, 0], colSides, 0.52, 0.52, 0.98, 0.98);
-    addAtlasQuad(b, bFR, bRR, tRR, tFR, [dy, bx - tx, 0], colSides, 0.52, 0.52, 0.98, 0.98);
-    addAtlasQuad(b, tFL, tFR, tRR, tRL, [0, 1, 0], colTop, 0.04, 0.54, 0.46, 0.96);
-  } else {
-    // Lower body: front fascia [0.02..0.48, 0.02..0.48], rear fascia [0.52..0.98, 0.02..0.48], body panels [0.02..0.48, 0.52..0.98]
-    addAtlasQuad(b, bFL, bFR, tFR, tFL, [0, tzF - bzF, -dy], colFront, 0.02, 0.02, 0.48, 0.48);
-    addAtlasQuad(b, bRR, bRL, tRL, tRR, [0, bzR - tzR, dy], colRear, 0.52, 0.02, 0.98, 0.48);
-    addAtlasQuad(b, bRL, bFL, tFL, tRL, [-dy, bx - tx, 0], colSides, 0.02, 0.52, 0.48, 0.98);
-    addAtlasQuad(b, bFR, bRR, tRR, tFR, [dy, bx - tx, 0], colSides, 0.02, 0.52, 0.48, 0.98);
-    addAtlasQuad(b, tFL, tFR, tRR, tRL, [0, 1, 0], colTop, 0.04, 0.54, 0.46, 0.96);
+  addAtlasQuadAO(b, bFL, bFR, tFR, tFL, [0, tzF - bzF, -dy], colBot, colBot, colTop, colTop, uvFront);
+  addAtlasQuadAO(b, bRR, bRL, tRL, tRR, [0, bzR - tzR, dy],  colBot, colBot, colTop, colTop, uvRear);
+  addAtlasQuadAO(b, bRL, bFL, tFL, tRL, [-dy, bx - tx, 0],   colBot, colBot, colTop, colTop, uvSides);
+  addAtlasQuadAO(b, bFR, bRR, tRR, tFR, [dy, bx - tx, 0],    colBot, colBot, colTop, colTop, uvSides);
+  addAtlasQuadAO(b, tFL, tFR, tRR, tRL, [0, 1, 0],           colTop, colTop, colTop, colTop, uvTop);
+}
+
+/** Add angled A/B/C cabin pillars framing the greenhouse (clean painted UV_PAINT, subtle AO). */
+function addCabinPillar(b, sx, bx, bz, y0, tx, tz, y1, zHalf, colBot, colTop) {
+  const xOut0 = sx * (bx + 0.006), xIn0 = sx * (bx - 0.032);
+  const xOut1 = sx * (tx + 0.006), xIn1 = sx * (tx - 0.032);
+  const p0 = [xOut0, y0, bz - zHalf], p1 = [xOut0, y0, bz + zHalf];
+  const p2 = [xOut1, y1, tz + zHalf], p3 = [xOut1, y1, tz - zHalf];
+  const q0 = [xIn0, y0, bz - zHalf],  q1 = [xIn0, y0, bz + zHalf];
+  const q2 = [xIn1, y1, tz + zHalf],  q3 = [xIn1, y1, tz - zHalf];
+  addAtlasQuadAO(b, p0, p1, p2, p3, [sx, 0.25, 0], colBot, colBot, colTop, colTop, UV_PAINT);
+  addAtlasQuadAO(b, q0, p0, p3, q3, [0, 0.2, -1],  colBot, colBot, colTop, colTop, UV_PAINT);
+  addAtlasQuadAO(b, p1, q1, q2, p2, [0, 0.2, 1],   colBot, colBot, colTop, colTop, UV_PAINT);
+}
+
+/** Add sculpted side mirrors (left & right stalks + housing) using exact atlas UVs. */
+function addSideMirrors(b, hx, yBase, zPos, trimBot, trimTop, paintBot, paintTop) {
+  for (const sx of [-1, 1]) {
+    // Dark mirror stalk
+    addAtlasBox(b, sx * (hx + 0.03), zPos, yBase, yBase + 0.055, 0.045, 0.025, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, trimBot, trimTop);
+    // Sculpted painted mirror housing cap
+    addAtlasBox(b, sx * (hx + 0.105), zPos + 0.01, yBase + 0.01, yBase + 0.115, 0.055, 0.048, UV_PAINT, UV_TRIM, UV_PAINT, UV_PAINT, paintBot, paintTop);
   }
 }
 
@@ -507,80 +609,200 @@ function wheelGeometry() {
   return b.geometry();
 }
 
-/** Add dark wheel-well recess arches along the left and right lower sides so 14-side tires sit cleanly inside wells. */
+/**
+ * A12 / P21: Recessed dark wheel arches tucked strictly INSIDE the fender silhouette (xOuter < sh.hx)
+ * using exact UV_TRIM coordinates and dark Vertex AO so wheels sit naturally inside arches without
+ * any protruding exterior slabs or garbled UVs.
+ */
 function addWheelWellRecesses(b, sh) {
-  const wellCol = [0.06, 0.06, 0.07];
-  const rArch = (sh.wr || 0.34) * 1.16;
-  const xPos = sh.hx - 0.015;
-  const y0 = 0.20;
-  const y1 = Math.min(0.86, (sh.wr || 0.34) * 2.05 + 0.08);
+  const wellDark = [0.08, 0.08, 0.09];
+  const wellMid  = [0.14, 0.15, 0.17];
+  const wr = sh.wr || 0.34;
+  const rArch = wr * 1.18;
+  const xOuter = sh.hx - 0.025; // strictly tucked inside sh.hx
+  const xInner = Math.max(0.25, sh.hx - 0.28);
+  const cy = wr * 0.98;
+  const segs = 5;
   for (const wz of [sh.wfZ, sh.wrZ]) {
     for (const sx of [-1, 1]) {
-      // Dark wheel well backing box tucked slightly outboard of chassis underbody
-      b.box(sx * xPos, wz, y0, y1, 0.04, rArch, 0, wellCol);
+      // Recessed inner dark backing plate
+      const z0 = wz - rArch, z1 = wz + rArch;
+      const y0 = Math.max(0.16, cy - wr * 0.55);
+      const yTop = Math.min(0.92, cy + rArch);
+      addAtlasQuadAO(
+        b,
+        [sx * xInner, y0, z0], [sx * xInner, y0, z1],
+        [sx * xInner, yTop, z1], [sx * xInner, yTop, z0],
+        [sx, 0, 0], wellDark, wellDark, wellDark, wellDark, UV_TRIM
+      );
+      // 5-segment recessed polygonal wheel-arch ceiling liner tucked inside fender
+      for (let k = 0; k < segs; k++) {
+        const a0 = (k / segs) * Math.PI;
+        const a1 = ((k + 1) / segs) * Math.PI;
+        const az0 = wz - Math.cos(a0) * rArch, ay0 = cy + Math.sin(a0) * rArch;
+        const az1 = wz - Math.cos(a1) * rArch, ay1 = cy + Math.sin(a1) * rArch;
+        const am = (a0 + a1) * 0.5;
+        addAtlasQuadAO(
+          b,
+          [sx * xInner, ay0, az0], [sx * xOuter, ay0, az0],
+          [sx * xOuter, ay1, az1], [sx * xInner, ay1, az1],
+          [0, -Math.sin(am), Math.cos(am)], wellDark, wellMid, wellMid, wellDark, UV_TRIM
+        );
+      }
     }
   }
 }
 
-/** Sculpted mid/far LOD traffic body mesh for the 4 archetypes (wheels are rendered by traffic-wheels). */
+/**
+ * A11 / A12 / A13 / A18: Sculpted multi-part traffic body mesh for the 4 archetypes with baked Vertex AO,
+ * exact per-face atlas UVs, clean B-pillar-free windshields, recessed wheel wells, distinct bumpers,
+ * A/B/C pillars, side mirrors, roof rails (hatch/SUV), open ribbed cargo bed (pickup), and sculpted van92 body.
+ */
 function shapeGeometry(sh) {
   const b = new Bucket();
-  const body = [1, 1, 1];
-  const bodyShade = [0.90, 0.90, 0.92];
-  const roof = [0.96, 0.96, 0.98];
-  const glass = [0.92, 0.96, 1.0];
-  const trim = [0.18, 0.19, 0.21];
-  const bed = [0.17, 0.18, 0.2];
+  const aoSill   = [0.64, 0.65, 0.68];
+  const aoLower  = [0.80, 0.81, 0.84];
+  const aoMid    = [0.92, 0.93, 0.95];
+  const aoCrown  = [1.00, 1.00, 1.00];
+  const aoTrimB  = [0.58, 0.60, 0.64];
+  const aoTrimT  = [0.86, 0.88, 0.92];
+  const aoGlassB = [0.84, 0.88, 0.94];
+  const aoGlassT = [1.00, 1.00, 1.00];
+  const aoBedB   = [0.55, 0.57, 0.62];
+  const aoBedT   = [0.82, 0.84, 0.88];
   const { hx, hz } = sh;
 
   if (sh.name === 'van') {
-    b.box(0, 0, 0.28, 0.46, hx * 0.92, hz * 0.98, 0, trim);
-    addAtlasFrustum(b, hx, -hz, hz, 0.40, hx * 0.96, -hz + 0.10, hz - 0.05, 1.14, body, body, body, body, false);
-    addAtlasFrustum(b, hx * 0.94, -hz + 0.24, hz - 0.08, 1.14, hx * 0.84, -hz + 0.86, hz - 0.22, 1.98, roof, glass, glass, glass, true);
+    // A18: Sculpted van92 silhouette (sloped nose, sliding door sides, twin rear doors, longitudinal roof ribs)
+    addAtlasBox(b, 0, 0, 0.28, 0.44, hx * 0.90, hz * 0.96, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Distinct heavy-duty front & rear bumpers
+    addAtlasBox(b, 0, -hz - 0.02, 0.34, 0.54, hx * 1.01, 0.08, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0,  hz + 0.02, 0.36, 0.56, hx * 1.00, 0.08, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Sculpted lower van body (front fascia, rear twin-door fascia, side sliding-door panels)
+    addAtlasFrustum(b, hx, -hz, hz, 0.42, hx * 0.96, -hz + 0.08, hz - 0.04, 1.14, aoSill, aoMid, UV_FRONT, UV_REAR, UV_SIDE, UV_PAINT);
+    // Short sloped forward van nose/hood cowling
+    addAtlasFrustum(b, hx * 0.95, -hz + 0.06, -hz + 0.58, 1.12, hx * 0.90, -hz + 0.24, -hz + 0.60, 1.24, aoLower, aoCrown, UV_FRONT, UV_PAINT, UV_PAINT, UV_PAINT);
+    // Forward cab greenhouse (clean B-pillar-free windshield + side cab windows)
+    addAtlasFrustum(b, hx * 0.92, -hz + 0.54, -hz + 1.56, 1.16, hx * 0.84, -hz + 0.96, -hz + 1.56, 1.98, aoGlassB, aoGlassT, UV_GLASS_CLEAN, UV_PAINT, UV_GLASS_SIDE, UV_PAINT);
+    // Rear enclosed sculpted cargo box (painted sides with sliding door line, rear glass/doors)
+    addAtlasFrustum(b, hx * 0.93, -hz + 1.54, hz - 0.05, 1.14, hx * 0.85, -hz + 1.56, hz - 0.14, 1.98, aoLower, aoCrown, UV_PAINT, UV_GLASS_CLEAN, UV_SIDE, UV_PAINT);
+    // A & B pillars
+    for (const sx of [-1, 1]) {
+      addCabinPillar(b, sx, hx * 0.92, -hz + 0.56, 1.16, hx * 0.84, -hz + 0.96, 1.98, 0.055, aoMid, aoCrown);
+      addCabinPillar(b, sx, hx * 0.92, -hz + 1.52, 1.16, hx * 0.84, -hz + 1.54, 1.98, 0.065, aoMid, aoCrown);
+    }
+    // 3 longitudinal stamped roof stiffening ribs
+    for (const rx of [-hx * 0.46, 0, hx * 0.46]) {
+      addAtlasBox(b, rx, 0.25, 1.97, 2.02, 0.045, hz * 0.62, UV_PAINT, UV_PAINT, UV_PAINT, UV_PAINT, aoMid, aoCrown);
+    }
+    // Recessed front grille & rear license plate details
+    addAtlasBox(b, 0, -hz - 0.005, 0.68, 0.96, hx * 0.46, 0.02, UV_GRILLE, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0,  hz + 0.005, 0.66, 0.80, 0.24, 0.015, UV_TRIM, UV_PLATE, UV_TRIM, UV_TRIM, aoTrimT, aoCrown);
+    addSideMirrors(b, hx * 0.94, 1.24, -hz + 0.78, aoTrimB, aoTrimT, aoMid, aoCrown);
   } else if (sh.name === 'pickup') {
-    b.box(0, 0, 0.32, 0.50, hx * 0.90, hz * 0.97, 0, trim);
-    b.box(0, -hz + 0.06, 0.40, 0.58, hx * 0.98, 0.08, 0, trim);
-    b.box(0, hz - 0.06, 0.42, 0.60, hx * 0.96, 0.08, 0, trim);
-    addAtlasFrustum(b, hx, -hz, hz, 0.44, hx * 0.95, -hz + 0.09, hz - 0.05, 1.08, body, body, body, body, false);
-    addAtlasFrustum(b, hx * 0.93, -hz + 0.10, -0.88, 1.06, hx * 0.88, -hz + 0.22, -0.86, 1.15, body, bodyShade, body, body, false);
-    addAtlasFrustum(b, hx * 0.92, -0.92, 0.44, 1.08, hx * 0.80, -0.46, 0.34, 1.82, roof, glass, glass, glass, true);
-    b.box(0, hz * 0.52, 0.96, 1.09, hx * 0.84, hz * 0.44, 0, bed);
+    // Underbody chassis rail
+    addAtlasBox(b, 0, 0, 0.30, 0.48, hx * 0.88, hz * 0.95, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Heavy-duty front & rear step bumpers
+    addAtlasBox(b, 0, -hz - 0.02, 0.38, 0.58, hx * 1.01, 0.09, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0,  hz + 0.02, 0.40, 0.60, hx * 1.00, 0.09, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Forward engine bay + cab lower tub (front fascia to cab rear)
+    addAtlasFrustum(b, hx, -hz, 0.48, 0.44, hx * 0.95, -hz + 0.09, 0.48, 1.08, aoSill, aoMid, UV_FRONT, UV_PAINT, UV_SIDE, UV_PAINT);
+    // Sloped sculpted hood
+    addAtlasFrustum(b, hx * 0.93, -hz + 0.08, -0.86, 1.06, hx * 0.87, -hz + 0.24, -0.84, 1.18, aoLower, aoCrown, UV_FRONT, UV_PAINT, UV_PAINT, UV_PAINT);
+    // Forward cab greenhouse (clean B-pillar-free front & rear windows, side windows with pillar)
+    addAtlasFrustum(b, hx * 0.90, -0.88, 0.44, 1.08, hx * 0.78, -0.44, 0.34, 1.82, aoGlassB, aoGlassT, UV_GLASS_CLEAN, UV_GLASS_CLEAN, UV_GLASS_SIDE, UV_PAINT);
+    // A & B cab pillars
+    for (const sx of [-1, 1]) {
+      addCabinPillar(b, sx, hx * 0.90, -0.86, 1.08, hx * 0.78, -0.44, 1.82, 0.052, aoMid, aoCrown);
+      addCabinPillar(b, sx, hx * 0.90,  0.42, 1.08, hx * 0.78,  0.34, 1.82, 0.060, aoMid, aoCrown);
+    }
+    // True open pickup cargo bed: recessed dark ribbed bed floor + sculpted left/right side walls + tailgate
+    const bedZ0 = 0.48, bedZ1 = hz - 0.04;
+    const bedLenH = (bedZ1 - bedZ0) * 0.5;
+    const bedMidZ = (bedZ0 + bedZ1) * 0.5;
+    // Lower bed floor tub (recessed down to y = 0.74 so bed is genuinely open!)
+    addAtlasBox(b, 0, bedMidZ, 0.44, 0.74, hx * 0.88, bedLenH, UV_BED, UV_BED, UV_BED, UV_BED, aoBedB, aoBedT);
+    // Left & right sculpted bed side walls (painted exterior + top rail, dark inner wall)
+    for (const sx of [-1, 1]) {
+      addAtlasBox(b, sx * (hx - 0.09), bedMidZ, 0.44, 1.08, 0.09, bedLenH, UV_PAINT, UV_PAINT, UV_SIDE, UV_PAINT, aoSill, aoMid);
+    }
+    // Rear sculpted tailgate (rear fascia exterior, clean painted top cap)
+    addAtlasBox(b, 0, bedZ1 - 0.06, 0.44, 1.08, hx * 0.96, 0.06, UV_BED, UV_REAR, UV_PAINT, UV_PAINT, aoSill, aoMid);
+    // Recessed front grille & license plate
+    addAtlasBox(b, 0, -hz - 0.005, 0.66, 0.92, hx * 0.44, 0.02, UV_GRILLE, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addSideMirrors(b, hx * 0.93, 1.12, -0.64, aoTrimB, aoTrimT, aoMid, aoCrown);
   } else if (sh.name === 'hatch') {
-    b.box(0, 0, 0.22, 0.38, hx * 0.92, hz * 0.97, 0, trim);
-    b.box(0, -hz + 0.05, 0.28, 0.46, hx * 0.98, 0.06, 0, trim);
-    b.box(0, hz - 0.05, 0.30, 0.48, hx * 0.96, 0.06, 0, trim);
-    addAtlasFrustum(b, hx, -hz, hz, 0.34, hx * 0.94, -hz + 0.08, hz - 0.06, 0.90, body, body, body, body, false);
-    addAtlasFrustum(b, hx * 0.90, -hz + 0.10, -0.64, 0.88, hx * 0.84, -hz + 0.22, -0.62, 0.96, body, bodyShade, body, body, false);
-    addAtlasFrustum(b, hx * 0.88, -0.66, hz - 0.14, 0.90, hx * 0.74, -0.14, hz - 0.46, 1.44, roof, glass, glass, glass, true);
+    // Underbody rocker
+    addAtlasBox(b, 0, 0, 0.22, 0.36, hx * 0.90, hz * 0.95, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Sculpted front & rear bumpers
+    addAtlasBox(b, 0, -hz - 0.02, 0.26, 0.46, hx * 1.01, 0.07, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0,  hz + 0.02, 0.28, 0.48, hx * 1.00, 0.07, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Sculpted lower body
+    addAtlasFrustum(b, hx, -hz, hz, 0.34, hx * 0.94, -hz + 0.08, hz - 0.06, 0.90, aoSill, aoMid, UV_FRONT, UV_REAR, UV_SIDE, UV_PAINT);
+    // Sloped hood
+    addAtlasFrustum(b, hx * 0.90, -hz + 0.08, -0.62, 0.88, hx * 0.83, -hz + 0.24, -0.60, 0.98, aoLower, aoCrown, UV_FRONT, UV_PAINT, UV_PAINT, UV_PAINT);
+    // Extended hatchback / compact-SUV greenhouse (clean B-pillar-free front & rear windows)
+    addAtlasFrustum(b, hx * 0.88, -0.64, hz - 0.14, 0.90, hx * 0.74, -0.14, hz - 0.48, 1.46, aoGlassB, aoGlassT, UV_GLASS_CLEAN, UV_GLASS_CLEAN, UV_GLASS_SIDE, UV_PAINT);
+    // A/B/C pillars
+    for (const sx of [-1, 1]) {
+      addCabinPillar(b, sx, hx * 0.88, -0.62, 0.90, hx * 0.74, -0.14, 1.46, 0.048, aoMid, aoCrown);
+      addCabinPillar(b, sx, hx * 0.88,  0.28, 0.90, hx * 0.74,  0.28, 1.46, 0.044, aoMid, aoCrown);
+      addCabinPillar(b, sx, hx * 0.88, hz - 0.18, 0.90, hx * 0.74, hz - 0.48, 1.46, 0.056, aoMid, aoCrown);
+    }
+    // Roof rails / rack (SUV/crossover utility detail) + subtle rear roof spoiler lip
+    for (const sx of [-1, 1]) {
+      addAtlasBox(b, sx * (hx * 0.60), 0.56, 1.46, 1.52, 0.032, 0.66, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    }
+    addAtlasBox(b, 0, 0.22, 1.48, 1.515, hx * 0.60, 0.03, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0, 0.96, 1.48, 1.515, hx * 0.60, 0.03, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0, hz - 0.44, 1.42, 1.47, hx * 0.72, 0.08, UV_PAINT, UV_PAINT, UV_PAINT, UV_PAINT, aoMid, aoCrown);
+    // Front grille accent & mirrors
+    addAtlasBox(b, 0, -hz - 0.005, 0.52, 0.72, hx * 0.42, 0.02, UV_GRILLE, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addSideMirrors(b, hx * 0.91, 0.94, -0.44, aoTrimB, aoTrimT, aoMid, aoCrown);
   } else {
-    b.box(0, 0, 0.24, 0.40, hx * 0.92, hz * 0.97, 0, trim);
-    b.box(0, -hz + 0.05, 0.30, 0.50, hx * 0.98, 0.07, 0, trim);
-    b.box(0, hz - 0.05, 0.32, 0.52, hx * 0.96, 0.07, 0, trim);
-    addAtlasFrustum(b, hx, -hz, hz, 0.36, hx * 0.94, -hz + 0.08, hz - 0.06, 0.93, body, body, body, body, false);
-    addAtlasFrustum(b, hx * 0.92, -hz + 0.10, -0.76, 0.91, hx * 0.86, -hz + 0.24, -0.74, 0.99, body, bodyShade, body, body, false);
-    addAtlasFrustum(b, hx * 0.90, 1.16, hz - 0.08, 0.92, hx * 0.84, 1.18, hz - 0.18, 0.98, body, body, bodyShade, body, false);
-    addAtlasFrustum(b, hx * 0.88, -0.78, 1.20, 0.94, hx * 0.74, -0.22, 0.76, 1.46, roof, glass, glass, glass, true);
+    // Sculpted 3-box sedan
+    addAtlasBox(b, 0, 0, 0.24, 0.38, hx * 0.90, hz * 0.95, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Distinct sculpted front & rear bumpers
+    addAtlasBox(b, 0, -hz - 0.02, 0.28, 0.48, hx * 1.01, 0.08, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addAtlasBox(b, 0,  hz + 0.02, 0.30, 0.50, hx * 1.00, 0.08, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    // Sculpted lower body
+    addAtlasFrustum(b, hx, -hz, hz, 0.36, hx * 0.94, -hz + 0.08, hz - 0.06, 0.93, aoSill, aoMid, UV_FRONT, UV_REAR, UV_SIDE, UV_PAINT);
+    // Sloped hood (clean solid painted top, front fascia nose)
+    addAtlasFrustum(b, hx * 0.92, -hz + 0.08, -0.74, 0.91, hx * 0.85, -hz + 0.26, -0.72, 1.01, aoLower, aoCrown, UV_FRONT, UV_PAINT, UV_PAINT, UV_PAINT);
+    // Sculpted rear trunk deck (clean solid painted top, rear fascia tail)
+    addAtlasFrustum(b, hx * 0.90, 1.14, hz - 0.06, 0.92, hx * 0.84, 1.16, hz - 0.16, 1.00, aoLower, aoCrown, UV_PAINT, UV_REAR, UV_PAINT, UV_PAINT);
+    // Recessed cabin greenhouse (clean B-pillar-free front & rear windshields, side windows with B-pillar)
+    addAtlasFrustum(b, hx * 0.88, -0.76, 1.18, 0.94, hx * 0.74, -0.20, 0.74, 1.47, aoGlassB, aoGlassT, UV_GLASS_CLEAN, UV_GLASS_CLEAN, UV_GLASS_SIDE, UV_PAINT);
+    // Distinct A/B/C pillars
+    for (const sx of [-1, 1]) {
+      addCabinPillar(b, sx, hx * 0.88, -0.74, 0.94, hx * 0.74, -0.20, 1.47, 0.048, aoMid, aoCrown);
+      addCabinPillar(b, sx, hx * 0.88,  0.22, 0.94, hx * 0.74,  0.22, 1.47, 0.042, aoMid, aoCrown);
+      addCabinPillar(b, sx, hx * 0.88,  1.14, 0.94, hx * 0.74,  0.74, 1.47, 0.056, aoMid, aoCrown);
+    }
+    // Front grille accent & mirrors
+    addAtlasBox(b, 0, -hz - 0.005, 0.56, 0.76, hx * 0.42, 0.02, UV_GRILLE, UV_TRIM, UV_TRIM, UV_TRIM, aoTrimB, aoTrimT);
+    addSideMirrors(b, hx * 0.92, 0.97, -0.56, aoTrimB, aoTrimT, aoMid, aoCrown);
   }
   addWheelWellRecesses(b, sh);
   return b.geometry();
 }
 
-/** PROP-045: Unit emissive headlights centered at Y=0, scaled per-shape by (hx, hlH, hz) and offset by sh.hlY. */
+/** PROP-045 / A17: Flush emissive headlights recessed against the front fascia (no 5-6 cm floating gap). */
 function headlightsGeometry() {
   const b = new Bucket();
   const head = [1.0, 0.95, 0.78];
   for (const sx of [-1, 1]) {
-    b.box(sx * 0.66, -1.024, -0.5, 0.5, 0.17, 0.010, 0, head);
+    b.box(sx * 0.66, -0.988, -0.5, 0.5, 0.17, 0.012, 0, head);
   }
   return b.geometry();
 }
 
-/** PROP-045: Unit emissive rear brake/hazard lights centered at Y=0, scaled per-shape by (hx, tlH, hz) and offset by sh.tlY. */
+/** PROP-045 / A17: Flush emissive rear brake/hazard lights recessed against the rear fascia. */
 function brakelightsGeometry() {
   const b = new Bucket();
   const white = [1, 1, 1];
   for (const sx of [-1, 1]) {
-    b.box(sx * 0.70, 1.024, -0.5, 0.5, 0.18, 0.010, 0, white);
+    b.box(sx * 0.70, 0.990, -0.5, 0.5, 0.18, 0.012, 0, white);
   }
   return b.geometry();
 }
@@ -593,10 +815,11 @@ function shadowQuadGeometry() {
 }
 
 /**
- * PROP-039: Low-poly (~36 tris) seated driver silhouette (torso + head that turns into curves + forearms on wheel)
- * attached to occupied near-LOD traffic vehicles so cabins are never ghost-driven empty shells.
+ * PROP-039 / A14 / P3: Shared low-poly driver & mid-LOD dark cabin geometries/materials
+ * (zero per-slot BoxGeometry duplication).
  */
 let _driverMats = null;
+let _driverGeos = null;
 function getDriverMaterials() {
   if (_driverMats) return _driverMats;
   const p = registry.PSXPipeline;
@@ -605,46 +828,56 @@ function getDriverMaterials() {
     jacket: mk(0x232730),
     skin: mk(0xc49474),
     hair: mk(0x1b1715),
+    cabinDark: mk(0x13161b),
   };
   return _driverMats;
 }
 
+function getDriverGeometries() {
+  if (_driverGeos) return _driverGeos;
+  _driverGeos = {
+    torso: new THREE.BoxGeometry(0.36, 0.42, 0.22),
+    head: new THREE.BoxGeometry(0.18, 0.21, 0.20),
+    hair: new THREE.BoxGeometry(0.19, 0.07, 0.21),
+    arm: new THREE.BoxGeometry(0.08, 0.08, 0.30),
+    seatBack: new THREE.BoxGeometry(1.18, 0.46, 0.16),
+    dash: new THREE.BoxGeometry(1.26, 0.26, 0.30),
+  };
+  return _driverGeos;
+}
+
 function createDriverSilhouette(sh) {
   const mats = getDriverMaterials();
+  const geos = getDriverGeometries();
   const group = new THREE.Group();
   group.name = 'driverSilhouette';
 
-  // Seated torso (12 tris)
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.42, 0.22), mats.jacket);
+  const torso = new THREE.Mesh(geos.torso, mats.jacket);
   torso.position.set(0, 0.18, 0.04);
   group.add(torso);
 
-  // Head pivot for subtle turn look-ahead (12 + 4 tris)
   const headPivot = new THREE.Group();
   headPivot.name = 'driverHead';
   headPivot.position.set(0, 0.44, 0.02);
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.21, 0.20), mats.skin);
+  const head = new THREE.Mesh(geos.head, mats.skin);
   head.position.set(0, 0.09, 0);
   headPivot.add(head);
-  const hair = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.07, 0.21), mats.hair);
+  const hair = new THREE.Mesh(geos.hair, mats.hair);
   hair.position.set(0, 0.18, 0.01);
   headPivot.add(hair);
   group.add(headPivot);
 
-  // Left & right forearms reaching toward steering wheel (2 x 12 tris, shared geometry)
-  const armGeo = new THREE.BoxGeometry(0.08, 0.08, 0.30);
-  const armL = new THREE.Mesh(armGeo, mats.jacket);
+  const armL = new THREE.Mesh(geos.arm, mats.jacket);
   armL.position.set(-0.17, 0.24, -0.15);
   armL.rotation.x = 0.25;
   armL.rotation.y = -0.18;
   group.add(armL);
-  const armR = new THREE.Mesh(armGeo, mats.jacket);
+  const armR = new THREE.Mesh(geos.arm, mats.jacket);
   armR.position.set(0.17, 0.24, -0.15);
   armR.rotation.x = 0.25;
   armR.rotation.y = 0.18;
   group.add(armR);
 
-  // Position on left-hand driver seat relative to vehicle body center
   const seatX = -(sh.hx || 0.9) * 0.38;
   const seatY = (sh.seatY || 0.88) - 0.65;
   const seatZ = sh.seatZ || -0.18;
@@ -654,38 +887,175 @@ function createDriverSilhouette(sh) {
 }
 
 /**
- * PROP-054: Attach a paint-matched rear cargo van canopy on near-LOD van models so vans
- * keep their enclosed van silhouette when promoted from far LOD instead of morphing into a pickup/semi.
+ * A14 / P24: Lightweight dark interior cabin + driver head/shoulders silhouette shown in mid-LOD (14-55 m)
+ * when setLodLevel('mid') hides the detailed interiorGroup, so cars never turn into empty ghost shells.
  */
-function attachVanCanopy(vis) {
-  if (!vis || !vis.root || !vis.spec || vis.spec.key === 'van') return;
+function createMidLodCabin(sh) {
+  const mats = getDriverMaterials();
+  const geos = getDriverGeometries();
+  const group = new THREE.Group();
+  group.name = 'midLodCabin';
+  group.visible = false;
+
+  const baseY = (sh.seatY || 0.88) - 0.65;
+  const baseZ = sh.seatZ || -0.18;
+  const wScale = clamp((sh.hx || 0.9) / 0.9, 0.85, 1.15);
+
+  const seatBack = new THREE.Mesh(geos.seatBack, mats.cabinDark);
+  seatBack.scale.set(wScale, 1, 1);
+  seatBack.position.set(0, baseY + 0.16, baseZ + 0.22);
+  group.add(seatBack);
+
+  const dash = new THREE.Mesh(geos.dash, mats.cabinDark);
+  dash.scale.set(wScale, 1, 1);
+  dash.position.set(0, baseY + 0.12, baseZ - 0.44);
+  group.add(dash);
+
+  const seatX = -(sh.hx || 0.9) * 0.38;
+  const torso = new THREE.Mesh(geos.torso, mats.jacket);
+  torso.position.set(seatX, baseY + 0.18, baseZ + 0.04);
+  group.add(torso);
+
+  const headPivot = new THREE.Group();
+  headPivot.name = 'midDriverHead';
+  headPivot.position.set(seatX, baseY + 0.44, baseZ + 0.02);
+  const head = new THREE.Mesh(geos.head, mats.skin);
+  head.position.set(0, 0.09, 0);
+  headPivot.add(head);
+  const hair = new THREE.Mesh(geos.hair, mats.hair);
+  hair.position.set(0, 0.18, 0.01);
+  headPivot.add(hair);
+  group.add(headPivot);
+
+  group.userData = { headPivot };
+  return group;
+}
+
+/**
+ * A18 / P26: Sculpted textured van92 rear/upper body shell for near-LOD van slots when VehicleModels
+ * lacks a native 'van92' spec (replaces the old untextured box canopy with sloped nose cowling,
+ * side sliding-door panels, proper split rear doors, roof ribs, and clean per-face atlas UVs).
+ */
+let _van92ShellGeo = null;
+function getSculptedVan92ShellGeometry() {
+  if (_van92ShellGeo) return _van92ShellGeo;
+  const b = new Bucket();
+  const aoLow = [0.76, 0.77, 0.80];
+  const aoMid = [0.90, 0.91, 0.94];
+  const aoTop = [1.00, 1.00, 1.00];
+  const aoGlassB = [0.84, 0.88, 0.94];
+  const aoGlassT = [1.00, 1.00, 1.00];
+  const hx = 0.95;
+  // Enclosed rear cargo & upper van cabin seamlessly bridging cab roof to rear bumper
+  addAtlasFrustum(b, hx, -0.18, 2.34, 0.24, hx * 0.90, -0.14, 2.26, 1.24, aoLow, aoTop, UV_PAINT, UV_GLASS_CLEAN, UV_SIDE, UV_PAINT);
+  // Lower rear cargo skirt matching rear doors & license plate fascia
+  addAtlasBox(b, 0, 2.30, -0.12, 0.28, hx * 0.98, 0.06, UV_PAINT, UV_REAR, UV_SIDE, UV_PAINT, aoLow, aoMid);
+  // Sloped front nose cowling fairing above windshield header
+  addAtlasFrustum(b, hx * 0.88, -1.08, -0.14, 1.02, hx * 0.84, -0.74, -0.14, 1.24, aoMid, aoTop, UV_PAINT, UV_PAINT, UV_PAINT, UV_PAINT);
+  // 3 longitudinal stamped roof stiffening ribs
+  for (const rx of [-0.46, 0, 0.46]) {
+    addAtlasBox(b, rx, 0.84, 1.23, 1.28, 0.045, 1.38, UV_PAINT, UV_PAINT, UV_PAINT, UV_PAINT, aoMid, aoTop);
+  }
+  // Split rear door center seam trim
+  addAtlasBox(b, 0, 2.33, 0.26, 1.18, 0.018, 0.016, UV_TRIM, UV_TRIM, UV_TRIM, UV_TRIM, aoLow, aoMid);
+  _van92ShellGeo = b.geometry();
+  return _van92ShellGeo;
+}
+
+function attachSculptedVan92Body(vis) {
+  if (!vis || !vis.root || !vis.spec || vis.spec.key === 'van92' || vis.spec.key === 'van') return;
   const p = registry.PSXPipeline;
-  const canopyMat = p && p.makePSXMaterial ? p.makePSXMaterial({ color: 0xd8d4c8 }) : new THREE.MeshLambertMaterial({ color: 0xd8d4c8 });
-  const canopy = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.86, 2.38), canopyMat);
-  canopy.name = 'vanCargoCanopy';
-  canopy.position.set(0, 0.78, 1.05);
-  vis.root.add(canopy);
+  const atlas = createTrafficAtlasTexture();
+  const baseOpts = {
+    color: 0xffffff,
+    vertexColors: true,
+    shininess: 38,
+    specular: 0x3a4048,
+    ...(atlas ? { map: atlas, transparent: false } : {}),
+  };
+  const shellMat = p && p.makePSXMaterial
+    ? p.makePSXMaterial({ ...baseOpts, usePhong: true })
+    : new THREE.MeshPhongMaterial(baseOpts);
+  const paintTint = { value: new THREE.Color(0xd8d4c8) };
+  const prevCompile = shellMat.onBeforeCompile;
+  const prevKey = typeof shellMat.customProgramCacheKey === 'function' ? shellMat.customProgramCacheKey.bind(shellMat) : null;
+  shellMat.customProgramCacheKey = function () {
+    return (prevKey ? prevKey() : 'traffic_van92') + '_pmask512_tint';
+  };
+  shellMat.onBeforeCompile = function (shader, renderer) {
+    if (typeof prevCompile === 'function') prevCompile.call(this, shader, renderer);
+    shader.uniforms.uPaintTint = paintTint;
+    shader.fragmentShader = 'uniform vec3 uPaintTint;\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <map_fragment>',
+      `#ifdef USE_MAP
+        vec4 texelColor = texture2D( map, vUv );
+        texelColor = mapTexelToLinear( texelColor );
+        #if defined( USE_COLOR )
+          diffuseColor.rgb *= mix( texelColor.rgb, texelColor.rgb * uPaintTint * vColor.rgb, texelColor.a );
+        #else
+          diffuseColor.rgb *= mix( texelColor.rgb, texelColor.rgb * uPaintTint, texelColor.a );
+        #endif
+      #endif`
+    );
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      `#ifndef USE_MAP
+        #if defined( USE_COLOR )
+          diffuseColor.rgb *= uPaintTint * vColor.rgb;
+        #endif
+      #endif`
+    );
+  };
+  const geo = getSculptedVan92ShellGeometry();
+  const shell = new THREE.Mesh(geo, shellMat);
+  shell.name = 'van92SculptedBody';
+  shell.position.set(0, 0.06, 0);
+  vis.root.add(shell);
   const prevSetPaint = vis.setPaintColor;
   vis.setPaintColor = function (hex, finish) {
     if (typeof prevSetPaint === 'function') prevSetPaint.call(vis, hex, finish);
-    if (canopyMat && canopyMat.color && hex != null) canopyMat.color.setHex(hex);
+    if (hex != null) paintTint.value.setHex(hex);
   };
+}
+
+/**
+ * A15 / P27: 2D SAT OBB overlap test with Minimum Translation Vector (MTV) oriented from A -> B.
+ * Returns true if within `margin`; out.depth is physical penetration (ra + rb - dist, clamped >= 0).
+ */
+function obbOverlapMTV(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin, out) {
+  const cA = Math.cos(ayaw), sA = Math.sin(ayaw);
+  const cB = Math.cos(byaw), sB = Math.sin(byaw);
+  const dx = bx - ax, dz = bz - az;
+  let minPen = Infinity;
+  let bestNx = 1, bestNz = 0;
+  for (let k = 0; k < 4; k++) {
+    let ux = k === 0 ? cA : k === 1 ? sA : k === 2 ? cB : sB;
+    let uz = k === 0 ? -sA : k === 1 ? cA : k === 2 ? -sB : cB;
+    const ra = Math.abs(ahx * (cA * ux - sA * uz)) + Math.abs(ahz * (sA * ux + cA * uz));
+    const rb = Math.abs(bhx * (cB * ux - sB * uz)) + Math.abs(bhz * (sB * ux + cB * uz));
+    const proj = dx * ux + dz * uz;
+    const absProj = Math.abs(proj);
+    if (absProj > ra + rb + margin) return false;
+    const pen = (ra + rb) - absProj;
+    if (pen < minPen) {
+      minPen = pen;
+      if (proj < 0) { ux = -ux; uz = -uz; }
+      bestNx = ux;
+      bestNz = uz;
+    }
+  }
+  if (out) {
+    out.nx = bestNx;
+    out.nz = bestNz;
+    out.depth = minPen > 0 ? minPen : 0;
+  }
+  return true;
 }
 
 /** Do two yawed boxes come within `margin` of each other? (physics yaw convention) */
 function nearOBB(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin) {
-  const cA = Math.cos(ayaw), sA = Math.sin(ayaw);
-  const cB = Math.cos(byaw), sB = Math.sin(byaw);
-  const dx = bx - ax, dz = bz - az;
-  // 4 separating axes (local X and Z of A and B) — zero allocations
-  for (let k = 0; k < 4; k++) {
-    const ux = k === 0 ? cA : k === 1 ? sA : k === 2 ? cB : sB;
-    const uz = k === 0 ? -sA : k === 1 ? cA : k === 2 ? -sB : cB;
-    const ra = Math.abs(ahx * (cA * ux - sA * uz)) + Math.abs(ahz * (sA * ux + cA * uz));
-    const rb = Math.abs(bhx * (cB * ux - sB * uz)) + Math.abs(bhz * (sB * ux + cB * uz));
-    if (Math.abs(dx * ux + dz * uz) > ra + rb + margin) return false;
-  }
-  return true;
+  return obbOverlapMTV(ax, az, ahx, ahz, ayaw, bx, bz, bhx, bhz, byaw, margin, null);
 }
 
 /**
@@ -743,6 +1113,62 @@ export function createTraffic(region, scene, opts) {
   function cellKey(cx, cz) {
     return ((cx + 32768) * 65536) + (cz + 32768);
   }
+  function swapPopItem(arr, item) {
+    if (!arr) return;
+    const n = arr.length;
+    for (let i = 0; i < n; i++) {
+      if (arr[i] === item) {
+        arr[i] = arr[n - 1];
+        arr.length = n - 1;
+        return;
+      }
+    }
+  }
+  function removeCarFromSpatial(o) {
+    if (o._cellKey >= 0) {
+      swapPopItem(spatialGrid.get(o._cellKey), o);
+      o._cellKey = -1;
+    }
+    if (o._laneKey >= 0) {
+      swapPopItem(edgeLaneBuckets.get(o._laneKey), o);
+      o._laneKey = -1;
+    }
+    if (o._prevLaneKey >= 0) {
+      swapPopItem(edgeLaneBuckets.get(o._prevLaneKey), o);
+      o._prevLaneKey = -1;
+    }
+  }
+  /** A16 / P28: Incrementally move car between spatial hash cells & edge-lane buckets every step (zero alloc). */
+  function updateCarSpatialCell(o) {
+    const ck = cellKey(Math.floor(o.x / SPATIAL_CELL), Math.floor(o.z / SPATIAL_CELL));
+    if (o._cellKey !== ck) {
+      if (o._cellKey >= 0) swapPopItem(spatialGrid.get(o._cellKey), o);
+      let sCell = spatialGrid.get(ck);
+      if (!sCell) { sCell = allocBucket(); spatialGrid.set(ck, sCell); }
+      sCell.push(o);
+      o._cellKey = ck;
+    }
+    const lk = o.turning ? -1 : laneKey(o.edgeId, o.dir, o.laneIndex);
+    if (o._laneKey !== lk) {
+      if (o._laneKey >= 0) swapPopItem(edgeLaneBuckets.get(o._laneKey), o);
+      if (lk >= 0) {
+        let lb = edgeLaneBuckets.get(lk);
+        if (!lb) { lb = allocBucket(); edgeLaneBuckets.set(lk, lb); }
+        lb.push(o);
+      }
+      o._laneKey = lk;
+    }
+    const plk = (!o.turning && o.prevLaneIndex !== o.laneIndex) ? laneKey(o.edgeId, o.dir, o.prevLaneIndex) : -1;
+    if (o._prevLaneKey !== plk) {
+      if (o._prevLaneKey >= 0) swapPopItem(edgeLaneBuckets.get(o._prevLaneKey), o);
+      if (plk >= 0) {
+        let plb = edgeLaneBuckets.get(plk);
+        if (!plb) { plb = allocBucket(); edgeLaneBuckets.set(plk, plb); }
+        plb.push(o);
+      }
+      o._prevLaneKey = plk;
+    }
+  }
   function rebuildSpatialIndices() {
     edgeLaneBuckets.clear();
     spatialGrid.clear();
@@ -755,16 +1181,21 @@ export function createTraffic(region, scene, opts) {
       let sCell = spatialGrid.get(ck);
       if (!sCell) { sCell = allocBucket(); spatialGrid.set(ck, sCell); }
       sCell.push(o);
+      o._cellKey = ck;
+      o._laneKey = -1;
+      o._prevLaneKey = -1;
       if (!o.turning) {
         const lk = laneKey(o.edgeId, o.dir, o.laneIndex);
         let lb = edgeLaneBuckets.get(lk);
         if (!lb) { lb = allocBucket(); edgeLaneBuckets.set(lk, lb); }
         lb.push(o);
+        o._laneKey = lk;
         if (o.prevLaneIndex !== o.laneIndex) {
           const plk = laneKey(o.edgeId, o.dir, o.prevLaneIndex);
           let plb = edgeLaneBuckets.get(plk);
           if (!plb) { plb = allocBucket(); edgeLaneBuckets.set(plk, plb); }
           plb.push(o);
+          o._prevLaneKey = plk;
         }
       }
     }
@@ -1057,6 +1488,7 @@ export function createTraffic(region, scene, opts) {
         p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0,
         nextEdgeId: id, nextDir: 1, nextLane: 0, nextS: 0,
         plannedNextEdgeId: -1, plannedNextDir: 1, plannedNextLane: 0,
+        _cellKey: -1, _laneKey: -1, _prevLaneKey: -1,
       };
       sampleSlope(c, _slopeRes);
       c.gy = _slopeRes.gy;
@@ -1064,6 +1496,7 @@ export function createTraffic(region, scene, opts) {
       c.roll = _slopeRes.roll;
       nextId++;
       cars.push(c);
+      updateCarSpatialCell(c);
       return;
     }
   }
@@ -2065,8 +2498,13 @@ export function createTraffic(region, scene, opts) {
   if (scene) {
     const p = registry.PSXPipeline;
     const atlas = createTrafficAtlasTexture();
-    const matOpts = atlas ? { vertexColors: true, map: atlas, transparent: false } : { vertexColors: true };
-    const mat = p && p.makePSXMaterial ? p.makePSXMaterial(matOpts) : new THREE.MeshLambertMaterial(matOpts);
+    // A11 / P20: Phong clearcoat specular (shininess 38, specular 0x3a4048) + baked Vertex AO
+    const matBase = atlas
+      ? { vertexColors: true, map: atlas, transparent: false, shininess: 38, specular: 0x3a4048 }
+      : { vertexColors: true, shininess: 38, specular: 0x3a4048 };
+    const mat = p && p.makePSXMaterial
+      ? p.makePSXMaterial({ ...matBase, usePhong: true })
+      : new THREE.MeshPhongMaterial(matBase);
     applyAlphaPaintMaskShader(mat);
     meshes = SHAPES.map((sh) => {
       const m = new THREE.InstancedMesh(shapeGeometry(sh), mat, opts.count);
@@ -2133,7 +2571,8 @@ export function createTraffic(region, scene, opts) {
     speedMs: 0,
     steerAngle: 0,
     wheelStates: [
-      { spinAngle: 0 }, { spinAngle: 0 }, { spinAngle: 0 }, { spinAngle: 0 },
+      { spinAngle: 0, compression: 0 }, { spinAngle: 0, compression: 0 },
+      { spinAngle: 0, compression: 0 }, { spinAngle: 0, compression: 0 },
     ],
     lightStates: { brake: 0, reverse: 0, hlL: 1, hlR: 1, tlL: 1, tlR: 1, turnL: 0, turnR: 0, hazard: 0 },
   };
@@ -2142,7 +2581,12 @@ export function createTraffic(region, scene, opts) {
     const sh = SHAPES[shapeIdx];
     if (sh.name === 'van') {
       const VM = registry.VehicleModels;
-      if (VM && VM.VEHICLE_SPECS && VM.VEHICLE_SPECS.van) return 'van';
+      if (VM && VM.VEHICLE_SPECS) {
+        if (VM.VEHICLE_SPECS.van92) return 'van92';
+        if (VM.VEHICLE_SPECS.van) return 'van';
+        return 'pickup4x4';
+      }
+      return 'van92';
     }
     return sh.specKey;
   }
@@ -2150,21 +2594,34 @@ export function createTraffic(region, scene, opts) {
   function buildNearSlot(shapeIdx) {
     const sh = SHAPES[shapeIdx];
     const vis = near.build(resolveNearSpecKey(shapeIdx));
-    if (sh.name === 'van') attachVanCanopy(vis);
-    // A19: Reuse vehicle_models.js built-in driver silhouette (never attach a duplicate overlapping driver)
+    if (sh.name === 'van') attachSculptedVan92Body(vis);
+    // P3: Release unused deform basePositions buffers on kinematic-only near-LOD traffic pool slots
+    if (vis && vis.panels && typeof vis.panels.forEach === 'function') {
+      vis.panels.forEach((panel) => {
+        if (panel && panel.basePositions) panel.basePositions = null;
+      });
+    }
+    if (vis) {
+      if (!vis.userData) vis.userData = {};
+      vis.userData._trafficArchetype = sh.name;
+    }
+    // A19 + A14: Reuse built-in driver in high-LOD and attach low-poly midLodCabin for 14-55 m mid-LOD
     let driver = null;
+    let midCabin = null;
     if (vis && vis.root) {
       const hasBuiltInDriver = Boolean(vis.internals && vis.internals.driverSilhouette);
       if (!hasBuiltInDriver) {
         driver = createDriverSilhouette(sh);
         vis.root.add(driver);
       }
+      midCabin = createMidLodCabin(sh);
+      vis.root.add(midCabin);
       vis.root.visible = false;
     }
     if (vis && vis.shadow) vis.shadow.visible = false;
     if (vis && vis.setHeadlights) vis.setHeadlights(headlightsOn);
     if (vis && typeof vis.setThermalVision === 'function') vis.setThermalVision(_thermalOn);
-    const slot = { vis, car: null, driver };
+    const slot = { vis, car: null, driver, midCabin };
     pool[shapeIdx].push(slot);
     totalPoolSlots++;
     if (vis && vis.root) scene.add(vis.root);
@@ -2268,19 +2725,29 @@ export function createTraffic(region, scene, opts) {
         r.visible = !!c;
         if (sh) sh.visible = !!c;
         if (p.driver) p.driver.visible = !!c;
+        if (p.midCabin) p.midCabin.visible = false;
         if (!c) {
           if (typeof p.vis.setCastShadow === 'function') p.vis.setCastShadow(false);
           continue;
         }
         const dNear = Math.hypot(c.x - px, c.z - pz);
+        const isMidLod = dNear > 14;
         if (typeof p.vis.setCastShadow === 'function') {
           p.vis.setCastShadow(dNear <= 55);
         }
-        // A19 / D11: Mid-LOD (14-95 m) omits interior/engine sub-meshes
+        // A19 / A14 / P24: Switch detailed interior/engine to mid-LOD > 14 m, while keeping midLodCabin + driver visible 14-55 m
         if (typeof p.vis.setLodLevel === 'function') {
-          p.vis.setLodLevel(dNear > 14 ? 'mid' : 'high');
+          p.vis.setLodLevel(isMidLod ? 'mid' : 'high');
+        }
+        if (p.midCabin) {
+          const showMidCabin = isMidLod && dNear <= 55;
+          p.midCabin.visible = showMidCabin;
+          if (showMidCabin && p.midCabin.userData && p.midCabin.userData.headPivot) {
+            p.midCabin.userData.headPivot.rotation.y = clamp(c.steerAngle * 0.65, -0.45, 0.45);
+          }
         }
         const s = p.vis.spec || {};
+        const shapeSpec = SHAPES[c.shape];
         // PROP-054: Apply dynamic suspension pitch & roll on top of terrain slope
         const totalPitch = c.pitch + c.suspPitch;
         const totalRoll = c.roll + c.suspRoll;
@@ -2301,7 +2768,23 @@ export function createTraffic(region, scene, opts) {
           dynPayload.rpm = 900 + Math.min(4600, c.speed * 145);
           dynPayload.speedMs = c.speed;
           dynPayload.steerAngle = c.steerAngle;
-          for (let w = 0; w < 4; w++) dynPayload.wheelStates[w].spinAngle = spin;
+          // A17 / P25: Independent per-wheel road-height sampling so wheels never clip through asphalt on hills
+          const cosY = Math.cos(c.yaw), sinY = Math.sin(c.yaw);
+          const sinP = Math.sin(totalPitch), sinR = Math.sin(totalRoll);
+          const halfTrack = (s.halfWidth || shapeSpec.hx) * 0.88;
+          const wbFront = shapeSpec.wfZ, wbRear = shapeSpec.wrZ;
+          const baseGroundY = c.gy + ROAD_LIFT;
+          for (let w = 0; w < 4; w++) {
+            const ws = dynPayload.wheelStates[w];
+            ws.spinAngle = spin;
+            const lx = (w & 1) ? halfTrack : -halfTrack;
+            const lz = w < 2 ? wbFront : wbRear;
+            const wx = c.x + cosY * lx + sinY * lz;
+            const wz = c.z - sinY * lx + cosY * lz;
+            const gWheel = H(wx, wz) + ROAD_LIFT;
+            const rigidBottomY = baseGroundY + (-lz * sinP + lx * sinR);
+            ws.compression = clamp(gWheel - rigidBottomY, -0.14, 0.22);
+          }
           const blinkPhase = (Math.floor(simTime * 2.5) & 1) === 0;
           const hazBlink = c.hazardOn && blinkPhase;
           dynPayload.lightStates.brake = c.braking ? 1 : 0;
@@ -2350,7 +2833,8 @@ export function createTraffic(region, scene, opts) {
       if (wheelsMesh) {
         const wr = sh.wr || 0.34;
         const spin = -(c.wheelSpin / wr);
-        const wxOff = sh.hx - 0.07;
+        const wxOff = sh.hx - 0.09;
+        const cosY = Math.cos(c.yaw), sinY = Math.sin(c.yaw);
         for (let wi = 0; wi < 4; wi++) {
           const isFront = wi < 2;
           const sx = (wi & 1) ? wxOff : -wxOff;
@@ -2361,6 +2845,12 @@ export function createTraffic(region, scene, opts) {
           _ws.set(1, wr, wr);
           _wLocal.compose(_wp, _wq, _ws);
           _wm.multiplyMatrices(_m, _wLocal);
+          // A17 / P25: Clamp wheel world Y to road contact so wheels never pitch/roll into asphalt on hills
+          const wx = c.x + cosY * sx + sinY * sz;
+          const wz = c.z - sinY * sx + cosY * sz;
+          const minWheelY = H(wx, wz) + ROAD_LIFT + wr;
+          const curY = _wm.elements[13];
+          _wm.elements[13] = minWheelY >= curY ? minWheelY : Math.max(minWheelY, curY - 0.14);
           wheelsMesh.setMatrixAt(wheelCount++, _wm);
         }
       }
@@ -2428,7 +2918,18 @@ export function createTraffic(region, scene, opts) {
     }
   }
 
-  function touching(c, sims) {
+  const _mtvScratch = { nx: 1, nz: 0, depth: 0 };
+  const hitCooldowns = new Map();
+  function canApplyPairDamage(idA, idB) {
+    const lo = idA < idB ? idA : idB;
+    const hi = idA < idB ? idB : idA;
+    const key = lo * 1048576 + hi;
+    const nextAllowed = hitCooldowns.get(key);
+    if (nextAllowed != null && simTime < nextAllowed) return false;
+    hitCooldowns.set(key, simTime + HIT_DAMAGE_COOLDOWN);
+    return true;
+  }
+  function touching(c, sims, mtvOut) {
     const sh = SHAPES[c.shape];
     for (let i = 0; i < sims.length; i++) {
       const s = sims[i];
@@ -2436,7 +2937,9 @@ export function createTraffic(region, scene, opts) {
       const dx = s.pos.x - c.x, dz = s.pos.z - c.z;
       if (dx * dx + dz * dz > 144) continue;
       const sp = s.spec || { halfWidth: 0.9, halfLength: 2.2 };
-      if (nearOBB(s.pos.x, s.pos.z, sp.halfWidth, sp.halfLength, s.yaw || 0, c.x, c.z, sh.hx, sh.hz, c.yaw, 0.6)) return s;
+      if (obbOverlapMTV(s.pos.x, s.pos.z, sp.halfWidth, sp.halfLength, s.yaw || 0, c.x, c.z, sh.hx, sh.hz, c.yaw, 0.6, mtvOut)) {
+        return s;
+      }
     }
     return null;
   }
@@ -2533,6 +3036,8 @@ export function createTraffic(region, scene, opts) {
       const c = cars[i];
       advance(c, dt);
       place(c);
+      // A16 / P28: Keep spatial hash & edge-lane buckets fresh every step so later cars never see stale cells
+      updateCarSpatialCell(c);
       const cdx = c.x - px, cdz = c.z - pz;
       if (cdx * cdx + cdz * cdz <= SLOPE_FULL_DIST_SQ || ((frameCount + c.id) & 3) === 0) {
         sampleSlope(c, _slopeRes);
@@ -2556,14 +3061,60 @@ export function createTraffic(region, scene, opts) {
       c.suspRoll += (targetSuspRoll - c.suspRoll) * suspAlpha;
     }
 
+    // A15 / P27: Traffic-vs-traffic MTV overlap separation (prevents intersection stacking & ghosting)
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i];
+      const cSh = SHAPES[c.shape];
+      const cx0 = Math.floor(c.x / SPATIAL_CELL), cz0 = Math.floor(c.z / SPATIAL_CELL);
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const cell = spatialGrid.get(cellKey(cx0 + ox, cz0 + oz));
+          if (!cell) continue;
+          for (let j = 0; j < cell.length; j++) {
+            const o = cell[j];
+            if (o.id <= c.id) continue;
+            const dx = o.x - c.x, dz = o.z - c.z;
+            if (dx * dx + dz * dz > 36) continue;
+            const oSh = SHAPES[o.shape];
+            if (obbOverlapMTV(c.x, c.z, cSh.hx, cSh.hz, c.yaw, o.x, o.z, oSh.hx, oSh.hz, o.yaw, 0, _mtvScratch) && _mtvScratch.depth > 0.01) {
+              const halfSep = _mtvScratch.depth * 0.52;
+              const nx = _mtvScratch.nx, nz = _mtvScratch.nz;
+              c.x -= nx * halfSep; c.z -= nz * halfSep;
+              o.x += nx * halfSep; o.z += nz * halfSep;
+              const cFx = -Math.sin(c.yaw), cFz = -Math.cos(c.yaw);
+              const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
+              if (!c.turning) {
+                c.s = Math.max(0, c.s - (nx * cFx + nz * cFz) * halfSep);
+              }
+              if (!o.turning) {
+                o.s = Math.max(0, o.s + (nx * oFx + nz * oFz) * halfSep);
+              }
+              if (cFx * nx + cFz * nz > 0.25) c.speed = Math.min(c.speed, o.speed * 0.5);
+              if (oFx * (-nx) + oFz * (-nz) > 0.25) o.speed = Math.min(o.speed, c.speed * 0.5);
+              updateCarSpatialCell(c);
+              updateCarSpatialCell(o);
+            }
+          }
+        }
+      }
+    }
+
+    // Periodically prune expired pair cooldowns (every 128 frames)
+    if ((frameCount & 127) === 0 && hitCooldowns.size > 0) {
+      hitCooldowns.forEach((exp, key) => {
+        if (exp <= simTime) hitCooldowns.delete(key);
+      });
+    }
+
     for (let i = cars.length - 1; i >= 0; i--) {
       const c = cars[i];
       if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) {
         releaseNodeQuadrants(c);
+        removeCarFromSpatial(c);
         cars.splice(i, 1);
         continue;
       }
-      const hitter = touching(c, simsScratch);
+      const hitter = touching(c, simsScratch, _mtvScratch);
       if (hitter) {
         const cFx = -Math.sin(c.yaw), cFz = -Math.cos(c.yaw);
         const hvx = hitter.vel ? hitter.vel.x : 0;
@@ -2571,42 +3122,78 @@ export function createTraffic(region, scene, opts) {
         const relSpd = Math.hypot(hvx - cFx * c.speed, hvz - cFz * c.speed);
         const impactSeverity = clamp(relSpd / 18.0, 0.1, 1.0);
         const suggestedPostState = impactSeverity > 0.45 ? 'STOPPED_HAZARD' : (impactSeverity > 0.2 ? 'REJOIN_TRAFFIC' : 'FLEE_PANIC');
-        // A13: Low-severity glancing impacts trigger kinematic post-crash states directly; harder impacts try promotion
+        // A13 + A15: Low-severity glancing impacts (< 3.96 m/s) always separate via MTV and gate damage by 0.35s cooldown
         const isGlancing = impactSeverity < 0.22;
         const ok = isGlancing ? false : opts.onPromote({
           x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
           speed: c.speed, specKey: resolveNearSpecKey(c.shape), color: c.color,
+          shape: c.shape, archetype: SHAPES[c.shape].name,
           postCrashState: suggestedPostState, impactSeverity,
         });
         if (ok) {
           notifyCrash(c.x, c.z);
           releaseNodeQuadrants(c);
+          removeCarFromSpatial(c);
           cars.splice(i, 1);
         } else {
-          // A13: Execute reachable post-crash state machine (STOPPED_HAZARD / FLEE_PANIC / REJOIN_TRAFFIC)
-          c.damageLevel = Math.min(1.0, c.damageLevel + impactSeverity * 0.65);
-          const eHit = edges[c.edgeId];
-          const maxPull = eHit ? Math.max(0, (eHit.width || 10) * 0.5 - laneOffset(eHit, c.laneIndex) - SHAPES[c.shape].hx - 0.35) : 0.8;
-          if (suggestedPostState === 'FLEE_PANIC' && c.damageLevel < 0.35) {
-            c.postCrashState = 'FLEE_PANIC';
-            c.crashTimer = 4.0;
-            c.hazardOn = false;
-            c.hornBoostTimer = Math.max(c.hornBoostTimer, 2.0);
-          } else if (suggestedPostState === 'REJOIN_TRAFFIC' && c.damageLevel < 0.50) {
-            c.postCrashState = 'REJOIN_TRAFFIC';
-            c.crashTimer = 4.5;
-            c.hazardOn = true;
-            c.pullOverTarget = Math.min(1.2, maxPull);
-            c.pullOverTimer = 3.0;
-          } else {
-            c.speed = 0;
-            c.braking = true;
-            c.hazardOn = true;
-            c.pullOverTarget = Math.min(1.5, maxPull);
-            c.postCrashState = 'STOPPED_HAZARD';
-            c.crashTimer = c.damageLevel >= 0.45 ? 14.0 : 5.5;
+          // A15 / P27: Always apply Minimum Translation Vector (MTV) separation on any physical overlap regardless of speed
+          if (_mtvScratch.depth > 0.001) {
+            const nx = _mtvScratch.nx, nz = _mtvScratch.nz;
+            const sep = _mtvScratch.depth + 0.02;
+            const pushHitter = sep * 0.55;
+            const pushCar = sep * 0.45;
+            if (hitter.pos) {
+              hitter.pos.x -= nx * pushHitter;
+              hitter.pos.z -= nz * pushHitter;
+            }
+            if (hitter.vel) {
+              const rvx = hitter.vel.x - cFx * c.speed;
+              const rvz = hitter.vel.z - cFz * c.speed;
+              const vn = rvx * nx + rvz * nz;
+              if (vn > 0) {
+                const impulse = vn * 1.15;
+                hitter.vel.x -= nx * impulse;
+                hitter.vel.z -= nz * impulse;
+              }
+            }
+            c.x += nx * pushCar;
+            c.z += nz * pushCar;
+            if (!c.turning) {
+              const cRx = -cFz, cRz = cFx;
+              const eSep = edges[c.edgeId];
+              const maxLatPush = eSep ? Math.max(0.4, (eSep.width || 10) * 0.5 - SHAPES[c.shape].hx) : 1.5;
+              c.pullOverOffset = clamp(c.pullOverOffset + (nx * cRx + nz * cRz) * pushCar, -maxLatPush, maxLatPush);
+              c.s = Math.max(0, c.s + (nx * cFx + nz * cFz) * pushCar);
+            }
+            updateCarSpatialCell(c);
           }
-          notifyCrash(c.x, c.z);
+          // A15 / P27: Gate impact damage & post-crash triggers behind per-pair 0.35 s cooldown (no 60 Hz damage spam)
+          const hitterKey = (hitter === playerSim) ? 0 : (hitter.id != null ? (hitter.id + 100000) : (simsScratch.indexOf(hitter) + 200000));
+          if (canApplyPairDamage(c.id, hitterKey)) {
+            c.damageLevel = Math.min(1.0, c.damageLevel + impactSeverity * 0.65);
+            const eHit = edges[c.edgeId];
+            const maxPull = eHit ? Math.max(0, (eHit.width || 10) * 0.5 - laneOffset(eHit, c.laneIndex) - SHAPES[c.shape].hx - 0.35) : 0.8;
+            if (suggestedPostState === 'FLEE_PANIC' && c.damageLevel < 0.35) {
+              c.postCrashState = 'FLEE_PANIC';
+              c.crashTimer = 4.0;
+              c.hazardOn = false;
+              c.hornBoostTimer = Math.max(c.hornBoostTimer, 2.0);
+            } else if (suggestedPostState === 'REJOIN_TRAFFIC' && c.damageLevel < 0.50) {
+              c.postCrashState = 'REJOIN_TRAFFIC';
+              c.crashTimer = 4.5;
+              c.hazardOn = true;
+              c.pullOverTarget = Math.min(1.2, maxPull);
+              c.pullOverTimer = 3.0;
+            } else {
+              c.speed = 0;
+              c.braking = true;
+              c.hazardOn = true;
+              c.pullOverTarget = Math.min(1.5, maxPull);
+              c.postCrashState = 'STOPPED_HAZARD';
+              c.crashTimer = c.damageLevel >= 0.45 ? 14.0 : 5.5;
+            }
+            notifyCrash(c.x, c.z);
+          }
         }
       }
     }
@@ -2614,8 +3201,32 @@ export function createTraffic(region, scene, opts) {
     render();
   }
 
-  // A14: Clean demotion of a recovered promoted physics car back into ambient kinematic traffic
-  function reabsorbPromotedCar(sim, colorHex) {
+  function resolveArchetypeShapeIndex(specKey, archetypeHint, sim) {
+    const hint = archetypeHint
+      || (sim && sim.archetype)
+      || (sim && sim.visuals && sim.visuals.userData && sim.visuals.userData._trafficArchetype)
+      || null;
+    if (hint) {
+      const h = String(hint).toLowerCase();
+      if (h === 'van' || h === 'van92') return 2;
+      if (h === 'pickup' || h === 'pickup4x4') return 3;
+      if (h === 'hatch' || h === 'rally96') return 1;
+      if (h === 'sedan' || h === 'sedan90') return 0;
+    }
+    if (sim && Number.isInteger(sim._trafficShape) && sim._trafficShape >= 0 && sim._trafficShape < SHAPES.length) {
+      return sim._trafficShape;
+    }
+    if (specKey === 'van92' || specKey === 'van') return 2;
+    if (specKey === 'pickup4x4' || specKey === 'pickup') return 3;
+    if (specKey === 'rally96' || specKey === 'hatch') return 1;
+    for (let i = 0; i < SHAPES.length; i++) {
+      if (SHAPES[i].specKey === specKey) return i;
+    }
+    return 0;
+  }
+
+  // A14 / A18: Clean demotion of a recovered promoted physics car back into ambient kinematic traffic (preserving archetype)
+  function reabsorbPromotedCar(sim, colorHex, archetypeHint) {
     if (!sim || !sim.pos || cars.length >= opts.count) return false;
     const sx = sim.pos.x, sz = sim.pos.z;
     const sFx = -Math.sin(sim.yaw || 0), sFz = -Math.cos(sim.yaw || 0);
@@ -2649,10 +3260,7 @@ export function createTraffic(region, scene, opts) {
     if (hasLaneCarNear(bestEdge.id, bestDir, lIdx, bestS, GAP)) return false;
 
     const specKey = (sim.spec && sim.spec.key) || sim.specKey || 'sedan90';
-    let shapeIdx = 0;
-    for (let i = 0; i < SHAPES.length; i++) {
-      if (SHAPES[i].specKey === specKey) { shapeIdx = i; break; }
-    }
+    const shapeIdx = resolveArchetypeShapeIndex(specKey, archetypeHint, sim);
     const lOff = laneOffset(bestEdge, lIdx);
     const spd = sim.vel ? Math.hypot(sim.vel.x, sim.vel.z) : 4.0;
     const c = {
@@ -2673,6 +3281,7 @@ export function createTraffic(region, scene, opts) {
       p0x: 0, p0z: 0, p1x: 0, p1z: 0, p2x: 0, p2z: 0,
       nextEdgeId: bestEdge.id, nextDir: bestDir, nextLane: lIdx, nextS: bestS,
       plannedNextEdgeId: -1, plannedNextDir: 1, plannedNextLane: 0,
+      _cellKey: -1, _laneKey: -1, _prevLaneKey: -1,
     };
     place(c);
     sampleSlope(c, _slopeRes);
@@ -2680,6 +3289,7 @@ export function createTraffic(region, scene, opts) {
     c.pitch = _slopeRes.pitch;
     c.roll = _slopeRes.roll;
     cars.push(c);
+    updateCarSpatialCell(c);
     return true;
   }
 
@@ -2715,6 +3325,8 @@ export function createTraffic(region, scene, opts) {
       ok: true,
       id: c.id,
       specKey,
+      archetype: SHAPES[c.shape].name,
+      shape: c.shape,
       color: c.color,
       x: c.x,
       y: Number.isFinite(c.gy) ? c.gy : 0,
@@ -2723,6 +3335,7 @@ export function createTraffic(region, scene, opts) {
       speed: c.speed,
     };
     releaseNodeQuadrants(c);
+    removeCarFromSpatial(c);
     cars.splice(idx, 1);
     nearSet.delete(c);
     prevNearSet.delete(c);
@@ -2735,6 +3348,7 @@ export function createTraffic(region, scene, opts) {
           if (p.vis && p.vis.root) p.vis.root.visible = false;
           if (p.vis && p.vis.shadow) p.vis.shadow.visible = false;
           if (p.driver) p.driver.visible = false;
+          if (p.midCabin) p.midCabin.visible = false;
           if (p.vis && typeof p.vis.setCastShadow === 'function') p.vis.setCastShadow(false);
         }
       }
@@ -2766,13 +3380,13 @@ export function createTraffic(region, scene, opts) {
         const sh = SHAPES[c.shape];
         let o = carsOutPool[i];
         if (!o) {
-          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL' };
+          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL' };
           carsOutPool[i] = o;
         }
         o.id = c.id; o.x = c.x; o.z = c.z; o.yaw = c.yaw; o.pitch = c.pitch; o.roll = c.roll;
         o.speed = c.speed; o.edgeId = c.edgeId; o.dir = c.dir; o.laneIndex = c.laneIndex;
         o.s = c.s; o.hx = sh.hx; o.hz = sh.hz;
-        o.specKey = resolveNearSpecKey(c.shape); o.color = c.color;
+        o.specKey = resolveNearSpecKey(c.shape); o.archetype = sh.name; o.color = c.color;
         o.hazardOn = !!c.hazardOn; o.postCrashState = c.postCrashState;
         carsOutScratch[i] = o;
       }
@@ -2781,6 +3395,9 @@ export function createTraffic(region, scene, opts) {
     dispose() {
       for (let i = 0; i < cars.length; i++) releaseNodeQuadrants(cars[i]);
       nodeReservations.clear();
+      hitCooldowns.clear();
+      spatialGrid.clear();
+      edgeLaneBuckets.clear();
       cars.length = 0;
       carsOutScratch.length = 0;
       nearSet.clear();

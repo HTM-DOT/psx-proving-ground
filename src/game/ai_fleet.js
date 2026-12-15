@@ -226,6 +226,8 @@ import { getLaneOffset } from '../world/open/roads.js';
   const _navScratch = { steer: 0, err: 0, dist: 0, crossTrackErr: 0 };
   const _aiInputScratch = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
   const _swerveScratch = { along: 0, signedLat: 0, steer: 0 };
+  const _getAllSimsScratch = [];
+  const _getAISimsScratch = [];
 
   function setInput(throttle, brake, steer, handbrake) {
     _aiInputScratch.throttle = throttle;
@@ -570,6 +572,10 @@ import { getLaneOffset } from '../world/open/roads.js';
       const myVx = sim.vel ? sim.vel.x : 0;
       const myVz = sim.vel ? sim.vel.z : 0;
       const myRx = -fzCar, myRz = fxCar; // right vector of our car
+      const roadPrioAt = (rx, rz) => {
+        const edge = findNearestRoadEdge(null, track, rx, rz);
+        return edge ? (ROAD_PRIORITY[edge.kind] ?? 1) : 1;
+      };
       const myEdge = findNearestRoadEdge(entry, track, sim.pos.x, sim.pos.z);
       const myPrio = myEdge ? (ROAD_PRIORITY[myEdge.kind] ?? 1) : 1;
       let ttcGap = Infinity;
@@ -603,10 +609,14 @@ import { getLaneOffset } from '../world/open/roads.js';
       for (let i = 0; i < allSims.length; i++) {
         const o = allSims[i];
         if (!o || o === sim || !o.pos) continue;
+        const dxO = o.pos.x - sim.pos.x, dzO = o.pos.z - sim.pos.z;
+        const d2O = dxO * dxO + dzO * dzO;
+        if (d2O > 30 * 30 || d2O < 1.0) continue;
         const oFx = -Math.sin(o.yaw || 0), oFz = -Math.cos(o.yaw || 0);
         const oVx = o.vel ? o.vel.x : 0, oVz = o.vel ? o.vel.z : 0;
         const oRad = (o.spec && o.spec.halfLength) ? o.spec.halfLength : 2.3;
-        checkCross(o.pos.x, o.pos.z, oVx, oVz, oFx, oFz, oRad, myPrio);
+        const oPrio = roadPrioAt(o.pos.x, o.pos.z);
+        checkCross(o.pos.x, o.pos.z, oVx, oVz, oFx, oFz, oRad, oPrio);
       }
 
       if (ambientTraffic && ambientTraffic.length) {
@@ -616,10 +626,15 @@ import { getLaneOffset } from '../world/open/roads.js';
           const oFx = -Math.sin(tc.yaw || 0), oFz = -Math.cos(tc.yaw || 0);
           const oSpd = tc.speed || 0;
           const oRad = tc.hz || 2.3;
-          let oPrio = myPrio;
+          const dxT = tc.x - sim.pos.x, dzT = tc.z - sim.pos.z;
+          const d2T = dxT * dxT + dzT * dzT;
+          if (d2T > 30 * 30 || d2T < 1.0) continue;
+          let oPrio;
           const edges = track && track.region && track.region.roads && track.region.roads.edges;
           if (edges && tc.edgeId != null && edges[tc.edgeId]) {
             oPrio = ROAD_PRIORITY[edges[tc.edgeId].kind] ?? 1;
+          } else {
+            oPrio = roadPrioAt(tc.x, tc.z);
           }
           checkCross(tc.x, tc.z, oFx * oSpd, oFz * oSpd, oFx, oFz, oRad, oPrio);
         }
@@ -947,10 +962,11 @@ import { getLaneOffset } from '../world/open/roads.js';
           }
         }
 
-        // Frontal corridor: curb-parked vehicles
+        // Frontal corridor: curb-parked vehicles (A43/P82: project rotated OBB into AI's frame)
         if (track && typeof track.collidersNear === 'function') {
           const nearCols = track.collidersNear(sim.pos.x, sim.pos.z);
           if (nearCols && nearCols.length) {
+            const myHW = (sim.spec && sim.spec.halfWidth) ? sim.spec.halfWidth : 0.95;
             for (let i = 0; i < nearCols.length; i++) {
               const col = nearCols[i];
               if (!col || col.label !== 'parked') continue;
@@ -959,8 +975,15 @@ import { getLaneOffset } from '../world/open/roads.js';
               const along = dx * fxCar + dz * fzCar;
               if (along <= 0) continue;
               const lat = Math.abs(dx * fzCar - dz * fxCar);
-              if (lat < (col.hx || 1.1) + 0.95) {
-                const g = along - myHL - (col.hz || 2.3);
+              const relYaw = (col.yaw || 0) - (sim.yaw || 0);
+              const cRel = Math.abs(Math.cos(relYaw));
+              const sRel = Math.abs(Math.sin(relYaw));
+              const hx = col.hx || 1.1;
+              const hz = col.hz || 2.3;
+              const projLat = hx * cRel + hz * sRel;
+              const projAlong = hx * sRel + hz * cRel;
+              if (lat < projLat + myHW) {
+                const g = along - myHL - projAlong;
                 if (g < bestGap) { bestGap = g; leadSpd = 0; }
               }
             }
@@ -1019,10 +1042,16 @@ import { getLaneOffset } from '../world/open/roads.js';
       if (spd < 1.0 && !sim.engineSeized) {
         entry.stuckTimer += dt;
         if (entry.stuckTimer > 2.2) {
-          entry.reverseSign = -(entry.reverseSign || 1);
-          entry.reverseTimer = 1.8;
-          entry.stuckTimer = 0;
-          return setInput(0, 0.9, 0.85 * entry.reverseSign, 0);
+          const fxCar = -Math.sin(sim.yaw || 0);
+          const fzCar = -Math.cos(sim.yaw || 0);
+          const myHL = (sim.spec && sim.spec.halfLength) ? sim.spec.halfLength : 2.3;
+          if (isRearClear(sim, fxCar, fzCar, myHL, allSims, ambientTraffic, walkers, track)) {
+            entry.reverseSign = -(entry.reverseSign || 1);
+            entry.reverseTimer = 1.8;
+            entry.stuckTimer = 0;
+            return setInput(0, 0.9, 0.85 * entry.reverseSign, 0);
+          }
+          entry.stuckTimer = 1.6;
         }
       } else {
         entry.stuckTimer = Math.max(0, entry.stuckTimer - dt * 2);
@@ -1093,13 +1122,14 @@ import { getLaneOffset } from '../world/open/roads.js';
       const tz = bestTarget.pos.z + bestTarget.vel.z * leadT;
       const goal = (track && (track.roadGraph || track.routeToward))
         ? routeTarget(entry, track, tx, tz)
-        : { x: tx, z: tz };
+        : (_routedScratch.x = tx, _routedScratch.z = tz, _routedScratch);
       const nav = computeSteerToward(sim, goal.x, goal.z, _navScratch);
+      const avoid = computePursuitAvoidance(sim, bestTarget, track, allSims, ambientTraffic, _pursuitAvoidScratch);
       const sharp = Math.abs(nav.err) > 1.1;
       return setInput(
-        sharp ? 0.52 : 0.98,
-        sharp && spd > 15 ? 0.35 : 0,
-        nav.steer,
+        avoid.brakeFactor > 0.3 ? 0.25 : (sharp ? 0.52 : 0.98),
+        Math.max(avoid.brakeFactor, sharp && spd > 15 ? 0.35 : 0),
+        clamp(nav.steer + avoid.steerDelta, -1, 1),
         (sharp && spd > 14) ? 1 : 0
       );
     }
@@ -1127,6 +1157,10 @@ import { getLaneOffset } from '../world/open/roads.js';
           const s = entry.sim;
           const vSpd = Math.hypot(s.vel.x, s.vel.z);
           if (vSpd > 2.5) {
+            let nearestWalker = null;
+            let nearestAlong = Infinity;
+            let nearestLat = 0;
+            let nearestSteer = inp.steer || 0;
             for (let wi = 0; wi < walkers.length; wi++) {
               const w = walkers[wi];
               if (!w) continue;
@@ -1134,11 +1168,53 @@ import { getLaneOffset } from '../world/open/roads.js';
               if (dx * dx + dz * dz > 16 * 16) continue;
               const sw = computePedestrianSwerveSteerInternal(s, w, inp.steer || 0, _swerveScratch);
               if (sw.along <= 0 || sw.along > 14) continue;
-              if (Math.abs(sw.signedLat) < 1.9) {
-                inp.throttle = Math.min(inp.throttle, 0.25);
-                inp.brake = Math.max(inp.brake, sw.along < 8 ? 0.55 : 0.25);
-                inp.steer = sw.steer;
-                break;
+              if (Math.abs(sw.signedLat) < 1.9 && sw.along < nearestAlong) {
+                nearestAlong = sw.along;
+                nearestLat = sw.signedLat;
+                nearestSteer = sw.steer;
+                nearestWalker = w;
+              }
+            }
+            if (nearestWalker) {
+              inp.throttle = Math.min(inp.throttle, 0.25);
+              inp.brake = Math.max(inp.brake, nearestAlong < 8 ? 0.55 : 0.25);
+              const fxS = -Math.sin(s.yaw || 0), fzS = -Math.cos(s.yaw || 0);
+              const rxS = -fzS, rzS = fxS;
+              const swerveDir = nearestLat >= 0 ? 1 : -1;
+              const probeAhead = Math.min(nearestAlong, 6.5);
+              const probeLat = swerveDir * 2.4;
+              const probeX = s.pos.x + fxS * probeAhead + rxS * probeLat;
+              const probeZ = s.pos.z + fzS * probeAhead + rzS * probeLat;
+              let swerveSafe = true;
+              if (track && typeof track.getGroundInfo === 'function') {
+                const giP = track.getGroundInfo(probeX, probeZ);
+                if (giP && (giP.surface === 'sidewalk' || giP.surface === 'water' || giP.indoor)) {
+                  swerveSafe = false;
+                }
+              }
+              if (swerveSafe && track && typeof track.collidersNear === 'function') {
+                const nearCols = track.collidersNear(probeX, probeZ);
+                if (nearCols && nearCols.length) {
+                  const myHW = (s.spec && s.spec.halfWidth) ? s.spec.halfWidth : 0.95;
+                  for (let ci = 0; ci < nearCols.length; ci++) {
+                    const col = nearCols[ci];
+                    if (!col || !col.solid) continue;
+                    const cdx = probeX - col.cx, cdz = probeZ - col.cz;
+                    const cy = Math.cos(col.yaw || 0), sy = Math.sin(col.yaw || 0);
+                    const clx = cdx * cy - cdz * sy;
+                    const clz = cdx * sy + cdz * cy;
+                    if (Math.abs(clx) < (col.hx || 0.5) + myHW + 0.35 && Math.abs(clz) < (col.hz || 0.5) + myHW + 0.35) {
+                      swerveSafe = false;
+                      break;
+                    }
+                  }
+                }
+              }
+              if (swerveSafe) {
+                inp.steer = nearestSteer;
+              } else {
+                inp.throttle = 0;
+                inp.brake = Math.max(inp.brake, 0.85);
               }
             }
           }
@@ -1160,15 +1236,16 @@ import { getLaneOffset } from '../world/open/roads.js';
     }
 
     function getAllSims(playerSim) {
-      const list = playerSim ? [playerSim] : [];
-      for (let i = 0; i < vehicles.length; i++) list.push(vehicles[i].sim);
-      return list;
+      _getAllSimsScratch.length = 0;
+      if (playerSim) _getAllSimsScratch.push(playerSim);
+      for (let i = 0; i < vehicles.length; i++) _getAllSimsScratch.push(vehicles[i].sim);
+      return _getAllSimsScratch;
     }
 
     function getAISims() {
-      const list = [];
-      for (let i = 0; i < vehicles.length; i++) list.push(vehicles[i].sim);
-      return list;
+      _getAISimsScratch.length = 0;
+      for (let i = 0; i < vehicles.length; i++) _getAISimsScratch.push(vehicles[i].sim);
+      return _getAISimsScratch;
     }
 
     return {

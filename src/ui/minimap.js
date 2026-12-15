@@ -6,6 +6,8 @@ import { getStrings, onLangChange } from './i18n.js';
 
 const HALF = 4500;
 const DEFAULT_MAP_PX = 512;
+const TERRAIN_BASE_PX = 128;     // A45 / P68: crisp PSX 128x128 terrain raster (crisp nearest upscale)
+const SLICE_BUDGET_MS = 1.2;     // A45 / P68: cap time-sliced terrain raster work to <= 1.2 ms/frame
 const STATIC_THROTTLE_MS = 33;   // <= 30 Hz static tile re-projection when moving
 const ENTITY_INTERVAL_MS = 66;   // ~15 Hz dynamic entity overlay even when stationary
 const ROAD_STYLE = {
@@ -78,24 +80,32 @@ export function renderRegionMap(region, sizePx = DEFAULT_MAP_PX) {
   return c;
 }
 
-/** Synchronous base-map rasterizer (defaults to 512x512). */
+/** Synchronous base-map rasterizer (128x128 crisp PSX terrain upscaled to sizePx). */
 function renderRegionBase(region, sizePx = DEFAULT_MAP_PX) {
   const c = document.createElement('canvas');
   c.width = c.height = sizePx;
   const ctx = c.getContext('2d');
+  const basePx = Math.min(sizePx, TERRAIN_BASE_PX);
+  const tmp = basePx === sizePx ? c : document.createElement('canvas');
+  if (tmp !== c) { tmp.width = tmp.height = basePx; }
+  const tctx = tmp === c ? ctx : tmp.getContext('2d');
   const t = region.terrain;
-  const img = ctx.createImageData(sizePx, sizePx);
+  const img = tctx.createImageData(basePx, basePx);
   const data = img.data;
-  const invSize = (2 * HALF) / sizePx;
-  for (let py = 0; py < sizePx; py++) {
+  const invSize = (2 * HALF) / basePx;
+  for (let py = 0; py < basePx; py++) {
     const z = py * invSize - HALF;
-    const rowOff = py * sizePx;
-    for (let px = 0; px < sizePx; px++) {
+    const rowOff = py * basePx;
+    for (let px = 0; px < basePx; px++) {
       const x = px * invSize - HALF;
       shadeTerrainPixel(t.sample(x, z), data, (rowOff + px) * 4);
     }
   }
-  ctx.putImageData(img, 0, 0);
+  tctx.putImageData(img, 0, 0);
+  if (tmp !== c) {
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tmp, 0, 0, sizePx, sizePx);
+  }
   drawSettlementsAndRoads(ctx, region, sizePx);
   return c;
 }
@@ -119,9 +129,8 @@ function renderCoarsePreview(targetCtx, region, sizePx) {
     }
   }
   tctx.putImageData(img, 0, 0);
-  targetCtx.imageSmoothingEnabled = true;
-  targetCtx.drawImage(tmp, 0, 0, sizePx, sizePx);
   targetCtx.imageSmoothingEnabled = false;
+  targetCtx.drawImage(tmp, 0, 0, sizePx, sizePx);
   drawSettlementsAndRoads(targetCtx, region, sizePx);
 }
 
@@ -168,19 +177,22 @@ export function createMinimap(region, hudRoot, opts = {}) {
   fullArtCtx.drawImage(art, 0, 0);
   drawSettlementNames(fullArtCtx, region, MAP_PX);
 
-  // PROP-098: Time-sliced progressive 512x512 refinement (<= 5 ms budget per idle slice)
+  // A45 / P68: Time-sliced crisp PSX 128x128 terrain raster (<= 1.2 ms budget per frame, crisp nearest upscale)
   let disposed = false;
   let sliceTimer = 0;
   let sliceIdleId = 0;
   let artDirty = true;
-  const hiImg = artCtx.createImageData(MAP_PX, MAP_PX);
+  const terrainCanvas = document.createElement('canvas');
+  terrainCanvas.width = terrainCanvas.height = TERRAIN_BASE_PX;
+  const terrainCtx = terrainCanvas.getContext('2d');
+  const hiImg = terrainCtx.createImageData(TERRAIN_BASE_PX, TERRAIN_BASE_PX);
   const hiData = hiImg.data;
-  const invSize = (2 * HALF) / MAP_PX;
+  const invSize = (2 * HALF) / TERRAIN_BASE_PX;
   const terrain = region.terrain;
   let nextRow = 0;
 
   function scheduleSlice() {
-    if (disposed || nextRow >= MAP_PX) return;
+    if (disposed || nextRow >= TERRAIN_BASE_PX) return;
     if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
       sliceIdleId = window.requestIdleCallback(runSlice, { timeout: 120 });
     } else {
@@ -194,26 +206,29 @@ export function createMinimap(region, hudRoot, opts = {}) {
     if (disposed) return;
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const budgetMs = (deadline && typeof deadline.timeRemaining === 'function')
-      ? Math.max(2, Math.min(6, deadline.timeRemaining() - 1))
-      : 4.5;
+      ? Math.min(SLICE_BUDGET_MS, Math.max(0.4, deadline.timeRemaining() - 1))
+      : SLICE_BUDGET_MS;
 
-    while (nextRow < MAP_PX) {
+    while (nextRow < TERRAIN_BASE_PX) {
       const z = nextRow * invSize - HALF;
-      const rowOff = nextRow * MAP_PX;
-      for (let px = 0; px < MAP_PX; px++) {
+      const rowOff = nextRow * TERRAIN_BASE_PX;
+      for (let px = 0; px < TERRAIN_BASE_PX; px++) {
         const x = px * invSize - HALF;
         shadeTerrainPixel(terrain.sample(x, z), hiData, (rowOff + px) * 4);
       }
       nextRow++;
-      if ((nextRow & 7) === 0) {
+      if ((nextRow & 1) === 0) {
         const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
         if (elapsed >= budgetMs) break;
       }
     }
 
-    if (nextRow >= MAP_PX) {
-      artCtx.putImageData(hiImg, 0, 0);
+    if (nextRow >= TERRAIN_BASE_PX) {
+      terrainCtx.putImageData(hiImg, 0, 0);
+      artCtx.imageSmoothingEnabled = false;
+      artCtx.drawImage(terrainCanvas, 0, 0, MAP_PX, MAP_PX);
       drawSettlementsAndRoads(artCtx, region, MAP_PX);
+      fullArtCtx.imageSmoothingEnabled = false;
       fullArtCtx.clearRect(0, 0, MAP_PX, MAP_PX);
       fullArtCtx.drawImage(art, 0, 0);
       drawSettlementNames(fullArtCtx, region, MAP_PX);
@@ -273,6 +288,12 @@ export function createMinimap(region, hudRoot, opts = {}) {
   let lastDrawnX = 1e9, lastDrawnZ = 1e9, lastDrawnYaw = 1e9;
   let lastDrawnIndoor = false;
   let tilePu = 0, tilePv = 0;
+  // A45 / P68: Zero-alloc snapshot of nearby tracked vehicles to skip < 1 px overlay redraws
+  const MAX_TRACKED_ENTS = 128;
+  const _prevEntCoords = new Float32Array(MAX_TRACKED_ENTS * 2);
+  const _currEntCoords = new Float32Array(MAX_TRACKED_ENTS * 2);
+  let _prevEntCount = -1;
+  let _prevFlashBit = -1;
 
   function resolveInterior(extra) {
     if (extra && extra.interior !== undefined) return extra.interior;
@@ -713,15 +734,18 @@ export function createMinimap(region, hudRoot, opts = {}) {
 
     const isIndoor = !!activeInterior;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const W = mini.width;
+    const meterPerPx = view / W;
+    const playerMovedPx =
+      Math.hypot(x - lastDrawnX, z - lastDrawnZ) >= meterPerPx ||
+      Math.abs(yaw - lastDrawnYaw) * (W * 0.5) >= 1.0;
+
     const moved =
       artDirty ||
       isIndoor !== lastDrawnIndoor ||
-      Math.abs(x - lastDrawnX) > 0.05 ||
-      Math.abs(z - lastDrawnZ) > 0.05 ||
-      Math.abs(yaw - lastDrawnYaw) > 0.002;
+      playerMovedPx;
 
     const entityDue = lastEntityMs < 0 || (now - lastEntityMs >= ENTITY_INTERVAL_MS);
-    const W = mini.width;
 
     if (activeInterior) {
       if (!moved && !entityDue) return;
@@ -733,13 +757,14 @@ export function createMinimap(region, hudRoot, opts = {}) {
       lastEntityMs = now;
       lastDrawnX = x; lastDrawnZ = z; lastDrawnYaw = yaw;
       lastDrawnIndoor = true;
+      _prevEntCount = -1;
       drawInteriorFloorplan(mctx, W, activeInterior, x, z, yaw, true);
       if (fullOpen) drawFull(now);
       return;
     }
 
     // Outdoor 2-layer update:
-    // 1. Static tile cache redrawn only on move/rotate/artDirty (throttled <= 30 Hz)
+    // 1. Static tile cache redrawn only on >= 1 px move/rotate or artDirty (throttled <= 30 Hz)
     let staticUpdated = false;
     if (moved && (lastStaticMs < 0 || artDirty || isIndoor !== lastDrawnIndoor || (now - lastStaticMs >= STATIC_THROTTLE_MS))) {
       artDirty = false;
@@ -750,11 +775,60 @@ export function createMinimap(region, hudRoot, opts = {}) {
       staticUpdated = true;
     }
 
-    // 2. Dynamic entity overlay composites at 15 Hz even when player is stationary
+    // 2. A45 / P68: Skip dynamic overlay redraw if player and nearby tracked vehicles moved < 1 px on minimap
     if (staticUpdated || entityDue) {
-      lastEntityMs = now;
-      compositeMinimap(lastDrawnYaw, W, now);
-      if (fullOpen) drawFull(now);
+      const cullR = view * 0.56;
+      const threshSq = meterPerPx * meterPerPx;
+      let currCount = 0;
+      let hasFlashing = false;
+      const collectList = (arr, isFlash) => {
+        if (!arr || !arr.length) return;
+        for (let i = 0; i < arr.length && currCount < MAX_TRACKED_ENTS; i++) {
+          const p = entityPos(arr[i]);
+          if (!p) continue;
+          if (Math.abs(p.x - x) > cullR || Math.abs(p.z - z) > cullR) continue;
+          _currEntCoords[currCount * 2] = p.x;
+          _currEntCoords[currCount * 2 + 1] = p.z;
+          currCount++;
+          if (isFlash) hasFlashing = true;
+          else if (arr[i] && (arr[i].kind === 'police' || arr[i].kind === 'ems' || arr[i].type === 'police' || arr[i].type === 'ems')) {
+            hasFlashing = true;
+          }
+        }
+      };
+      if (last.onFoot && last.hasCar && currCount < MAX_TRACKED_ENTS) {
+        if (Math.abs(last.carX - x) <= cullR && Math.abs(last.carZ - z) <= cullR) {
+          _currEntCoords[currCount * 2] = last.carX;
+          _currEntCoords[currCount * 2 + 1] = last.carZ;
+          currCount++;
+        }
+      }
+      collectList(last.traffic, false);
+      collectList(last.police, true);
+      collectList(last.ems, true);
+      collectList(last.entities, false);
+
+      const flashBit = hasFlashing ? (((now / 220) | 0) & 1) : 0;
+      let entitiesMoved = staticUpdated || currCount !== _prevEntCount || (hasFlashing && flashBit !== _prevFlashBit);
+      if (!entitiesMoved) {
+        for (let i = 0; i < currCount; i++) {
+          const dx = _currEntCoords[i * 2] - _prevEntCoords[i * 2];
+          const dz = _currEntCoords[i * 2 + 1] - _prevEntCoords[i * 2 + 1];
+          if (dx * dx + dz * dz >= threshSq) {
+            entitiesMoved = true;
+            break;
+          }
+        }
+      }
+
+      if (entitiesMoved || fullOpen) {
+        lastEntityMs = now;
+        _prevEntCount = currCount;
+        _prevFlashBit = flashBit;
+        for (let i = 0; i < currCount * 2; i++) _prevEntCoords[i] = _currEntCoords[i];
+        compositeMinimap(lastDrawnYaw, W, now);
+        if (fullOpen) drawFull(now);
+      }
     }
   }
 

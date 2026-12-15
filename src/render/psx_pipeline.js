@@ -18,17 +18,31 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
   const DEFAULT_WIDTH = 480;
   const DEFAULT_HEIGHT = 360;
-  const DEFAULT_SNAP_X = 240.0;
-  const DEFAULT_SNAP_Y = 180.0;
+  const DEFAULT_SNAP_X = DEFAULT_WIDTH;
+  const DEFAULT_SNAP_Y = DEFAULT_HEIGHT;
 
   let maxAnisotropy = 8;
   const sharedSnapRes = new THREE.Vector2(DEFAULT_SNAP_X, DEFAULT_SNAP_Y);
-  // PROP-35 / PROP-36 / PROP-38: Shared reactive atmosphere uniforms (zero per-frame allocations)
+  // PROP-35 / PROP-36 / PROP-38 / A38: Shared reactive atmosphere & visual sun uniforms (zero per-frame allocations)
   const sharedSkyTop = new THREE.Color(0x6d8db4);
   const sharedSkyHorizon = new THREE.Color(0x9fb3c4);
   const sharedWetness = { value: 0.0 };
   const sharedNightFactor = { value: 0.0 };
   const sharedNightAmbient = new THREE.Color(0x1b2436);
+  const sharedSunDir = new THREE.Vector3(78, 180, 52).normalize();
+  const sharedShadowFade = { value: 1.0 };
+
+  // A37 / P69: Module-level scratch vectors for zero-allocation light-space cascade snapping
+  const _snapCamFwd = new THREE.Vector3();
+  const _snapLightFwd = new THREE.Vector3();
+  const _snapLightRight = new THREE.Vector3();
+  const _snapLightUp = new THREE.Vector3();
+  const _snapWorldUp = new THREE.Vector3(0, 1, 0);
+  const _snapWorldUpAlt = new THREE.Vector3(0, 0, 1);
+
+  function getSunDirection() {
+    return sharedSunDir;
+  }
 
   function setAtmosphereUniforms(opts) {
     if (!opts) return;
@@ -45,6 +59,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     }
     if (typeof opts.nightFactor === 'number') {
       sharedNightFactor.value = Math.max(0, Math.min(1, opts.nightFactor));
+    }
+    if (opts.sunDir && opts.sunDir.isVector3) {
+      sharedSunDir.copy(opts.sunDir).normalize();
     }
   }
 
@@ -225,37 +242,35 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     rimLight.position.set(-68, 44, -82);
     scene.add(rimLight);
 
-    const _camFwd = new THREE.Vector3();
-    const _snapLightSpace = new THREE.Vector3();
-
-    // PROP-28: Texel snapping in real shadow.camera.matrixWorldInverse space + 1.0 m Z quantization
+    // A37 / P69: Origin-centered light-space texel snapping with <= 1 updateMatrixWorld(true) per cascade (2/frame total)
     function snapCascade(light, bx, by, bz, ox, oy, oz) {
       const sc = light.shadow.camera;
-      light.target.position.set(bx, by, bz);
-      light.position.set(bx + ox, by + oy, bz + oz);
-      light.target.updateMatrixWorld(true);
-      light.updateMatrixWorld(true);
-      sc.position.setFromMatrixPosition(light.matrixWorld);
-      sc.lookAt(light.target.position);
-      sc.updateMatrixWorld(true);
+      // Pure light-rotation orthonormal basis centered at origin (0, 0, 0)
+      _snapLightFwd.set(-ox, -oy, -oz).normalize();
+      const refUp = Math.abs(_snapLightFwd.y) > 0.999 ? _snapWorldUpAlt : _snapWorldUp;
+      _snapLightRight.crossVectors(_snapLightFwd, refUp).normalize();
+      _snapLightUp.crossVectors(_snapLightRight, _snapLightFwd).normalize();
 
-      const frustumW = sc.right - sc.left;
-      const frustumH = sc.top - sc.bottom;
-      const texelX = frustumW / Math.max(1, light.shadow.mapSize.width);
-      const texelY = frustumH / Math.max(1, light.shadow.mapSize.height);
-      _snapLightSpace.set(bx, by, bz).applyMatrix4(sc.matrixWorldInverse);
-      _snapLightSpace.x = Math.round(_snapLightSpace.x / texelX) * texelX;
-      _snapLightSpace.y = Math.round(_snapLightSpace.y / texelY) * texelY;
-      _snapLightSpace.z = Math.round(_snapLightSpace.z / Math.max(texelX, texelY)) * Math.max(texelX, texelY);
-      _snapLightSpace.applyMatrix4(sc.matrixWorld);
+      // Project world focus (bx, by, bz) onto origin-centered light Right / Up / Forward axes
+      const lx = bx * _snapLightRight.x + by * _snapLightRight.y + bz * _snapLightRight.z;
+      const ly = bx * _snapLightUp.x + by * _snapLightUp.y + bz * _snapLightUp.z;
+      const lz = bx * _snapLightFwd.x + by * _snapLightFwd.y + bz * _snapLightFwd.z;
 
-      light.target.position.copy(_snapLightSpace);
-      light.position.set(_snapLightSpace.x + ox, _snapLightSpace.y + oy, _snapLightSpace.z + oz);
-      light.target.updateMatrixWorld(true);
+      const texelX = (sc.right - sc.left) / Math.max(1, light.shadow.mapSize.width);
+      const texelY = (sc.top - sc.bottom) / Math.max(1, light.shadow.mapSize.height);
+      const sx = Math.round(lx / texelX) * texelX;
+      const sy = Math.round(ly / texelY) * texelY;
+
+      // Reproject snapped light-space coordinates back to world space
+      const wx = _snapLightRight.x * sx + _snapLightUp.x * sy + _snapLightFwd.x * lz;
+      const wy = _snapLightRight.y * sx + _snapLightUp.y * sy + _snapLightFwd.y * lz;
+      const wz = _snapLightRight.z * sx + _snapLightUp.z * sy + _snapLightFwd.z * lz;
+
+      light.target.position.set(wx, wy, wz);
+      light.target.updateMatrix();
+      light.target.matrixWorld.copy(light.target.matrix);
+      light.position.set(wx + ox, wy + oy, wz + oz);
       light.updateMatrixWorld(true);
-      sc.position.setFromMatrixPosition(light.matrixWorld);
-      sc.lookAt(light.target.position);
-      sc.updateMatrixWorld(true);
     }
 
     function updateSunShadow(focusX, focusY, focusZ, fwdX, fwdZ) {
@@ -265,9 +280,15 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       const rawOz = off ? off.z : 52;
       const fx = focusX || 0, fy = focusY || 0, fz = focusZ || 0;
 
-      // PROP-26 & PROP-27: Normalize solar orbit to constant SUN_DIST = 260 m and clamp shadow elevation >= 18 deg
+      // A38 / P71: Keep visual sun direction at true unclamped preset elevation (e.g. 12.8 deg at sunset)
+      const rawLen = Math.hypot(rawOx, rawOy, rawOz) || 1.0;
+      sharedSunDir.set(rawOx / rawLen, rawOy / rawLen, rawOz / rawLen);
       const rawHoriz = Math.hypot(rawOx, rawOz);
       const rawElev = Math.atan2(rawOy, Math.max(1e-4, rawHoriz));
+      scene.userData.visualSunDir = sharedSunDir;
+      scene.userData.sunVisualElevDeg = (rawElev * 180.0) / Math.PI;
+
+      // Clamp ONLY the directional shadow camera's elevation to >= 18 deg with smooth horizon fade
       const shadowElev = Math.max(MIN_SHADOW_ELEV_RAD, rawElev);
       const cosE = Math.cos(shadowElev);
       const sinE = Math.sin(shadowElev);
@@ -279,8 +300,10 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
       scene.userData.sunShadowDist = SUN_DIST;
       scene.userData.sunShadowElevDeg = (shadowElev * 180.0) / Math.PI;
-      const twilightFade = Math.max(0.18, Math.min(1.0, (rawElev - 0.08) / (MIN_SHADOW_ELEV_RAD - 0.08)));
+      const tFade = Math.max(0.0, Math.min(1.0, (rawElev - 0.07) / (MIN_SHADOW_ELEV_RAD - 0.07)));
+      const twilightFade = tFade * tFade * (3.0 - 2.0 * tFade);
       scene.userData.sunShadowFade = twilightFade;
+      sharedShadowFade.value = twilightFade;
 
       // PROP-27: Adaptive normalBias proportional to texel size & solar elevation angle
       const texel0 = (2.0 * CSM_NEAR_HALF) / Math.max(1, sunLight.shadow.mapSize.width);
@@ -291,9 +314,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       // PROP-22: Derive camera horizontal forward direction for +0.55 * halfExtent forward bias
       let dirX = fwdX, dirZ = fwdZ;
       if (typeof dirX !== 'number' || typeof dirZ !== 'number') {
-        camera.getWorldDirection(_camFwd);
-        dirX = _camFwd.x;
-        dirZ = _camFwd.z;
+        camera.getWorldDirection(_snapCamFwd);
+        dirX = _snapCamFwd.x;
+        dirZ = _snapCamFwd.z;
       }
       const dl = Math.hypot(dirX, dirZ);
       if (dl > 1e-4) { dirX /= dl; dirZ /= dl; }
@@ -331,7 +354,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       renderer.setSize(rw, rh, false);
       camera.aspect = rw / rh;
       camera.updateProjectionMatrix();
-      sharedSnapRes.set(Math.max(160, Math.round(rw * 0.5)), Math.max(120, Math.round(rh * 0.5)));
+      // A38 / P70: 1.0 real pixel snap (rw * 1.0, rh * 1.0) instead of exaggerated 2px jitter
+      sharedSnapRes.set(Math.max(160, Math.round(rw * 1.0)), Math.max(120, Math.round(rh * 1.0)));
     }
 
     function syncViewportAspect(vw, vh, targetH = DEFAULT_HEIGHT) {
@@ -1346,22 +1370,71 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
   const RE_EMISSIVE_FRAGMENT = /#include\s+<emissivemap_fragment>/;
   const RE_SHADOWMAP_PARS = /#include\s+<shadowmap_pars_fragment>/;
   const RE_SHADOWMASK_PARS = /#include\s+<shadowmask_pars_fragment>/;
+  const RE_LAMBERT_LIGHTS = /#include\s+<lights_lambert_vertex>/;
+  const RE_LAMBERT_DIR_IRRAD = /getDirectionalDirectLightIrradiance\(\s*directionalLights\[\s*i\s*\]\s*,\s*geometry\s*,\s*directLight\s*\)\s*;/;
   const RE_LIGHTS_BEGIN = /#include\s+<lights_fragment_begin>/;
+  const RE_PHONG_DIR_IRRAD = /getDirectionalDirectLightIrradiance\(\s*directionalLight\s*,\s*geometry\s*,\s*directLight\s*\)\s*;/;
   const RE_OPAQUE_FRAGMENT = /#include\s+<(?:opaque|output)_fragment>/;
   const RE_DITHER_FRAGMENT = /#include\s+<dithering_fragment>/;
   const RE_GET_SHADOW_RETURN = /([ \t]*)(return\s+shadow\s*;\s*\r?\n[ \t]*\})/;
   const RE_PHONG_DIR_SHADOW = /directLight\.color\s*\*=\s*all\(\s*bvec2\(\s*directLight\.visible\s*,\s*receiveShadow\s*\)\s*\)\s*\?\s*getShadow\(\s*directionalShadowMap\[\s*i\s*\]\s*,\s*directionalLightShadow\.shadowMapSize\s*,\s*directionalLightShadow\.shadowBias\s*,\s*directionalLightShadow\.shadowRadius\s*,\s*vDirectionalShadowCoord\[\s*i\s*\]\s*\)\s*:\s*1\.0\s*;/;
 
+  // A38 / P70: Shared PSX depth material for shadow-caster synchronization
+  let sharedPSXDepthMaterial = null;
+  function getPSXDepthMaterial() {
+    if (sharedPSXDepthMaterial) return sharedPSXDepthMaterial;
+    const dMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    dMat.customProgramCacheKey = function () { return 'psx_depth_snap_v1'; };
+    dMat.onBeforeCompile = function (shader) {
+      shader.uniforms.uPsxSnap = { value: sharedSnapRes };
+      shader.vertexShader = 'uniform vec2 uPsxSnap;\n' + shader.vertexShader;
+      shader.vertexShader = patchShader(
+        shader.vertexShader,
+        RE_PROJECT_VERTEX,
+        [
+          '#include <project_vertex>',
+          'float psxDepthSnapW = smoothstep(2.5, 4.0, gl_Position.w);',
+          'if (psxDepthSnapW > 0.001) {',
+          '  vec2 psxNdc = gl_Position.xy / gl_Position.w;',
+          '  vec2 psxQuant = floor(uPsxSnap * psxNdc + 0.5) / uPsxSnap;',
+          '  gl_Position.xy = mix(gl_Position.xy, psxQuant * gl_Position.w, psxDepthSnapW);',
+          '}'
+        ].join('\n'),
+        'depth:project_vertex'
+      );
+    };
+    sharedPSXDepthMaterial = dMat;
+    return dMat;
+  }
+
+  function attachPSXDepthSnap(target) {
+    if (!target) return target;
+    const dMat = getPSXDepthMaterial();
+    const applyOne = function (obj) {
+      if (!obj || !obj.isMesh) return;
+      const m = obj.material;
+      if (m && !Array.isArray(m) && m.alphaTest > 0 && m.map) return;
+      obj.customDepthMaterial = dMat;
+    };
+    if (typeof target.traverse === 'function') {
+      target.traverse(applyOne);
+    } else {
+      applyOne(target);
+    }
+    return target;
+  }
+
   /**
-   * PROP-45: Injects unified 5-bit Bayer dithering into non-snapped atmospheric materials
-   * (sky dome, horizon silhouette rings, clouds, rain/spray) for cohesive PSX output.
+   * PROP-45 + A38 / P76: Injects unified 5-bit Bayer dithering into non-snapped atmospheric materials
+   * (sky dome, horizon silhouette rings, clouds, rain/spray) with cacheTag in customProgramCacheKey.
    */
   function applyPSXDitherToMaterial(mat, cacheTag) {
     if (!mat) return mat;
     const prevKey = typeof mat.customProgramCacheKey === 'function' ? mat.customProgramCacheKey.bind(mat) : null;
     const prevCompile = typeof mat.onBeforeCompile === 'function' ? mat.onBeforeCompile.bind(mat) : null;
+    const tagPart = cacheTag ? ('_' + String(cacheTag)) : '';
     mat.customProgramCacheKey = function () {
-      return (prevKey ? prevKey() : '') + '_pb5';
+      return (prevKey ? prevKey() : '') + tagPart + '_pb5';
     };
     mat.onBeforeCompile = function (shader, renderer) {
       if (prevCompile) prevCompile(shader, renderer);
@@ -1462,6 +1535,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
 
     mat.onBeforeCompile = function (shader) {
       shader.uniforms.uPsxSnap = { value: hasCustomSnap ? new THREE.Vector2(snapX, snapY) : sharedSnapRes };
+      shader.uniforms.uSunDir = { value: sharedSunDir };
+      shader.uniforms.uShadowFade = sharedShadowFade;
       shader.uniforms.uEnvReflect = { value: envReflect };
       shader.uniforms.uWetWeight = { value: wetWeight };
       shader.uniforms.uWetness = sharedWetness;
@@ -1474,7 +1549,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
         shader.uniforms.uPsxNightAmbient = { value: sharedNightAmbient };
       }
 
-      const vertHeader = 'uniform vec2 uPsxSnap;\nvarying float vPsxViewZ;\nvarying vec3 vPsxWorldPos;\nvarying vec3 vPsxWorldNormal;\n'
+      const vertHeader = 'uniform vec2 uPsxSnap;\nuniform vec3 uSunDir;\nvarying float vPsxViewZ;\nvarying vec3 vPsxWorldPos;\nvarying vec3 vPsxWorldNormal;\n'
         + (useInstFade ? 'attribute float aFade;\nvarying float vInstFade;\n' : '')
         + (useInstFaceUv ? 'attribute vec2 aFaceUv;\n' : '')
         + (useFacadeHash ? '#ifdef USE_BLDG_SEED\nattribute float aBldgSeed;\nvarying float vPsxBldgSeed;\n#endif\n' : '');
@@ -1518,8 +1593,8 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
             '#endif',
             'vPsxWorldNormal = normalize(mat3(modelMatrix) * psxWn3);'
           ].join('\n'),
-          // PROP-104: Smooth near-plane snap transition (0.35..1.4) prevents close-up cockpit/interior pop & clip explosion
-          'float psxSnapW = smoothstep(0.35, 1.4, gl_Position.w);',
+          // A38 / P70: Disable vertex snap within < 2.5 m of camera so close A-pillars/hoods never detach from shadows
+          'float psxSnapW = smoothstep(2.5, 4.0, gl_Position.w);',
           'if (psxSnapW > 0.001) {',
           '  vec2 psxNdc = gl_Position.xy / gl_Position.w;',
           '  vec2 psxQuant = floor(uPsxSnap * psxNdc + 0.5) / uPsxSnap;',
@@ -1529,9 +1604,22 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
         'vert:project_vertex'
       );
 
+      // A38 / P71: Decouple Lambert visual sun direction (uSunDir) from >= 18 deg shadow-camera clamp
+      if (RE_LAMBERT_LIGHTS.test(shader.vertexShader) && THREE.ShaderChunk && THREE.ShaderChunk.lights_lambert_vertex) {
+        const patchedLambert = patchShader(
+          THREE.ShaderChunk.lights_lambert_vertex,
+          RE_LAMBERT_DIR_IRRAD,
+          'getDirectionalDirectLightIrradiance( directionalLights[ i ], geometry, directLight );\n#if UNROLLED_LOOP_INDEX == 0\ndirectLight.direction = normalize( ( viewMatrix * vec4( uSunDir, 0.0 ) ).xyz );\n#endif',
+          'chunk:lights_lambert_vertex:sun_dir'
+        );
+        shader.vertexShader = patchShader(shader.vertexShader, RE_LAMBERT_LIGHTS, patchedLambert, 'vert:lights_lambert_vertex');
+      }
+
       shader.fragmentShader = 'varying float vPsxViewZ;\n'
         + 'varying vec3 vPsxWorldPos;\n'
         + 'varying vec3 vPsxWorldNormal;\n'
+        + 'uniform vec3 uSunDir;\n'
+        + 'uniform float uShadowFade;\n'
         + 'uniform float uEnvReflect;\n'
         + 'uniform float uWetWeight;\n'
         + 'uniform float uWetness;\n'
@@ -1630,13 +1718,13 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
           '        csmVal = mix( s1, s0, psxC0W );',
           '      }',
           '      float distFade = smoothstep( 200.0, 240.0, vPsxViewZ );',
-          '      shadow *= mix( csmVal, 1.0, distFade );',
+          '      shadow *= mix( 1.0, mix( csmVal, 1.0, distFade ), uShadowFade );',
           '    }',
           '  #elif NUM_DIR_LIGHT_SHADOWS == 1',
           '    if ( receiveShadow && vPsxViewZ < 240.0 ) {',
           '      float s0 = getShadow( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] );',
           '      float distFade = smoothstep( 200.0, 240.0, vPsxViewZ );',
-          '      shadow *= mix( s0, 1.0, distFade );',
+          '      shadow *= mix( 1.0, mix( s0, 1.0, distFade ), uShadowFade );',
           '    }',
           '  #endif',
           '  #if NUM_SPOT_LIGHT_SHADOWS > 0',
@@ -1684,15 +1772,21 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
           '      float psxS1 = getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] );',
           '      psxCsm = mix( psxS1, psxS0, psxC0W );',
           '    }',
-          '    directLight.color *= mix( psxCsm, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) );',
+          '    directLight.color *= mix( 1.0, mix( psxCsm, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) ), uShadowFade );',
           '  #else',
           '    float psxS = getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] );',
-          '    directLight.color *= mix( psxS, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) );',
+          '    directLight.color *= mix( 1.0, mix( psxS, 1.0, smoothstep( 200.0, 240.0, vPsxViewZ ) ), uShadowFade );',
           '  #endif',
           '}'
         ].join('\n');
-        const patchedLights = patchShader(
+        let patchedLights = patchShader(
           THREE.ShaderChunk.lights_fragment_begin,
+          RE_PHONG_DIR_IRRAD,
+          'getDirectionalDirectLightIrradiance( directionalLight, geometry, directLight );\n#if UNROLLED_LOOP_INDEX == 0\ndirectLight.direction = normalize( ( viewMatrix * vec4( uSunDir, 0.0 ) ).xyz );\n#endif',
+          'chunk:lights_fragment_begin:sun_dir'
+        );
+        patchedLights = patchShader(
+          patchedLights,
           RE_PHONG_DIR_SHADOW,
           csmDirBlock,
           'chunk:lights_fragment_begin:dir_shadow'
@@ -1750,6 +1844,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     createTextureFactory: createTextureFactory,
     makePSXMaterial: makePSXMaterial,
     setAtmosphereUniforms: setAtmosphereUniforms,
+    getSunDirection: getSunDirection,
+    getPSXDepthMaterial: getPSXDepthMaterial,
+    attachPSXDepthSnap: attachPSXDepthSnap,
     applyPSXDitherToMaterial: applyPSXDitherToMaterial,
     BAYER_GLSL: BAYER_GLSL
   };

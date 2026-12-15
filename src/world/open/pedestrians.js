@@ -2,13 +2,16 @@ import * as THREE from 'three';
 import { registry } from '../../registry.js';
 import {
   PARTS, SHADOW_PART_INDEX, VARIANT_COUNT, FACE_EXPR, FACE_UV_OFFSETS,
+  TORSO_HALF_W, SHOULDER_OVERLAP_RATIO,
   partGeometry, poseParts, lookFor, getCharacterTexture,
 } from '../../game/character.js';
 import {
   walkRoute, routeAt, residentsNear, daySchedule, stateAt, obstacleGrid,
-  nearestSidewalkPlace, nearestShelter, CLOCK_RATE, DAY,
+  nearestSidewalkPlace, nearestShelter, crosswalkSegmentsAt, seatSlotsForPlace, MIN_SEAT_SPACING,
+  CLOCK_RATE, DAY,
 } from './people.js';
 import { streetscape, signalPhase } from './streetscape.js';
+import { createNpcBubbleSystem } from './npc_bubbles.js';
 
 // The people on the streets near the player. Every resident has a day (people.js); the few whose
 // day puts them outdoors near the player are brought to life here as walkers with human perception
@@ -91,12 +94,15 @@ function idHash(id) {
   return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
 }
 
-/** PROP-04 & PROP-021: Realistic human reaction latency (180–560 ms) modulated by attention & alertness. */
+const MAX_HEAD_YAW = (55 * Math.PI) / 180; // A07 / P10: ±55 deg damped look-at clamp
+const HUD_TOAST_RADIUS = 35.0; // A06 / P03: Localize HUD toasts to <= 35 m or player-involved events
+
+/** A07 / P04: Realistic human reaction latency (0.25 s – 0.65 s per-NPC seeded) modulated by attention & alertness. */
 export function computeReactLatency(resId, onPhone, chatting, alertness = 0) {
-  const base = 0.18 + 0.24 * idHash(resId) + (onPhone ? 0.14 : 0) + (chatting ? 0.10 : 0);
-  const clamped = Math.min(0.56, Math.max(0.18, base));
-  const alertFactor = 1 - 0.45 * Math.max(0, Math.min(1, alertness || 0));
-  return Math.max(0.10, clamped * alertFactor);
+  const base = 0.25 + 0.30 * idHash(resId) + (onPhone ? 0.06 : 0) + (chatting ? 0.04 : 0);
+  const clamped = Math.min(0.65, Math.max(0.25, base));
+  const alertFactor = 1 - 0.28 * Math.max(0, Math.min(1, alertness || 0));
+  return Math.max(0.25, Math.min(0.65, clamped * alertFactor));
 }
 
 /** PROP-004: Separate immobile prone states from conscious crawling. */
@@ -126,58 +132,110 @@ function remainingRedSec(nodeId, timeSec, dx, dz) {
 }
 
 /**
- * A01: 8-node Verlet ragdoll body (0:pelvis, 1:chest, 2:head, 3:handL, 4:handR, 5:kneeL, 6:kneeR, 7:feet).
- * Zero-allocation flat Float32Arrays (24 floats), 3 constraint iterations, terrain + static OBB + vehicle OBB push-out.
+ * A03 / P05-P06: Free-pelvis 11-node articulated Verlet ragdoll body:
+ * 0:pelvis (FREE under gravity, impulse & ground/curb friction), 1:chest, 2:head,
+ * 3:elbowL, 4:handL, 5:elbowR, 6:handR, 7:kneeL, 8:footL, 9:kneeR, 10:footR.
+ * Zero-allocation Float32Arrays (33 floats), inverse-mass distance constraints +
+ * anatomical angular/pole constraints preventing hyper-extended starfish limbs.
  */
-const VERLET_NODES = 8;
+const VERLET_NODES = 11;
+const VERLET_INV_MASS = new Float32Array([
+  0.42, // 0: pelvis (heaviest, free-moving)
+  0.48, // 1: chest
+  0.72, // 2: head
+  0.88, // 3: elbowL
+  1.00, // 4: handL
+  0.88, // 5: elbowR
+  1.00, // 6: handR
+  0.82, // 7: kneeL
+  0.96, // 8: footL
+  0.82, // 9: kneeR
+  0.96, // 10: footR
+]);
+const VERLET_NODE_RAD = new Float32Array([
+  0.12, 0.12, 0.11, 0.06, 0.05, 0.06, 0.05, 0.08, 0.06, 0.08, 0.06,
+]);
+
 function createVerletBody() {
   return {
     ownerId: -1,
-    pos: new Float32Array(VERLET_NODES * 3), // 8 * (x, y, z) = 24 floats
+    impulseStamp: -1,
+    pos: new Float32Array(VERLET_NODES * 3), // 11 * 3 = 33 floats
     prev: new Float32Array(VERLET_NODES * 3),
-    poseOut: { headPitch: 0, armLPitch: 0, armRPitch: 0, legPitch: 0 },
+    poseOut: {
+      headPitch: 0, headYaw: 0,
+      armLPitch: 0, armRPitch: 0,
+      armLRoll: 0.30, armRRoll: -0.30,
+      elbowLBend: 0.45, elbowRBend: 0.45,
+      legPitch: 0, legLPitch: 0, legRPitch: 0,
+      kneeLBend: 0.38, kneeRBend: 0.38,
+    },
   };
 }
 
+// Anatomical bone distance constraints [nodeA, nodeB, restLen]
 const VERLET_CONSTRAINTS = [
-  [0, 1, 0.42], // pelvis -> chest
-  [1, 2, 0.30], // chest -> head
-  [1, 3, 0.56], // chest -> handL
-  [1, 4, 0.56], // chest -> handR
-  [0, 5, 0.44], // pelvis -> kneeL
-  [0, 6, 0.44], // pelvis -> kneeR
-  [5, 7, 0.44], // kneeL -> feet
-  [6, 7, 0.44], // kneeR -> feet
-  [0, 2, 0.70], // pelvis -> head brace
-  [3, 4, 0.76], // handL -> handR span brace
+  [0, 1, 0.44], // pelvis -> chest
+  [1, 2, 0.28], // chest -> head
+  [1, 3, 0.32], // chest -> elbowL
+  [3, 4, 0.30], // elbowL -> handL
+  [1, 5, 0.32], // chest -> elbowR
+  [5, 6, 0.30], // elbowR -> handR
+  [0, 7, 0.44], // pelvis -> kneeL
+  [7, 8, 0.42], // kneeL -> footL
+  [0, 9, 0.44], // pelvis -> kneeR
+  [9, 10, 0.42], // kneeR -> footR
+];
+
+// Anatomical min/max inequality constraints [nodeA, nodeB, minDist, maxDist] to prevent starfish/folding
+const VERLET_LIMITS = [
+  [0, 2, 0.56, 0.72],  // pelvis <-> head spine bend limit
+  [3, 5, 0.28, 0.68],  // elbowL <-> elbowR anti-starfish spread
+  [4, 6, 0.24, 0.96],  // handL <-> handR anti-starfish span
+  [7, 9, 0.16, 0.54],  // kneeL <-> kneeR anti-split limit
+  [8, 10, 0.16, 0.68], // footL <-> footR anti-starfish leg spread
+  [0, 8, 0.44, 0.85],  // pelvis <-> footL knee flexion range
+  [0, 10, 0.44, 0.85], // pelvis <-> footR knee flexion range
+  [1, 4, 0.26, 0.60],  // chest <-> handL elbow flexion range
+  [1, 6, 0.26, 0.60],  // chest <-> handR elbow flexion range
 ];
 
 function initVerletBody(vb, a) {
   vb.ownerId = a.res.id;
+  vb.impulseStamp = a.hitStamp || 0;
   const sy = Math.sin(a.downYaw), cy = Math.cos(a.downYaw);
   const rx = cy, rz = -sy;
-  const px = a.x, py = Math.max(a.y, a.gy + 0.08), pz = a.z;
+  const px = a.x, py = Math.max(a.y, a.gy + 0.14), pz = a.z;
   const P = vb.pos, O = vb.prev;
-  // 0: pelvis
+  // 0: pelvis (free)
   P[0] = px; P[1] = py; P[2] = pz;
   // 1: chest
-  P[3] = px + sy * 0.42; P[4] = py + 0.05; P[5] = pz + cy * 0.42;
+  P[3] = px + sy * 0.44; P[4] = py + 0.04; P[5] = pz + cy * 0.44;
   // 2: head
-  P[6] = px + sy * 0.72; P[7] = py + 0.06; P[8] = pz + cy * 0.72;
-  // 3: handL
-  P[9] = px + sy * 0.36 - rx * 0.48; P[10] = py + 0.04; P[11] = pz + cy * 0.36 - rz * 0.48;
-  // 4: handR
-  P[12] = px + sy * 0.36 + rx * 0.48; P[13] = py + 0.04; P[14] = pz + cy * 0.36 + rz * 0.48;
-  // 5: kneeL
-  P[15] = px - sy * 0.44 - rx * 0.14; P[16] = py + 0.04; P[17] = pz - cy * 0.44 - rz * 0.14;
-  // 6: kneeR
-  P[18] = px - sy * 0.44 + rx * 0.14; P[19] = py + 0.04; P[20] = pz - cy * 0.44 + rz * 0.14;
-  // 7: feet
-  P[21] = px - sy * 0.88; P[22] = py + 0.04; P[23] = pz - cy * 0.88;
-  for (let i = 0; i < VERLET_NODES * 3; i += 3) {
-    O[i] = P[i] - a.vx * 0.016;
-    O[i + 1] = P[i + 1] - a.vy * 0.016;
-    O[i + 2] = P[i + 2] - a.vz * 0.016;
+  P[6] = px + sy * 0.72; P[7] = py + 0.05; P[8] = pz + cy * 0.72;
+  // 3: elbowL & 4: handL (natural relaxed flexion, never starfish)
+  P[9] = px + sy * 0.34 - rx * 0.28; P[10] = py + 0.03; P[11] = pz + cy * 0.34 - rz * 0.28;
+  P[12] = px + sy * 0.14 - rx * 0.34; P[13] = py + 0.02; P[14] = pz + cy * 0.14 - rz * 0.34;
+  // 5: elbowR & 6: handR
+  P[15] = px + sy * 0.34 + rx * 0.28; P[16] = py + 0.03; P[17] = pz + cy * 0.34 + rz * 0.28;
+  P[18] = px + sy * 0.14 + rx * 0.34; P[19] = py + 0.02; P[20] = pz + cy * 0.14 + rz * 0.34;
+  // 7: kneeL & 8: footL
+  P[21] = px - sy * 0.42 - rx * 0.13; P[22] = py + 0.05; P[23] = pz - cy * 0.42 - rz * 0.13;
+  P[24] = px - sy * 0.80 - rx * 0.16; P[25] = py + 0.02; P[26] = pz - cy * 0.80 - rz * 0.16;
+  // 9: kneeR & 10: footR
+  P[27] = px - sy * 0.42 + rx * 0.13; P[28] = py + 0.05; P[29] = pz - cy * 0.42 + rz * 0.13;
+  P[30] = px - sy * 0.80 + rx * 0.16; P[31] = py + 0.02; P[32] = pz - cy * 0.80 + rz * 0.16;
+
+  const initDt = 0.016;
+  const spin = (a.spinVel || 0) * 0.12;
+  for (let n = 0; n < VERLET_NODES; n++) {
+    const i = n * 3;
+    const relX = P[i] - px, relZ = P[i + 2] - pz;
+    const tvx = a.vx - relZ * spin;
+    const tvz = a.vz + relX * spin;
+    O[i] = P[i] - tvx * initDt;
+    O[i + 1] = P[i + 1] - a.vy * initDt;
+    O[i + 2] = P[i + 2] - tvz * initDt;
   }
 }
 
@@ -206,89 +264,169 @@ function pushVerletNodeOutOfObb(P, i, cx, cz, hx, hz, co, si, rad) {
 function stepVerletBody(vb, a, dt, ground, cars, obstacles, track) {
   const P = vb.pos, O = vb.prev;
   const stepDt = Math.min(0.033, Math.max(0.004, dt));
-  const damp = 0.89;
+  const airDamp = 0.965;
+  const groundFriction = 0.74;
   const gdt2 = GRAVITY * stepDt * stepDt;
 
-  // Pin node 0 (pelvis) to agent physical root
-  const baseY = a.inWater ? a.y : Math.max(a.y, a.gy + 0.05);
-  P[0] = a.x; P[1] = baseY; P[2] = a.z;
-  O[0] = a.x; O[1] = baseY; O[2] = a.z;
+  // Inject fresh impact impulse if hit again while ragdolling
+  if ((a.hitStamp || 0) !== vb.impulseStamp) {
+    vb.impulseStamp = a.hitStamp || 0;
+    for (let n = 0; n < VERLET_NODES; n++) {
+      const i = n * 3;
+      O[i] = P[i] - a.vx * stepDt;
+      O[i + 1] = P[i + 1] - a.vy * stepDt;
+      O[i + 2] = P[i + 2] - a.vz * stepDt;
+    }
+  }
 
-  for (let n = 1; n < VERLET_NODES; n++) {
+  // Free-pelvis integration: ALL nodes 0..10 integrate freely under gravity & inertia
+  for (let n = 0; n < VERLET_NODES; n++) {
     const i = n * 3;
-    const vx = (P[i] - O[i]) * damp;
-    const vy = (P[i + 1] - O[i + 1]) * damp;
-    const vz = (P[i + 2] - O[i + 2]) * damp;
+    const vx = (P[i] - O[i]) * airDamp;
+    const vy = (P[i + 1] - O[i + 1]) * airDamp;
+    const vz = (P[i + 2] - O[i + 2]) * airDamp;
     O[i] = P[i]; O[i + 1] = P[i + 1]; O[i + 2] = P[i + 2];
     P[i] += vx;
-    P[i + 1] += vy - gdt2;
+    P[i + 1] += vy - (a.inWater ? gdt2 * 0.15 : gdt2);
     P[i + 2] += vz;
   }
 
   const staticCols = (track && typeof track.collidersNear === 'function')
-    ? track.collidersNear(a.x, a.z)
-    : (obstacles ? obstacles.near(a.x, a.z) : null);
+    ? track.collidersNear(P[0], P[2])
+    : (obstacles ? obstacles.near(P[0], P[2]) : null);
 
-  // 3 distance constraint iterations + ground + static OBB + nearby vehicle OBB push-out
-  for (let iter = 0; iter < 3; iter++) {
+  // 4 iterations: inverse-mass distance constraints + anatomical angular/pole limits + ground/curb friction
+  for (let iter = 0; iter < 4; iter++) {
     for (let c = 0; c < VERLET_CONSTRAINTS.length; c++) {
-      const iA = VERLET_CONSTRAINTS[c][0] * 3;
-      const iB = VERLET_CONSTRAINTS[c][1] * 3;
+      const idxA = VERLET_CONSTRAINTS[c][0];
+      const idxB = VERLET_CONSTRAINTS[c][1];
       const rest = VERLET_CONSTRAINTS[c][2];
+      const iA = idxA * 3, iB = idxB * 3;
       const dx = P[iB] - P[iA], dy = P[iB + 1] - P[iA + 1], dz = P[iB + 2] - P[iA + 2];
       const d = Math.hypot(dx, dy, dz) || 1e-4;
-      const diff = (d - rest) / d;
-      if (iA === 0) {
-        P[iB] -= dx * diff; P[iB + 1] -= dy * diff; P[iB + 2] -= dz * diff;
-      } else {
-        const half = diff * 0.5;
-        P[iA] += dx * half; P[iA + 1] += dy * half; P[iA + 2] += dz * half;
-        P[iB] -= dx * half; P[iB + 1] -= dy * half; P[iB + 2] -= dz * half;
-      }
+      const wA = VERLET_INV_MASS[idxA], wB = VERLET_INV_MASS[idxB];
+      const wSum = wA + wB;
+      const diff = (d - rest) / (d * wSum);
+      P[iA] += dx * diff * wA; P[iA + 1] += dy * diff * wA; P[iA + 2] += dz * diff * wA;
+      P[iB] -= dx * diff * wB; P[iB + 1] -= dy * diff * wB; P[iB + 2] -= dz * diff * wB;
     }
-    if (iter === 2) {
-      for (let n = 1; n < VERLET_NODES; n++) {
-        const i = n * 3;
-        const floorY = ground.getGroundInfo(P[i], P[i + 2]).height + 0.04;
-        if (P[i + 1] < floorY) P[i + 1] = floorY;
 
-        // Static world collider OBB push-out
-        if (staticCols && staticCols.length) {
-          for (let k = 0; k < staticCols.length; k++) {
-            const col = staticCols[k];
-            if (!col) continue;
-            if (col.cx !== undefined) {
-              // track.collidersNear format: { cx, cy, cz, hx, hy, hz, yaw }
-              if (col.cy + col.hy < P[i + 1] + 0.05 || col.cy - col.hy > P[i + 1] + 0.6) continue;
-              const yaw = col.yaw || 0;
-              pushVerletNodeOutOfObb(P, i, col.cx, col.cz, col.hx, col.hz, Math.cos(yaw), Math.sin(yaw), 0.14);
-            } else if (col.isObb) {
-              pushVerletNodeOutOfObb(P, i, col.x, col.z, col.hx, col.hz, col.co, col.si, 0.14);
-            }
+    // Anatomical inequality & pole constraints (prevent starfish hyper-extension)
+    for (let c = 0; c < VERLET_LIMITS.length; c++) {
+      const idxA = VERLET_LIMITS[c][0];
+      const idxB = VERLET_LIMITS[c][1];
+      const minD = VERLET_LIMITS[c][2];
+      const maxD = VERLET_LIMITS[c][3];
+      const iA = idxA * 3, iB = idxB * 3;
+      const dx = P[iB] - P[iA], dy = P[iB + 1] - P[iA + 1], dz = P[iB + 2] - P[iA + 2];
+      const d = Math.hypot(dx, dy, dz) || 1e-4;
+      let target = d;
+      if (d < minD) target = minD;
+      else if (d > maxD) target = maxD;
+      else continue;
+      const wA = VERLET_INV_MASS[idxA], wB = VERLET_INV_MASS[idxB];
+      const diff = ((d - target) / (d * (wA + wB))) * 0.7;
+      P[iA] += dx * diff * wA; P[iA + 1] += dy * diff * wA; P[iA + 2] += dz * diff * wA;
+      P[iB] -= dx * diff * wB; P[iB + 1] -= dy * diff * wB; P[iB + 2] -= dz * diff * wB;
+    }
+
+    // Ground/curb collision + friction & static/vehicle OBB push-out on all 11 nodes (including free pelvis)
+    if (iter === 1 || iter === 3) {
+      for (let n = 0; n < VERLET_NODES; n++) {
+        const i = n * 3;
+        const rad = VERLET_NODE_RAD[n];
+        const gi = ground.getGroundInfo(P[i], P[i + 2]);
+        const floorY = (a.inWater ? -0.22 : gi.height) + rad * 0.55;
+        if (P[i + 1] < floorY) {
+          P[i + 1] = floorY;
+          if (iter === 3) {
+            // Apply ground/curb contact friction to horizontal velocity
+            const hvx = P[i] - O[i];
+            const hvz = P[i + 2] - O[i + 2];
+            O[i] = P[i] - hvx * groundFriction;
+            O[i + 2] = P[i + 2] - hvz * groundFriction;
+            if (O[i + 1] > P[i + 1]) O[i + 1] = P[i + 1] + (O[i + 1] - P[i + 1]) * 0.25;
           }
         }
 
-        // Nearby vehicle OBB push-out
-        if (cars && cars.length) {
-          for (let k = 0; k < cars.length; k++) {
-            const car = cars[k];
-            if (!car) continue;
-            if (Math.abs(P[i] - car.x) > 5.0 || Math.abs(P[i + 2] - car.z) > 5.0) continue;
-            const yaw = car.yaw || 0;
-            pushVerletNodeOutOfObb(P, i, car.x, car.z, car.hw, car.hl, Math.cos(yaw), Math.sin(yaw), 0.16);
+        if (iter === 3) {
+          if (staticCols && staticCols.length) {
+            for (let k = 0; k < staticCols.length; k++) {
+              const col = staticCols[k];
+              if (!col) continue;
+              if (col.cx !== undefined) {
+                if (col.cy + col.hy < P[i + 1] + 0.05 || col.cy - col.hy > P[i + 1] + 0.6) continue;
+                const yaw = col.yaw || 0;
+                pushVerletNodeOutOfObb(P, i, col.cx, col.cz, col.hx, col.hz, Math.cos(yaw), Math.sin(yaw), rad + 0.06);
+              } else if (col.isObb) {
+                pushVerletNodeOutOfObb(P, i, col.x, col.z, col.hx, col.hz, col.co, col.si, rad + 0.06);
+              }
+            }
+          }
+          if (cars && cars.length) {
+            for (let k = 0; k < cars.length; k++) {
+              const car = cars[k];
+              if (!car) continue;
+              if (Math.abs(P[i] - car.x) > 5.0 || Math.abs(P[i + 2] - car.z) > 5.0) continue;
+              const yaw = car.yaw || 0;
+              pushVerletNodeOutOfObb(P, i, car.x, car.z, car.hw, car.hl, Math.cos(yaw), Math.sin(yaw), rad + 0.08);
+            }
           }
         }
       }
     }
   }
 
-  // Convert 8-node elevation deltas relative to pelvis into clamped FK limb pitch offsets
-  const py = P[1];
-  const clampOff = (v) => Math.max(-0.55, Math.min(0.55, v));
-  vb.poseOut.headPitch = clampOff((P[7] - py) * 1.15);
-  vb.poseOut.armLPitch = clampOff((P[10] - py) * 1.25);
-  vb.poseOut.armRPitch = clampOff((P[13] - py) * 1.25);
-  vb.poseOut.legPitch = clampOff((((P[16] + P[19]) * 0.5 + P[22]) * 0.5 - py) * 1.05);
+  // Sync free pelvis particle back into agent world root (clamping sudden jumps)
+  const dpX = P[0] - a.x, dpZ = P[2] - a.z;
+  const dpLen = Math.hypot(dpX, dpZ);
+  if (dpLen < 2.5) {
+    a.x = P[0];
+    a.y = Math.max(a.gy, P[1] - 0.06);
+    a.z = P[2];
+    a.vx = (P[0] - O[0]) / stepDt;
+    a.vy = (P[1] - O[1]) / stepDt;
+    a.vz = (P[2] - O[2]) / stepDt;
+  }
+  const spX = P[3] - P[0], spZ = P[5] - P[2];
+  const spH = Math.hypot(spX, spZ);
+  if (spH > 0.14 && !a.airborne) {
+    const ragYaw = Math.atan2(spX, spZ);
+    let dyaw = ragYaw - a.downYaw;
+    dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+    a.downYaw += dyaw * Math.min(1, stepDt * 6.0);
+  }
+
+  // Extract articulated limb angles from 11-node skeleton (bounded against starfish poses)
+  const py = P[1], cy = P[4];
+  const clampOff = (v, lo = -0.55, hi = 0.55) => Math.max(lo, Math.min(hi, v));
+  const fx = spH > 1e-3 ? spX / spH : Math.sin(a.downYaw);
+  const fz = spH > 1e-3 ? spZ / spH : Math.cos(a.downYaw);
+  const rtx = fz, rtz = -fx;
+
+  const hDx = P[6] - P[3], hDz = P[8] - P[5];
+  vb.poseOut.headPitch = clampOff((P[7] - cy) * 1.4, -0.5, 0.55);
+  vb.poseOut.headYaw = clampOff((hDx * rtx + hDz * rtz) * 1.8, -0.55, 0.55);
+
+  vb.poseOut.armLPitch = clampOff((P[10] - cy) * 1.35 + (P[13] - P[10]) * 0.7, -0.55, 0.55);
+  vb.poseOut.armRPitch = clampOff((P[16] - cy) * 1.35 + (P[19] - P[16]) * 0.7, -0.55, 0.55);
+  const latEL = -((P[9] - P[3]) * rtx + (P[11] - P[5]) * rtz);
+  const latER = ((P[15] - P[3]) * rtx + (P[17] - P[5]) * rtz);
+  vb.poseOut.armLRoll = clampOff(0.22 + Math.max(0, latEL) * 1.1, 0.12, 0.72);
+  vb.poseOut.armRRoll = -clampOff(0.22 + Math.max(0, latER) * 1.1, 0.12, 0.72);
+
+  const dArmL = Math.hypot(P[12] - P[3], P[13] - P[4], P[14] - P[5]);
+  const dArmR = Math.hypot(P[18] - P[3], P[19] - P[4], P[20] - P[5]);
+  vb.poseOut.elbowLBend = clampOff((0.62 - dArmL) * 2.8 + 0.28, 0.18, 1.35);
+  vb.poseOut.elbowRBend = clampOff((0.62 - dArmR) * 2.8 + 0.28, 0.18, 1.35);
+
+  vb.poseOut.legLPitch = clampOff((P[22] - py) * 1.25, -0.45, 0.45);
+  vb.poseOut.legRPitch = clampOff((P[28] - py) * 1.25, -0.45, 0.45);
+  vb.poseOut.legPitch = (vb.poseOut.legLPitch + vb.poseOut.legRPitch) * 0.5;
+  const dLegL = Math.hypot(P[24] - P[0], P[25] - P[1], P[26] - P[2]);
+  const dLegR = Math.hypot(P[30] - P[0], P[31] - P[1], P[32] - P[2]);
+  vb.poseOut.kneeLBend = clampOff((0.86 - dLegL) * 2.6 + 0.22, 0.14, 1.40);
+  vb.poseOut.kneeRBend = clampOff((0.86 - dLegR) * 2.6 + 0.22, 0.14, 1.40);
   return vb.poseOut;
 }
 
@@ -316,6 +454,11 @@ export function createPedestrians(region, scene, opts = {}) {
   let simTime = 0;
   let extSignalTime = null;
   let lastRain = false;
+  let lastFocusX = 0;
+  let lastFocusZ = 0;
+  let lastCars = null;
+  const _crossSegs = [];
+  const npcBubbles = opts.bubbles || createNpcBubbleSystem(scene);
 
   // PROP-015: Direct acoustic horn stimulus buffer (via notifyHorn)
   const activeHorn = { active: false, x: 0, z: 0, fx: 0, fz: -1, speed: 0, ttl: 0 };
@@ -417,11 +560,11 @@ export function createPedestrians(region, scene, opts = {}) {
   /** PROP-007: Persist resident HP/state/mortality across stream cycles & days. */
   function saveResidentHealth(a, permanentDead = false) {
     const prev = residentHealth.get(a.res.id);
-    const isDead = permanentDead || a.state === 'deceased' || (prev ? prev.permanentDead : false);
+    const isDead = permanentDead || a.state === 'deceased' || a.state === 'dead' || (prev ? prev.permanentDead : false);
     const trauma = (prev ? prev.traumaScore : 0) + (100 - a.hp);
     residentHealth.set(a.res.id, {
       hp: a.hp,
-      state: isDead ? 'deceased' : a.state,
+      state: isDead ? (a.state === 'dead' ? 'dead' : 'deceased') : a.state,
       injuredDay: a.s ? a.s.day : 0,
       permanentDead: isDead,
       traumaScore: trauma,
@@ -429,30 +572,58 @@ export function createPedestrians(region, scene, opts = {}) {
     });
   }
 
-  /** PROP-022: Emit a procedural bark event with per-agent cooldown. */
+  /** A06 / P01-P03 & PROP-022: Emit 3D PSX speech bubble + local-only (<= 35 m) bark event. */
   function emitBark(a, kind, force = false) {
     if (!force && a.barkCooldown > 0) return null;
     let pool = BARKS.greet_warm;
-    if (kind === 'panic') pool = BARKS.panic;
-    else if (kind === 'annoyed') pool = BARKS.annoyed;
-    else if (kind === 'chat') pool = BARKS.chat;
-    else if (kind === 'witness') pool = BARKS.witness;
-    else if (kind === 'rain') pool = BARKS.rain;
-    else if (kind === 'night') pool = BARKS.night;
-    else if (kind === 'morning') pool = BARKS.morning;
-    else if (kind === 'car_damage') pool = BARKS.car_damage;
-    else if (kind === 'car_fast') pool = BARKS.car_fast;
+    let bubbleCat = 'greeting';
+    let bubbleMood = 'greeting';
+    if (kind === 'panic' || kind === 'near_miss') { pool = BARKS.panic; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'flee') { pool = BARKS.panic; bubbleCat = 'flee'; bubbleMood = 'panic'; }
+    else if (kind === 'annoyed') { pool = BARKS.annoyed; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
+    else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
+    else if (kind === 'call') { pool = BARKS.witness; bubbleCat = 'call'; bubbleMood = 'call'; }
+    else if (kind === 'hurt') { pool = BARKS.panic; bubbleCat = 'hurt'; bubbleMood = 'hurt'; }
+    else if (kind === 'shop_enter') { pool = BARKS.greet_warm; bubbleCat = 'shop_enter'; bubbleMood = 'greeting'; }
+    else if (kind === 'shop_exit') { pool = BARKS.greet_warm; bubbleCat = 'shop_exit'; bubbleMood = 'greeting'; }
+    else if (kind === 'rain') { pool = BARKS.rain; bubbleCat = 'rain'; bubbleMood = 'chat'; }
+    else if (kind === 'night') { pool = BARKS.night; bubbleCat = 'chat'; bubbleMood = 'chat'; }
+    else if (kind === 'morning') { pool = BARKS.morning; bubbleCat = 'greeting'; bubbleMood = 'greeting'; }
+    else if (kind === 'car_damage') { pool = BARKS.car_damage; bubbleCat = 'crash'; bubbleMood = 'panic'; }
+    else if (kind === 'car_fast') { pool = BARKS.car_fast; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'greet') {
+      bubbleCat = 'greeting'; bubbleMood = 'greeting';
       if (a.res.role === 'retiree') pool = BARKS.greet_retiree;
       else if (a.res.role === 'student') pool = BARKS.greet_student;
       else if (a.res.sociable < 0.40 || a.res.hurry > 0.72) pool = BARKS.greet_busy;
       else pool = BARKS.greet_warm;
     }
-    const idx = Math.floor(idHash(a.res.id + Math.floor(simTime * 0.5)) * pool.length) % pool.length;
+    const seed = a.res.id + Math.floor(simTime * 0.5);
+    const idx = Math.floor(idHash(seed) * pool.length) % pool.length;
     const text = pool[idx];
-    a.barkCooldown = kind === 'panic' ? 2.8 : 5.5;
+    a.barkCooldown = (kind === 'panic' || kind === 'flee' || kind === 'hurt') ? 2.6 : 5.2;
+
+    // Spawn 3D PSX overhead bubble (distance-culled at 28 m inside npcBubbles)
+    if (npcBubbles) {
+      npcBubbles.spawn({
+        ownerId: a.res.id,
+        agent: a,
+        category: bubbleCat,
+        mood: bubbleMood,
+        x: a.x,
+        y: a.y,
+        z: a.z,
+        seed,
+      });
+    }
+
     const evt = { type: 'bark', kind, x: a.x, y: a.y + 1.85, z: a.z, text, residentId: a.res.id, role: a.res.role };
-    events.push(evt);
+    const distToPlayer = Math.hypot(a.x - lastFocusX, a.z - lastFocusZ);
+    // A06 / P03: Only emit HUD subtitle event if within 35 m or direct player interaction (no 150 m toast spam)
+    if (force || distToPlayer <= HUD_TOAST_RADIUS) {
+      events.push(evt);
+    }
     if (opts.onBark) opts.onBark(evt);
     return evt;
   }
@@ -476,37 +647,44 @@ export function createPedestrians(region, scene, opts = {}) {
     }
   }
 
-  /** Claim an unoccupied seat slot at a bench/café table, or stand nearby if full. */
+  function isSpotClearOfPeople(sx, sz, selfId, minSpace = MIN_SEAT_SPACING) {
+    const minD2 = minSpace * minSpace;
+    for (const other of live.values()) {
+      if (other.gone || other.res.id === selfId) continue;
+      const dx = other.x - sx, dz = other.z - sz;
+      if (dx * dx + dz * dz < minD2) return false;
+    }
+    return true;
+  }
+
+  /** A09 / P17: Claim an exclusive unoccupied bench/cafe seat slot (1 NPC per slot, >= 0.75 m spacing). */
   function claimSeat(res, place) {
-    const px = Math.round(place.x * 10), pz = Math.round(place.z * 10);
-    if (place.spot === 'bench') {
-      const y = place.face;
-      const pref = res.id % 2;
-      for (let t = 0; t < 2; t++) {
-        const slot = (pref + t) % 2;
-        const key = 'b:' + px + ',' + pz + ':' + slot;
-        const owner = occupiedSeats.get(key);
-        if (owner == null || owner === res.id) {
-          occupiedSeats.set(key, res.id);
-          const u = slot ? 0.44 : -0.44;
-          return { x: place.x + Math.cos(y) * u + Math.sin(y) * 0.62, z: place.z + Math.sin(y) * u - Math.cos(y) * 0.62, yaw: Math.PI - y, sit: 1, key };
+    const slots = seatSlotsForPlace(place);
+    if (slots.length > 0) {
+      const pref = res.id % slots.length;
+      for (let t = 0; t < slots.length; t++) {
+        const sl = slots[(pref + t) % slots.length];
+        const owner = occupiedSeats.get(sl.key);
+        if ((owner == null || owner === res.id) && isSpotClearOfPeople(sl.x, sl.z, res.id, MIN_SEAT_SPACING)) {
+          occupiedSeats.set(sl.key, res.id);
+          return { x: sl.x, z: sl.z, yaw: sl.yaw, sit: sl.sit, key: sl.key };
         }
       }
-      const side = res.id % 2 ? 1.35 : -1.35;
-      return { x: place.x + Math.cos(y) * side + Math.sin(y) * 0.65, z: place.z + Math.sin(y) * side - Math.cos(y) * 0.65, yaw: Math.PI - y, sit: 0, key: null };
-    }
-    if (place.spot === 'cafeTable') {
-      const y = place.face, c = Math.cos(y), s = Math.sin(y);
-      const key = 'c:' + px + ',' + pz;
-      const owner = occupiedSeats.get(key);
-      if (owner == null || owner === res.id) {
-        occupiedSeats.set(key, res.id);
-        return { x: place.x - c * 0.53, z: place.z - s * 0.53, yaw: Math.atan2(c, s), sit: 1, key };
+      // All seat slots occupied -> pick a non-overlapping standing spot >= 0.75 m from others
+      const y = place.face || 0, c = Math.cos(y), s = Math.sin(y);
+      const offsets = place.spot === 'bench' ? [1.35, -1.35, 2.15, -2.15] : [1.15, -1.15, 1.95, -1.95];
+      for (let k = 0; k < offsets.length; k++) {
+        const off = offsets[(res.id + k) % offsets.length];
+        const cx = place.spot === 'bench' ? (place.x + c * off + s * 0.68) : (place.x - c * 0.72 - s * off);
+        const cz = place.spot === 'bench' ? (place.z + s * off - c * 0.68) : (place.z - s * 0.72 + c * off);
+        if (isSpotClearOfPeople(cx, cz, res.id, MIN_SEAT_SPACING)) {
+          return { x: cx, z: cz, yaw: place.spot === 'bench' ? (Math.PI - y) : Math.atan2(c, s), sit: 0, key: null };
+        }
       }
-      const side = res.id % 2 ? 1.05 : -1.05;
-      return { x: place.x - c * 0.65 - s * side, z: place.z - s * 0.65 + c * side, yaw: Math.atan2(c, s), sit: 0, key: null };
+      const fallbackOff = (res.id % 2 ? 1 : -1) * (1.8 + (res.id % 3) * 0.8);
+      return { x: place.x + c * fallbackOff + s * 0.75, z: place.z + s * fallbackOff - c * 0.75, yaw: Math.PI - y, sit: 0, key: null };
     }
-    const u = ((res.id * 0.37) % 1 - 0.5) * 3, y = place.face;
+    const u = ((res.id * 0.37) % 1 - 0.5) * 3, y = place.face || 0;
     return { x: place.x + Math.cos(y) * u, z: place.z + Math.sin(y) * u, yaw: Math.PI - y + (((res.id * 0.71) % 1) - 0.5) * 0.8, sit: 0, key: null };
   }
 
@@ -527,6 +705,7 @@ export function createPedestrians(region, scene, opts = {}) {
       state: healthRec ? healthRec.state : 'normal',
       crawlTime: 0,
       down: 0, staggerT: 0, hitCooldown: 0, incapTime: 0,
+      hitStamp: 0, crushAccum: 0,
       fallTime: 0, downYaw: 0, spinVel: 0, standBlend: 0,
       tumblePitch: 0, tumbleRoll: 0, tumblePitchVel: 0, tumbleRollVel: 0,
       targetPitch: -Math.PI / 2, targetRoll: 0,
@@ -536,7 +715,7 @@ export function createPedestrians(region, scene, opts = {}) {
       pendingThreat: null,
       threatType: '',
       alertness: 0,
-      _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false },
+      _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
       startleT: 0, evadeT: 0, evadeVx: 0, evadeVz: 0,
       panic: 0, dodge: 0, wait: 0, rainPose: 0, umbrellaBlend: 0,
       witnessState: '', witnessTarget: null, witnessT: 0, witnessCooldown: 0,
@@ -647,6 +826,9 @@ export function createPedestrians(region, scene, opts = {}) {
         a.fade = 0.02; a.fadeDir = 1; a.fadeDur = DOOR_FADE_SEC; a.doorStepT = 0.45;
         // PROP-019: Selective OBB filter — ignore only the origin building during doorway step-out
         a.exitBuildingId = (door && door.building) ? (door.building.id != null ? door.building.id : door.building) : null;
+        if (door && door.use === 'shop' && (res.id % 3 === 0)) {
+          emitBark(a, 'shop_exit');
+        }
       }
       live.set(res.id, a);
     }
@@ -697,12 +879,12 @@ export function createPedestrians(region, scene, opts = {}) {
    * PROP-023 & PROP-024: Explicit crosswalk nodeId lookup + pre-crossing clearance margin so slow
    * pedestrians never step off the curb when the signal is about to flip green for traffic.
    */
-  function signalForbidsCrossing(prevPt, nextPt, pedSpeed = 1.0) {
+  function signalForbidsCrossing(prevPt, nextPt, pedSpeed = 1.0, totalWidthOverride = 0) {
     if (!prevPt || !nextPt) return false;
     let nodeId = -1;
-    if (nextPt.nodeId !== undefined) {
+    if (nextPt.nodeId !== undefined && nextPt.nodeId >= 0) {
       nodeId = nextPt.nodeId;
-    } else if (prevPt.nodeId !== undefined) {
+    } else if (prevPt.nodeId !== undefined && prevPt.nodeId >= 0) {
       nodeId = prevPt.nodeId;
     } else {
       const mx = (prevPt.x + nextPt.x) * 0.5, mz = (prevPt.z + nextPt.z) * 0.5;
@@ -713,8 +895,8 @@ export function createPedestrians(region, scene, opts = {}) {
     const sigTime = extSignalTime != null ? extSignalTime : simTime;
     const carPhase = signalPhase(nodeId, sigTime, -cdz, cdx);
     if (carPhase !== 'red') return true;
-    // PROP-024: Pre-crossing clearance margin
-    const crossWidth = Math.hypot(cdx, cdz);
+    // PROP-024: Pre-crossing clearance margin across full crossing width
+    const crossWidth = totalWidthOverride > 0 ? totalWidthOverride : Math.hypot(cdx, cdz);
     const remRed = remainingRedSec(nodeId, sigTime, -cdz, cdx);
     const needed = crossWidth / (Math.max(0.55, pedSpeed) * 1.35) + 1.5;
     return remRed < needed;
@@ -930,13 +1112,12 @@ export function createPedestrians(region, scene, opts = {}) {
     a.slopeRoll = 0;
   }
 
-  /** PROP-016: Queue threat with strict isDodge preemption & accelerated response when already alerted. */
-  function queueThreat(a, type, tx, tz, delaySec, dodgeVx, dodgeVz, panicDur, fleeDur, isDodge) {
+  /** A07 / P04 & PROP-016: Queue threat with human reaction latency (0.25-0.65 s) & startled freeze before action/phone-draw. */
+  function queueThreat(a, type, tx, tz, delaySec, dodgeVx, dodgeVz, panicDur, fleeDur, isDodge, witnessAction = '', witnessTarget = null, witnessDur = 0, drawPhone = false) {
     const th = a._threat;
     if (th.active && th.isDodge && !isDodge) return;
     if (th.active && isDodge && !th.isDodge) {
-      // Strict preemption: urgent dodge overrides lower-priority pending threat & accelerates latency
-      delaySec = Math.min(a.reactDelay, delaySec * 0.6);
+      delaySec = Math.min(a.reactDelay, Math.max(0.18, delaySec * 0.65));
     } else if (th.active && delaySec >= a.reactDelay) {
       return;
     }
@@ -949,19 +1130,32 @@ export function createPedestrians(region, scene, opts = {}) {
     th.panicDur = panicDur;
     th.fleeDur = fleeDur;
     th.isDodge = !!isDodge;
+    th.witnessAction = witnessAction || '';
+    th.witnessTarget = witnessTarget || null;
+    th.witnessDur = witnessDur || 0;
+    th.drawPhone = !!drawPhone;
     a.pendingThreat = th;
     a.threatType = type;
-    a.reactDelay = Math.max(0.05, delaySec);
+    a.reactDelay = Math.max(0.15, delaySec);
+    // Enter visible startled freeze + head turn toward threat BEFORE sprinting or drawing phone
     const ang = Math.atan2(-(tx - a.x), -(tz - a.z)) - a.yaw;
-    a.headTargetYaw = Math.max(-0.95, Math.min(0.95, Math.atan2(Math.sin(ang), Math.cos(ang))));
-    a.headHoldT = Math.max(a.headHoldT, a.reactDelay + 0.45);
+    a.headTargetYaw = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, Math.atan2(Math.sin(ang), Math.cos(ang))));
+    a.headHoldT = Math.max(a.headHoldT, a.reactDelay + 0.55);
   }
 
-  /** Execute a queued threat reaction once human reaction latency expires. */
+  /** Execute a queued threat reaction once human reaction latency (startled phase) expires. */
   function commitThreat(a) {
     const th = a._threat;
     if (!th.active) return;
+    const witnessAction = th.witnessAction;
+    const witnessTarget = th.witnessTarget;
+    const witnessDur = th.witnessDur;
+    const drawPhone = th.drawPhone;
     th.active = false;
+    th.witnessAction = '';
+    th.witnessTarget = null;
+    th.witnessDur = 0;
+    th.drawPhone = false;
     a.pendingThreat = null;
     a.alertness = Math.min(1, a.alertness + 0.55);
     breakSocial(a);
@@ -969,7 +1163,19 @@ export function createPedestrians(region, scene, opts = {}) {
     a.witnessTarget = null;
     a.witnessT = 0;
     if (a.mode === 'rest') { releaseSeat(a); a.restLeft = true; }
-    // PROP-016: Allow urgent dodge to commit even if currently in startleT (preempting startle)
+
+    // Delayed witness / phone-draw commit (never 0ms psychic phone-draw)
+    if (witnessAction) {
+      a.witnessState = witnessAction;
+      a.witnessTarget = witnessTarget;
+      a.witnessT = witnessDur > 0 ? witnessDur : 5.0;
+      a.witnessCallElapsed = 0;
+      a.witnessCallSent = false;
+      if (drawPhone) a.phoneT = Math.max(a.phoneT, a.witnessT);
+      emitBark(a, witnessAction === 'call_help' ? 'call' : 'witness');
+      return;
+    }
+
     if (th.isDodge && a.down <= 0 && a.evadeT <= 0) {
       a.startleT = a.startleT > 0 ? Math.min(a.startleT, 0.06) : (0.12 + (a.res.id % 4) * 0.02);
       a.evadeT = 0.45 + (a.res.id % 5) * 0.05;
@@ -978,9 +1184,9 @@ export function createPedestrians(region, scene, opts = {}) {
       a.dodge = a.startleT + a.evadeT;
       a.panic = Math.max(a.panic, th.panicDur);
       const ang = Math.atan2(-(th.x - a.x), -(th.z - a.z)) - a.yaw;
-      a.headTargetYaw = Math.max(-0.95, Math.min(0.95, Math.atan2(Math.sin(ang), Math.cos(ang))));
+      a.headTargetYaw = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, Math.atan2(Math.sin(ang), Math.cos(ang))));
       a.headHoldT = 0.6;
-      emitBark(a, th.type === 'horn' ? 'annoyed' : 'panic');
+      emitBark(a, th.type === 'horn' ? 'annoyed' : 'near_miss');
     } else {
       a.panic = Math.max(a.panic, th.panicDur);
       if (th.fleeDur > 0) {
@@ -989,7 +1195,9 @@ export function createPedestrians(region, scene, opts = {}) {
         a.fleeT = Math.max(a.fleeT, th.fleeDur);
       }
       if (th.type === 'horn') emitBark(a, 'annoyed');
-      else if (th.type === 'crash' || th.type === 'car') emitBark(a, 'panic');
+      else if (th.type === 'crash') emitBark(a, 'crash');
+      else if (th.fleeDur > 0) emitBark(a, 'flee');
+      else if (th.type === 'car') emitBark(a, 'near_miss');
     }
   }
 
@@ -1007,6 +1215,7 @@ export function createPedestrians(region, scene, opts = {}) {
     a.restLeft = true;
     a.fade = 1; a.fadeDir = 0; a.ditherOut = false;
     a.hitCooldown = 0.25;
+    a.hitStamp = (a.hitStamp || 0) + 1;
     a.lastHitByPlayer = !!c.player;
     a.downYaw = Math.atan2(c.vx, c.vz);
 
@@ -1097,8 +1306,55 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     const tier = isProneImmobile(a.state) ? 'heavy' : (a.down > 0 ? 'medium' : 'light');
     recordOffendingVehicle(c);
+    emitBark(a, 'hurt', false);
     emitPanicPulse(a.x, a.z, tier === 'heavy' ? 1.0 : 0.75, 0, 5.5);
     events.push({ type: 'hit', speed: v, x: a.x, z: a.z, player: !!c.player, heavy: tier === 'heavy', tier });
+  }
+
+  /**
+   * A05 / P08-P09: Continuous wheel/chassis crush damage for ANY vehicle speed > 0.15 m/s
+   * overlapping a standing, crawling, downed, or unconscious pedestrian until fatal ('dead').
+   */
+  function applyVehicleCrush(a, c, dt, v, hitInfo) {
+    if (a.state === 'dead' || a.state === 'deceased') return;
+    if (v <= 0.15) return;
+    const mass = (c && Number.isFinite(c.mass) && c.mass > 0) ? c.mass : 1450;
+    const massFactor = Math.max(0.5, mass / 1400);
+    const speedFactor = 1.0 + Math.min(2.6, v * 0.5);
+    const dmg = 58 * massFactor * speedFactor * dt;
+    a.hp = Math.max(0, a.hp - dmg);
+    a.crushAccum = (a.crushAccum || 0) + dmg;
+    a.lastHitByPlayer = a.lastHitByPlayer || !!c.player;
+    a.hitStamp = (a.hitStamp || 0) + 1;
+
+    // Standing/crawling ped pinned/rolled by slow car gets knocked under & hurt
+    if (!isProneImmobile(a.state) && a.down <= 0 && (a.hp < 70 || a.crushAccum >= 18)) {
+      breakSocial(a);
+      releaseSeat(a);
+      a.down = Math.max(a.down, 2.5);
+      a.state = 'stagger';
+      a.downYaw = Math.atan2(c.vx, c.vz);
+      a.targetPitch = Math.PI / 2;
+      a.targetRoll = 0;
+      emitBark(a, 'hurt', false);
+    }
+
+    // Fatal crush transition (including unconscious victims -> dead, eliminating invulnerability)
+    const fatalFromStanding = a.hp <= 0 && a.state !== 'unconscious';
+    const fatalFromUnconscious = a.state === 'unconscious' && a.crushAccum >= 28;
+    if (fatalFromStanding || fatalFromUnconscious) {
+      a.hp = 0;
+      a.state = 'dead';
+      a.down = Infinity;
+      a.staggerT = 0;
+      saveResidentHealth(a, true);
+      recordOffendingVehicle(c);
+      emitPanicPulse(a.x, a.z, 1.0, 0, 5.5);
+      events.push({
+        type: 'hit', kind: 'crush', speed: v, x: a.x, z: a.z,
+        player: !!c.player, heavy: true, tier: 'heavy', fatal: true,
+      });
+    }
   }
 
   const events = [];
@@ -1118,8 +1374,21 @@ export function createPedestrians(region, scene, opts = {}) {
     let wantHead = a.headHoldT > 0 ? a.headTargetYaw : 0;
     let urgentHead = false;
 
-    if (a.alertness > 0.25 && a.headHoldT <= 0) {
-      wantHead = Math.sin(simTime * 2.4 + a.res.id) * 0.55 * a.alertness;
+    // A07 / P10: Smooth look-at along path tangent or active threat (no robotic sinusoidal head-wag)
+    if (a._threat.active) {
+      const tang = Math.atan2(-(a._threat.x - a.x), -(a._threat.z - a.z)) - a.yaw;
+      wantHead = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, Math.atan2(Math.sin(tang), Math.cos(tang))));
+      urgentHead = true;
+    } else if (a.chatPartner && !a.chatPartner.gone) {
+      const cang = Math.atan2(-(a.chatPartner.x - a.x), -(a.chatPartner.z - a.z)) - a.yaw;
+      wantHead = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, Math.atan2(Math.sin(cang), Math.cos(cang))));
+    } else if (a.headHoldT <= 0 && a.mode === 'walk' && a.route && a.route.pts && a.route.pts.length >= 2) {
+      const lookPt = routeAt(a.route, Math.min(a.route.len, a.dist + 3.2), _aheadPt);
+      const ldx = lookPt.x - a.x, ldz = lookPt.z - a.z;
+      if (ldx * ldx + ldz * ldz > 0.16) {
+        const pang = Math.atan2(-ldx, -ldz) - a.yaw;
+        wantHead = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, Math.atan2(Math.sin(pang), Math.cos(pang)) * 0.65));
+      }
     }
 
     // PROP-015: Orthogonal horn dodge (supports both env.horn and direct notifyHorn stimulus)
@@ -1174,15 +1443,13 @@ export function createPedestrians(region, scene, opts = {}) {
         wantHead = Math.max(-0.9, Math.min(0.9, Math.atan2(Math.sin(ang), Math.cos(ang))));
         urgentHead = true;
         const waveDelay = Math.max(baseLatency, cd / 35 + (a.res.id % 7) * 0.055);
+        // A07 / P04: Always pass through startled reaction delay before fleeing or drawing phone
         if (courage < 0.45 || cd < 7.5) {
           queueThreat(a, 'crash', env.crash.x, env.crash.z, waveDelay, 0, 0, 4.5, 3.2, false);
         } else if (courage < 0.72) {
-          a.witnessState = 'observe';
-          a.witnessT = 5.0;
-          a.phoneT = Math.max(a.phoneT, 4.5); // Film crash on phone
+          queueThreat(a, 'crash', env.crash.x, env.crash.z, waveDelay, 0, 0, 0, 0, false, 'observe', null, 5.0, true);
         } else {
-          a.witnessState = 'observe';
-          a.witnessT = 4.5;
+          queueThreat(a, 'crash', env.crash.x, env.crash.z, waveDelay, 0, 0, 0, 0, false, 'observe', null, 4.5, false);
         }
       }
     }
@@ -1210,9 +1477,8 @@ export function createPedestrians(region, scene, opts = {}) {
           }
           break;
         } else if (courage < 0.72 && !a.witnessState) {
-          a.witnessState = 'observe';
-          a.witnessT = 4.5;
-          a.phoneT = Math.max(a.phoneT, 4.0);
+          const waveDelay = Math.max(baseLatency, pd / 28);
+          queueThreat(a, 'panic_field', ps.x, ps.z, waveDelay, 0, 0, 0, 0, false, 'observe', null, 4.5, true);
           break;
         }
       }
@@ -1243,6 +1509,14 @@ export function createPedestrians(region, scene, opts = {}) {
         if (v > 1.8 && a.hitCooldown <= 0) {
           applyCarImpact(a, c, _hitScratch.dx, _hitScratch.dz, v);
           if (isProneImmobile(a.state) || a.down > 0) return;
+        } else if (v > 0.15) {
+          // A05 / P08: Remove <= 1.8 m/s slow-crush immunity — apply continuous mass-scaled crush damage
+          applyVehicleCrush(a, c, stepDt, v, _hitScratch);
+          if (isProneImmobile(a.state) || a.down > 0) return;
+          const ex = c.hw + R - Math.abs(_hitScratch.lx), ez = c.hl + R - Math.abs(_hitScratch.lz);
+          if (ex < ez) { const s = Math.sign(_hitScratch.lx) || 1; a.x += _hitScratch.co * s * ex * 0.45; a.z -= _hitScratch.si * s * ex * 0.45; }
+          else { const s = Math.sign(_hitScratch.lz) || 1; a.x += _hitScratch.si * s * ez * 0.45; a.z += _hitScratch.co * s * ez * 0.45; }
+          settle(a);
         } else {
           const ex = c.hw + R - Math.abs(_hitScratch.lx), ez = c.hl + R - Math.abs(_hitScratch.lz);
           if (ex < ez) { const s = Math.sign(_hitScratch.lx) || 1; a.x += _hitScratch.co * s * ex; a.z -= _hitScratch.si * s * ex; }
@@ -1310,8 +1584,9 @@ export function createPedestrians(region, scene, opts = {}) {
       queueThreat(a, 'car_dodge', c.x, c.z, baseLatency, dvx, dvz, 5.0, 2.0, true);
     }
 
-    const headAlpha = Math.min(1, stepDt * (urgentHead ? 10 : 5.5));
-    a.headYaw += (wantHead - a.headYaw) * headAlpha;
+    const clampedHead = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, wantHead));
+    const headAlpha = 1 - Math.exp(-stepDt * (urgentHead ? 11.0 : 5.5));
+    a.headYaw += (clampedHead - a.headYaw) * headAlpha;
   }
 
   /**
@@ -1587,6 +1862,12 @@ export function createPedestrians(region, scene, opts = {}) {
       if (a.reactDelay <= 0) {
         a.reactDelay = 0;
         commitThreat(a);
+      } else if (a.down <= 0 && !isLowProfile(a.state) && a.evadeT <= 0) {
+        // A07 / P04: Visible startled freeze + smooth head turn toward threat before acting
+        a.speed = Math.max(0, a.speed - dt * 10);
+        react(a, cars, walker, env, dt);
+        settle(a);
+        return;
       }
     }
 
@@ -1717,16 +1998,22 @@ export function createPedestrians(region, scene, opts = {}) {
           const maxReach = 7 + Math.hypot(c.vx, c.vz) * dt;
           if (Math.abs(a.x - c.x) > maxReach || Math.abs(a.z - c.z) > maxReach) continue;
           if (sweptCarHit(a, c, dt, _hitScratch)) {
-            const ex = c.hw + R - Math.abs(_hitScratch.lx), ez = c.hl + R - Math.abs(_hitScratch.lz);
-            if (ex < ez) { const s = Math.sign(_hitScratch.lx) || 1; a.x += _hitScratch.co * s * ex; a.z -= _hitScratch.si * s * ex; }
-            else { const s = Math.sign(_hitScratch.lz) || 1; a.x += _hitScratch.si * s * ez; a.z += _hitScratch.co * s * ez; }
             const v = Math.hypot(c.vx, c.vz);
+            // A05 / P08-P09: Continuous crush damage on downed & unconscious pedestrians at any speed > 0.15 m/s
+            if (v > 0.15 && a.state !== 'dead' && a.state !== 'deceased') {
+              applyVehicleCrush(a, c, dt, v, _hitScratch);
+            }
+            const pushScale = v > 0.15 ? 0.35 : 1.0;
+            const ex = c.hw + R - Math.abs(_hitScratch.lx), ez = c.hl + R - Math.abs(_hitScratch.lz);
+            if (ex < ez) { const s = Math.sign(_hitScratch.lx) || 1; a.x += _hitScratch.co * s * ex * pushScale; a.z -= _hitScratch.si * s * ex * pushScale; }
+            else { const s = Math.sign(_hitScratch.lz) || 1; a.x += _hitScratch.si * s * ez * pushScale; a.z += _hitScratch.co * s * ez * pushScale; }
             if (!isProneImmobile(a.state) && v > 2.2 && a.hitCooldown <= 0) {
               applyCarImpact(a, c, _hitScratch.dx, _hitScratch.dz, v);
             } else if (v > 0.6) {
               const dl = Math.hypot(_hitScratch.dx, _hitScratch.dz) || 1;
-              a.vx = c.vx * 0.62 + (_hitScratch.dx / dl) * Math.min(3.2, 0.8 + v * 0.14);
-              a.vz = c.vz * 0.62 + (_hitScratch.dz / dl) * Math.min(3.2, 0.8 + v * 0.14);
+              a.vx = c.vx * 0.55 + (_hitScratch.dx / dl) * Math.min(2.8, 0.6 + v * 0.12);
+              a.vz = c.vz * 0.55 + (_hitScratch.dz / dl) * Math.min(2.8, 0.6 + v * 0.12);
+              a.hitStamp = (a.hitStamp || 0) + 1;
               if (v > 3.0 && a.y <= a.gy + 0.1) {
                 a.vy = Math.max(a.vy, Math.min(4.2, 0.7 + v * 0.16));
                 a.airborne = true;
@@ -1900,26 +2187,46 @@ export function createPedestrians(region, scene, opts = {}) {
           let dy = faceYaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
           a.yaw += dy * Math.min(1, dt * 8);
           if (a.witnessState === 'check_victim') {
-            // A03: Brave witnesses check traffic clearance and drag downed victims toward the nearest curb
+            // A10 / P18: Helper approach & victim drag steer around vehicle OBBs (never clip through cars)
             const safeTraffic = !tgt.onRoad || !roadBusy(tgt.x, tgt.z, cars);
             if (td > 2.15 && safeTraffic) {
+              const dirW = whiskerAvoid(a, tdx / td, tdz / td, cars);
               const step = Math.min(td - 1.85, 1.45 * dt);
-              const candX = a.x + (tdx / td) * step, candZ = a.z + (tdz / td) * step;
-              const sRes = constrainShoreline(a, a.x, a.z, candX, candZ, tdx / td, tdz / td, step);
+              const candX = a.x + dirW[0] * step, candZ = a.z + dirW[1] * step;
+              const sRes = constrainShoreline(a, a.x, a.z, candX, candZ, dirW[0], dirW[1], step);
               a.x = sRes.x; a.z = sRes.z;
               a.speed = 1.45;
               a.phase += dt * 5.2;
             } else if (td <= 2.35 && witCourage >= 0.70 && tgt.onRoad && safeTraffic) {
               if (findSidewalkGoal(tgt, _swGoal)) {
+                const dragDir = whiskerAvoid(tgt, _swGoal[0], _swGoal[1], cars);
                 const dragSpd = 0.95 * dt;
-                const nxT = tgt.x + _swGoal[0] * dragSpd;
-                const nzT = tgt.z + _swGoal[1] * dragSpd;
+                const nxT = tgt.x + dragDir[0] * dragSpd;
+                const nzT = tgt.z + dragDir[1] * dragSpd;
+                const nxA = a.x + dragDir[0] * dragSpd;
+                const nzA = a.z + dragDir[1] * dragSpd;
+                let carBlocked = false;
+                if (cars && cars.length) {
+                  for (let ci = 0; ci < cars.length; ci++) {
+                    const car = cars[ci];
+                    if (Math.abs(nxT - car.x) > 5.0 || Math.abs(nzT - car.z) > 5.0) continue;
+                    const co = Math.cos(car.yaw || 0), si = Math.sin(car.yaw || 0);
+                    const lxT = (nxT - car.x) * co - (nzT - car.z) * si;
+                    const lzT = (nxT - car.x) * si + (nzT - car.z) * co;
+                    const lxA = (nxA - car.x) * co - (nzA - car.z) * si;
+                    const lzA = (nxA - car.x) * si + (nzA - car.z) * co;
+                    if ((Math.abs(lxT) < car.hw + R + 0.35 && Math.abs(lzT) < car.hl + R + 0.35) ||
+                        (Math.abs(lxA) < car.hw + R + 0.35 && Math.abs(lzA) < car.hl + R + 0.35)) {
+                      carBlocked = true;
+                      break;
+                    }
+                  }
+                }
                 const giDrag = ground.getGroundInfo(nxT, nzT);
-                if (!isWater(giDrag)) {
+                if (!carBlocked && !isWater(giDrag)) {
                   tgt.x = nxT; tgt.z = nzT; tgt.gy = giDrag.height; tgt.y = giDrag.height;
                   tgt.onRoad = giDrag.surface === 'asphalt';
-                  a.x += _swGoal[0] * dragSpd;
-                  a.z += _swGoal[1] * dragSpd;
+                  a.x = nxA; a.z = nzA;
                   a.speed = 0.95;
                   a.phase += dt * 3.8;
                 }
@@ -1950,8 +2257,12 @@ export function createPedestrians(region, scene, opts = {}) {
               tgt.emergencyCalled = true;
               tgt.emsDispatched = true;
               tgt.emergencyTimer = EMS_PERSIST_FALLBACK_SEC;
+              emitBark(a, 'call', false);
               const emEvt = { type: 'emergency_call', x: tgt.x, z: tgt.z, victimId: tgt.res.id, callerId: a.res.id };
-              events.push(emEvt);
+              // A06 / P03: Only emit HUD-visible emergency_call event if <= 35 m or involves player (no 150 m spam)
+              if (tgt.lastHitByPlayer === true || Math.hypot(tgt.x - lastFocusX, tgt.z - lastFocusZ) <= HUD_TOAST_RADIUS) {
+                events.push(emEvt);
+              }
               if (opts.onEmergencyCall) opts.onEmergencyCall(emEvt);
               // A08 / B04: Witness-driven wanted/heat escalation only when victim was hit by player
               if (tgt.lastHitByPlayer === true) {
@@ -2110,10 +2421,29 @@ export function createPedestrians(region, scene, opts = {}) {
         }
       }
       if (crossIdx >= 1 && activeR.pts[crossIdx - 1]) {
-        const mid = activeR.pts[crossIdx], prev = activeR.pts[crossIdx - 1];
+        // A07 / P11: Check ALL crosswalk segments at this intersection (not just the first/partial segment)
+        const segCount = crosswalkSegmentsAt(activeR, crossIdx, _crossSegs);
+        const firstCrossIdx = segCount > 0 ? _crossSegs[0] : crossIdx;
         const effSpeed = a.res.speed * (a.state === 'injured_limp' ? 0.55 : 1);
-        const redSignal = signalForbidsCrossing(prev, mid, effSpeed);
-        const busy = roadBusy((mid.x + prev.x) * 0.5, (mid.z + prev.z) * 0.5, cars);
+        let totalCrossWidth = 0;
+        let redSignal = false;
+        let busy = false;
+        const nChecks = segCount > 0 ? segCount : 1;
+        for (let ci = 0; ci < nChecks; ci++) {
+          const sIdx = segCount > 0 ? _crossSegs[ci] : crossIdx;
+          const p0 = activeR.pts[sIdx - 1], p1 = activeR.pts[sIdx];
+          if (!p0 || !p1) continue;
+          totalCrossWidth += Math.hypot(p1.x - p0.x, p1.z - p0.z);
+        }
+        for (let ci = 0; ci < nChecks; ci++) {
+          const sIdx = segCount > 0 ? _crossSegs[ci] : crossIdx;
+          const p0 = activeR.pts[sIdx - 1], p1 = activeR.pts[sIdx];
+          if (!p0 || !p1) continue;
+          if (signalForbidsCrossing(p0, p1, effSpeed, totalCrossWidth)) redSignal = true;
+          if (roadBusy((p0.x + p1.x) * 0.5, (p0.z + p1.z) * 0.5, cars) || roadBusy(p1.x, p1.z, cars)) busy = true;
+          if (redSignal && busy) break;
+        }
+        crossIdx = firstCrossIdx;
         const pairWaiting = a.persistentPair && a.pairPartner && a.pairPartner.wait > 0.1;
         // A06 / B08: Crosswalk stop-line queuing via sepGrid 3x3 spatial query (O(1) vs O(N))
         let queueBlocked = false;
@@ -2142,9 +2472,23 @@ export function createPedestrians(region, scene, opts = {}) {
           a.wait += dt;
           a.speed = Math.max(0, a.speed - dt * 5.5);
           a.mode = 'walk';
-          const lookFreq = 1.8 + hurry * 0.9;
-          a.headTargetYaw = Math.sin(a.wait * lookFreq + a.res.id) >= 0 ? 0.75 : -0.75;
-          a.headHoldT = 0.30;
+          // A07 / P10: Smooth damped look-at approaching traffic (or calm left/right scan, no robotic wag)
+          let lookYaw = (((Math.floor(a.wait * 0.45) + a.res.id) & 1) === 0 ? 0.62 : -0.62);
+          if (cars && cars.length) {
+            let bestCarD2 = 24 * 24;
+            for (let ci = 0; ci < cars.length; ci++) {
+              const cc = cars[ci];
+              const cdx = cc.x - a.x, cdz = cc.z - a.z;
+              const cd2 = cdx * cdx + cdz * cdz;
+              if (cd2 < bestCarD2) {
+                bestCarD2 = cd2;
+                const cang = Math.atan2(-cdx, -cdz) - a.yaw;
+                lookYaw = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, Math.atan2(Math.sin(cang), Math.cos(cang))));
+              }
+            }
+          }
+          a.headTargetYaw = lookYaw;
+          a.headHoldT = 0.45;
           settle(a);
           react(a, cars, walker, env, dt);
           return;
@@ -2276,7 +2620,12 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     react(a, cars, walker, env, dt);
     if (a.fleeT <= 0 && a.state !== 'crawling' && activeR.len - a.dist < 0.35) {
-      if (act.stay === 'inside') { breakSocial(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return; }
+      if (act.stay === 'inside') {
+        if (act.place && act.place.door && act.place.door.use === 'shop' && (a.res.id % 3 === 0)) {
+          emitBark(a, 'shop_enter');
+        }
+        breakSocial(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return;
+      }
       breakSocial(a);
       a.mode = 'rest';
       a.seat = claimSeat(a.res, act.place);
@@ -2380,7 +2729,7 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
-      if (a.gone || a.mode === 'rest' || a.down > 0 || isProneImmobile(a.state)) continue;
+      if (a.gone || (a.mode === 'rest' && a.sit >= 0.5) || a.down > 0 || isProneImmobile(a.state)) continue;
       const gx = Math.floor(a.x / SEP_CELL), gz = Math.floor(a.z / SEP_CELL);
       const fwdX = -Math.sin(a.yaw), fwdZ = -Math.cos(a.yaw);
       const soc = a.res.sociable != null ? a.res.sociable : 0.5;
@@ -2412,14 +2761,11 @@ export function createPedestrians(region, scene, opts = {}) {
             if (d2 < 64 && !a.witnessState && a.witnessCooldown <= 0 && a.panic <= 0 && a.state !== 'crawling') {
               if (!hasLineOfSight(a.x, a.z, b.x, b.z)) continue;
               if (soc >= 0.55) {
-                breakSocial(a);
-                a.witnessTarget = b;
-                a.witnessState = (a.res.id % 2 === 0) ? 'check_victim' : 'call_help';
-                a.witnessT = 7.5 + (a.res.id % 4) * 1.2;
-                a.witnessCallElapsed = 0;
-                a.witnessCallSent = false;
-                if (a.witnessState === 'call_help') a.phoneT = a.witnessT;
-                emitBark(a, 'witness');
+                // A07 / P04: Human reaction delay (startled freeze + head turn) before checking victim or drawing phone
+                const lat = computeReactLatency(a.res.id, a.phoneT > 0, a.chatT > 0, a.alertness);
+                const wAct = (a.res.id % 2 === 0) ? 'check_victim' : 'call_help';
+                const wDur = 7.5 + (a.res.id % 4) * 1.2;
+                queueThreat(a, 'witness_victim', b.x, b.z, lat, 0, 0, 0, 0, false, wAct, b, wDur, wAct === 'call_help');
               } else if (soc < 0.45 && brav < 0.45) {
                 const lat = computeReactLatency(a.res.id, a.phoneT > 0, a.chatT > 0, a.alertness);
                 queueThreat(a, 'witness_gore', b.x, b.z, lat, 0, 0, 4.0, 3.2, false);
@@ -2446,8 +2792,12 @@ export function createPedestrians(region, scene, opts = {}) {
           }
 
           if (d2 > 6.25) continue;
-          if (d2 < 0.5 && d2 > 1e-6) {
-            const d = Math.sqrt(d2), pen = (0.7 - d) * 0.5;
+          // A09 / P17: Enforce >= 0.78 m crowd spacing so NPCs never stack on benches or sidewalks
+          const minSep = (b.mode === 'rest' && b.sit >= 0.5) ? 0.80 : 0.78;
+          if (d2 < minSep * minSep && d2 > 1e-6) {
+            const d = Math.sqrt(d2);
+            const pushGain = (b.mode === 'rest' && b.sit >= 0.5) ? 0.85 : 0.62;
+            const pen = (minSep - d) * pushGain;
             if (pen > 0) {
               const nxP = a.x + (dx / d) * pen, nzP = a.z + (dz / d) * pen;
               const giSep = ground.getGroundInfo(nxP, nzP);
@@ -2574,7 +2924,7 @@ export function createPedestrians(region, scene, opts = {}) {
   const NO_SHADOW_PART_SET = new Set([2, 3, 10, 13]); // hair, hat, footL, footR
   const PROP_KEYS = ['propCoffee', 'propBag', 'propPhone', 'propUmbrella', 'propBackpack'];
   let meshes = null, variantMeshes = null, propMeshes = null, sleeveMesh = null;
-  let lod1Meshes = null, lod2Mesh = null, lod2BaseMesh = null;
+  let lod1Meshes = null, lod1TorsoByVar = null, lod1HeadByVar = null, lod2Mesh = null, lod2BaseMesh = null;
   let bodyMats = null, headMats = null, shadowMat = null;
   let _thermalOn = false;
   const _savedThermalMats = new Map();
@@ -2621,6 +2971,7 @@ export function createPedestrians(region, scene, opts = {}) {
   }
   let ownedGeos = [];
   const variantCounts = [0, 0, 0, 0];
+  const lod1VarCounts = [0, 0, 0, 0];
   const propCounts = [0, 0, 0, 0, 0];
 
   function makeInstancedPart(geoKey, mat, name, castShadow, hasFaceUv, capacity = MAX_DRAWN) {
@@ -2695,12 +3046,18 @@ export function createPedestrians(region, scene, opts = {}) {
     sleeveMesh = makeInstancedPart('armLowerLongSleeve', bodyMats[1], 'people-armSleeve', false, false, MAX_DRAWN * 2);
     propMeshes = PROP_KEYS.map((key) => makeInstancedPart(key, bodyMats[0], 'people-' + key, false, false));
 
-    // A02 / PROP-025 / D13: Unified L/R LOD1 meshes (torso, arms*2, legs*2, head) & LOD2 (torso+natural base)
+    // A10 / P14: Per-variant LOD1 torso & head meshes keep glasses (v2), jackets (v1), and hoodies (v3) visible at 32-65 m
+    lod1TorsoByVar = [];
+    lod1HeadByVar = [];
+    for (let v = 0; v < VARIANT_COUNT; v++) {
+      lod1TorsoByVar.push(makeInstancedPart('lod1Torso', bodyMats[v], 'people-lod1-torso-v' + v, false, false));
+      lod1HeadByVar.push(makeInstancedPart('lod1Head', headMats[v], 'people-lod1-head-v' + v, false, true));
+    }
     lod1Meshes = [
-      makeInstancedPart('lod1Torso', bodyMats[0], 'people-lod1-torso', false, false),
-      makeInstancedPart('lod1Arm', bodyMats[0], 'people-lod1-arm', false, false, MAX_DRAWN * 2),
+      lod1TorsoByVar[0],
+      makeInstancedPart('lod1Arm', bodyMats[1], 'people-lod1-arm', false, false, MAX_DRAWN * 2),
       makeInstancedPart('lod1Leg', bodyMats[0], 'people-lod1-leg', false, false, MAX_DRAWN * 2),
-      makeInstancedPart('lod1Head', bodyMats[0], 'people-lod1-head', false, false),
+      lod1HeadByVar[0],
     ];
     lod2Mesh = makeInstancedPart('lod2Torso', bodyMats[0], 'people-lod2-torso', false, false);
     lod2BaseMesh = makeInstancedPart('lod2Base', bodyMats[0], 'people-lod2-base', false, false);
@@ -2734,7 +3091,7 @@ export function createPedestrians(region, scene, opts = {}) {
     const count = Math.min(MAX_DRAWN, drawPairs.length);
     drawn.length = count;
     currDrawnSet.clear();
-    for (let v = 0; v < VARIANT_COUNT; v++) variantCounts[v] = 0;
+    for (let v = 0; v < VARIANT_COUNT; v++) { variantCounts[v] = 0; lod1VarCounts[v] = 0; }
     for (let k = 0; k < propCounts.length; k++) propCounts[k] = 0;
 
     let lod0Count = 0;
@@ -2756,12 +3113,16 @@ export function createPedestrians(region, scene, opts = {}) {
       const visScale = a.look.scale;
       const instFade = Math.max(0, Math.min(1, a.fade));
 
+      const fallenPitchVal = a.tumblePitch || a.targetPitch || -Math.PI / 2;
+      const fallenYawFixed = (fallenPitchVal >= 0) ? a.downYaw : (a.downYaw + Math.PI);
+
       // A02 / PROP-025: 3-tier LoD selection with state-gated LOD0 retention up to 56 m
       if (dist >= LOD1_DIST && !forceLod0) {
         // LOD2: shirt-tinted torso + natural skin/pants base (never tints skin green/neon)
         const sw = a.speed > 0.05 && !isLow ? Math.sin(a.phase) * 0.06 : 0;
         const lowPitch = isLow ? (a.state === 'crawling' ? 1.15 : (a.targetPitch || -Math.PI / 2)) : 0;
-        _e.set(lowPitch, isLow ? a.downYaw + Math.PI : a.yaw, sw, 'YXZ');
+        const lowYaw = isLow ? (lowPitch >= 0 ? a.downYaw : a.downYaw + Math.PI) : a.yaw;
+        _e.set(lowPitch, lowYaw, sw, 'YXZ');
         _q.setFromEuler(_e);
         _p.set(a.x, a.gy + (isLow ? 0.16 : Math.abs(sw) * 0.25), a.z);
         _root.compose(_p, _q, _s.set(visScale * (a.look.widthScale || 1), visScale, visScale));
@@ -2778,27 +3139,42 @@ export function createPedestrians(region, scene, opts = {}) {
       }
 
       if (dist >= LOD0_DIST && !forceLod0) {
-        // A02: LOD1 with per-part palette (torso shirt, head skin, arms shirt, legs pants) + pitch-lower if isLowProfile > 56 m
+        // A08 / A10: LOD1 preserves glasses/hoodies/jackets per variant, welded shoulders (TORSO_HALF_W * 0.88), and consistent headScale
         const sw = a.speed > 0.05 && !isLow ? Math.sin(a.phase) * Math.min(1, (a.speed / 5.2) * 1.4) : 0;
         const bob = a.speed > 0.05 && !isLow ? Math.abs(Math.cos(a.phase)) * 0.025 : 0;
         const lowPitch = isLow ? (a.state === 'crawling' ? 1.18 : (a.targetPitch || -Math.PI / 2)) : 0;
-        _e.set(lowPitch, isLow ? a.downYaw + Math.PI : a.yaw, 0, 'YXZ');
+        const lowYaw = isLow ? (lowPitch >= 0 ? a.downYaw : a.downYaw + Math.PI) : a.yaw;
+        _e.set(lowPitch, lowYaw, 0, 'YXZ');
         _q.setFromEuler(_e);
         _p.set(a.x, a.gy + (isLow ? 0.16 : bob - a.sit * 0.42), a.z);
         _root.compose(_p, _q, _s.setScalar(visScale));
 
-        // Torso (shirt) & Head (skin — never shirt-tinted!)
-        lod1Meshes[0].setMatrixAt(lod1Count, _root);
-        lod1Meshes[0].setColorAt(lod1Count, _c.setHex(a.look.shirt));
-        lod1Meshes[0].userData.fadeAttr.setX(lod1Count, instFade);
+        const vId1 = a.look.variant != null ? a.look.variant : 0;
+        const vSlot = lod1VarCounts[vId1]++;
+        const wScale1 = a.look.widthScale || 1;
+        const hScale1 = a.look.headScale || 1;
 
-        lod1Meshes[3].setMatrixAt(lod1Count, _root);
-        lod1Meshes[3].setColorAt(lod1Count, _c.setHex(a.look.skin));
-        lod1Meshes[3].userData.fadeAttr.setX(lod1Count, instFade);
+        // Torso scaled by widthScale using variant atlas (preserves jacket/hoodie/sweater)
+        _lodLocal.makeScale(wScale1, 1, 1);
+        _m.multiplyMatrices(_root, _lodLocal);
+        const tMesh1 = lod1TorsoByVar[vId1];
+        tMesh1.setMatrixAt(vSlot, _m);
+        tMesh1.setColorAt(vSlot, _c.setHex(a.look.shirt));
+        tMesh1.userData.fadeAttr.setX(vSlot, instFade);
+
+        // Neck-pivoted Head scaled by headScale using variant atlas (preserves glasses & zero head-scale pop!)
+        _q.identity();
+        _lodLocal.compose(_p.set(0, 1.49, 0), _q, _s.set(hScale1, hScale1, hScale1));
+        _m.multiplyMatrices(_root, _lodLocal);
+        const hMesh1 = lod1HeadByVar[vId1];
+        hMesh1.setMatrixAt(vSlot, _m);
+        hMesh1.setColorAt(vSlot, _c.setHex(a.look.skin));
+        hMesh1.userData.fadeAttr.setX(vSlot, instFade);
+        if (hMesh1.userData.faceAttr) hMesh1.userData.faceAttr.setXY(vSlot, 0, 0);
 
         const lod1Slot2 = lod1Count * 2;
-        // Arms (unified L/R InstancedMesh)
-        const shX = 0.245 * (a.look.widthScale || 1);
+        // Arms welded to torso half-width * 0.88
+        const shX = TORSO_HALF_W * wScale1 * SHOULDER_OVERLAP_RATIO;
         _e.set(-sw * 0.55, 0, 0.06, 'YXZ'); _q.setFromEuler(_e);
         _lodLocal.compose(_p.set(-shX, 1.44, 0), _q, _s.set(1, 1, 1));
         _m.multiplyMatrices(_root, _lodLocal);
@@ -2880,7 +3256,8 @@ export function createPedestrians(region, scene, opts = {}) {
         }
 
         const baseY = a.inWater ? a.y : (airH > 0.05 ? (a.gy + airH) : Math.max(a.gy, a.torsoGy || a.gy));
-        _e.set(a.tumblePitch, a.downYaw + Math.PI, a.tumbleRoll, 'YXZ');
+        // A04 / P07: Use sign-consistent render yaw so prone (+PI/2) and supine (-PI/2) both align with downYaw
+        _e.set(a.tumblePitch, fallenYawFixed, a.tumbleRoll, 'YXZ');
         _q.setFromEuler(_e);
         if (!a.inWater && airH <= 0.12) {
           _sn.set(a.slopeNx || 0, a.slopeNy || 1, a.slopeNz || 0).normalize();
@@ -2890,9 +3267,9 @@ export function createPedestrians(region, scene, opts = {}) {
         // PROP-010: Eliminate double +0.18 vertical ragdoll hover -> grounded +0.035 offset
         _p.set(a.x, baseY + (a.inWater ? 0.08 : 0.035), a.z);
       } else if (sb > 0) {
-        const fallYaw = a.downYaw + Math.PI;
-        const dYaw = Math.atan2(Math.sin(fallYaw - a.yaw), Math.cos(fallYaw - a.yaw));
         const tgtP = a.targetPitch != null ? a.targetPitch : -Math.PI / 2;
+        const fallYaw = (tgtP >= 0) ? a.downYaw : (a.downYaw + Math.PI);
+        const dYaw = Math.atan2(Math.sin(fallYaw - a.yaw), Math.cos(fallYaw - a.yaw));
         _e.set(tgtP * sb, a.yaw + dYaw * sb, (a.targetRoll || 0) * sb, 'YXZ');
         _q.setFromEuler(_e);
         _p.set(a.x, a.gy + 0.035 * sb, a.z);
@@ -3053,13 +3430,23 @@ export function createPedestrians(region, scene, opts = {}) {
       const airShrink = 1 / (1 + airH * 0.38);
       const shFade = instFade;
       if (fallen || sb > 0) {
+        // A04 / P07: Align prone/supine contact shadow directly beneath fallen body & hug slope normal
         const ragBlend = fallen ? Math.min(1, a.fallTime * 4.5) : sb;
+        const shPitch = fallen ? a.tumblePitch : (a.targetPitch != null ? a.targetPitch : -Math.PI / 2);
+        const shYaw = (shPitch >= 0) ? a.downYaw : (a.downYaw + Math.PI);
+        const bodyDirScale = Math.sin(shPitch);
         const shOff = 0.65 * ragBlend * visScale;
-        const shX = a.x + Math.sin(a.downYaw) * shOff;
-        const shZ = a.z + Math.cos(a.downYaw) * shOff;
+        const shX = a.x + Math.sin(shYaw) * bodyDirScale * shOff;
+        const shZ = a.z + Math.cos(shYaw) * bodyDirScale * shOff;
+        const shGy = ground.getGroundInfo(shX, shZ).height;
         _e.set(0, a.downYaw, 0, 'YXZ');
         _q.setFromEuler(_e);
-        _p.set(shX, a.gy + 0.04, shZ);
+        if (!a.inWater && airH <= 0.12) {
+          _sn.set(a.slopeNx || 0, a.slopeNy || 1, a.slopeNz || 0).normalize();
+          _qSlope.setFromUnitVectors(_up, _sn);
+          _q.premultiply(_qSlope);
+        }
+        _p.set(shX, shGy + 0.04, shZ);
         _s.set(visScale * (1.0 + 0.25 * ragBlend) * airShrink * shFade, 1, visScale * (1.0 + 1.15 * ragBlend) * airShrink * shFade);
         _m.compose(_p, _q, _s);
       } else {
@@ -3106,11 +3493,15 @@ export function createPedestrians(region, scene, opts = {}) {
         syncInstanced(propMeshes[k], propCounts[k]);
       }
     }
+    if (lod1TorsoByVar && lod1HeadByVar) {
+      for (let v = 0; v < VARIANT_COUNT; v++) {
+        syncInstanced(lod1TorsoByVar[v], lod1VarCounts[v]);
+        syncInstanced(lod1HeadByVar[v], lod1VarCounts[v]);
+      }
+    }
     if (lod1Meshes) {
-      syncInstanced(lod1Meshes[0], lod1Count);
       syncInstanced(lod1Meshes[1], lod1Count * 2);
       syncInstanced(lod1Meshes[2], lod1Count * 2);
-      syncInstanced(lod1Meshes[3], lod1Count);
     }
     if (lod2Mesh) syncInstanced(lod2Mesh, lod2Count);
     if (lod2BaseMesh) syncInstanced(lod2BaseMesh, lod2Count);
@@ -3120,6 +3511,9 @@ export function createPedestrians(region, scene, opts = {}) {
   return {
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
+      lastFocusX = px;
+      lastFocusZ = pz;
+      lastCars = cars || null;
       lastRain = !!(env && env.rain);
       if (env && Number.isFinite(env.signalTime)) extSignalTime = env.signalTime;
       if (activeHorn.active) {
@@ -3166,6 +3560,7 @@ export function createPedestrians(region, scene, opts = {}) {
           a.gyT = 1;
         }
       }
+      if (npcBubbles) npcBubbles.update(dt, px, pz, view);
       render(px, pz);
       return events;
     },
@@ -3272,6 +3667,11 @@ export function createPedestrians(region, scene, opts = {}) {
     resetWantedLevel() { wantedLevel = 0; wantedDecayT = 0; },
     /** A10: Trigger an external 2-hop PanicField pulse (e.g. crash/explosion). */
     emitPanicPulse,
+    /** A06 / P01-P03: 3D PSX overhead bubble inspection & test spawn hooks. */
+    getBubbles: () => (npcBubbles ? npcBubbles.getActive() : []),
+    spawnBubble: (...args) => (npcBubbles ? npcBubbles.spawn(...args) : null),
+    /** A02: Expose most recent vehicle collider list for physical paramedic collision checks. */
+    getRecentCars: () => lastCars,
     /** C05: Apply/restore warm FLIR thermal signature across LOD0/LOD1/LOD2 pedestrian materials. */
     setThermalVision,
     reset() {
@@ -3291,6 +3691,7 @@ export function createPedestrians(region, scene, opts = {}) {
       filled = false;
       candAt = null;
       simTime = 0;
+      if (npcBubbles) npcBubbles.clear();
     },
     dispose() {
       live.clear();
@@ -3311,8 +3712,17 @@ export function createPedestrians(region, scene, opts = {}) {
       if (propMeshes) {
         for (const m of propMeshes) { if (!m) continue; if (scene) scene.remove(m); m.dispose(); }
       }
+      if (npcBubbles) npcBubbles.dispose();
+      if (lod1TorsoByVar) {
+        for (const m of lod1TorsoByVar) { if (!m) continue; if (scene) scene.remove(m); m.dispose(); }
+        lod1TorsoByVar = null;
+      }
+      if (lod1HeadByVar) {
+        for (const m of lod1HeadByVar) { if (!m) continue; if (scene) scene.remove(m); m.dispose(); }
+        lod1HeadByVar = null;
+      }
       if (lod1Meshes) {
-        for (const m of lod1Meshes) { if (!m) continue; if (scene) scene.remove(m); m.dispose(); }
+        for (let i = 1; i <= 2; i++) { const m = lod1Meshes[i]; if (!m) continue; if (scene) scene.remove(m); m.dispose(); }
       }
       if (lod2Mesh) { if (scene) scene.remove(lod2Mesh); lod2Mesh.dispose(); }
       if (lod2BaseMesh) { if (scene) scene.remove(lod2BaseMesh); lod2BaseMesh.dispose(); }
