@@ -540,6 +540,7 @@ import { getLaneOffset } from '../world/open/roads.js';
     const BUSTED_SPEED_MAX = 1.6;
     const BUSTED_PROX_DIST = 8.0;
     const POLICE_SPAWN_MIN = 95;     // never appear closer than this to the player
+    const DISPATCH_TRACK_SEC = 6.0; // after a crime they saw, dispatch tracks you this long
     const POLICE_RECYCLE_DIST = 260; // a unit this far away that has lost you is brought back around
     const RETIRE_DESPAWN_DIST = 130;
     const BUSTED_DURATION = 3.5;
@@ -568,6 +569,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       lkpX: 0,
       lkpZ: 0,
       seenAgo: 999,
+      trackT: 0,
       searchRadius: 0,
       _lostSightNotified: true,
       _respawnCd: 0,
@@ -623,6 +625,33 @@ import { getLaneOffset } from '../world/open/roads.js';
       heat.roadblock.age = 0;
       heat.roadblockActive = false;
       if (roadblockVis) roadblockVis.root.visible = false;
+      for (let i = 0; i < vehicles.length; i++) vehicles[i].rbHold = false;
+    }
+
+    /** Park up to two cruisers that are out of the chase across the road behind the barricade. */
+    function staffRoadblock(playerSim, rbX, rbY, rbZ, rbYaw) {
+      const fx = -Math.sin(rbYaw), fz = -Math.cos(rbYaw); // along the road, away from the player
+      const rx = Math.cos(rbYaw), rz = -Math.sin(rbYaw);
+      let placed = 0;
+      for (let i = vehicles.length - 1; i >= 0 && placed < 2; i--) {
+        const e = vehicles[i];
+        const s = e.sim;
+        if (!s || !s.pos || s.engineSeized || e.rbHold) continue;
+        // only units the player is not watching right now, so nobody sees a car vanish
+        const d = hypot2(s.pos.x - playerSim.pos.x, s.pos.z - playerSim.pos.z);
+        if (d < 90 || !(e.lostT > 0.5)) continue;
+        const side = placed === 0 ? -1 : 1;
+        const x = rbX + rx * side * 3.2 + fx * 5.5;
+        const z = rbZ + rz * side * 3.2 + fz * 5.5;
+        const hh = (s.spec && s.spec.halfHeight) || 0.7;
+        // angled across the lanes, noses toward the oncoming suspect, so that when the block is lifted
+        // they can drive straight out at the player instead of being wedged nose to nose
+        s.reset({ x, y: sampleGroundY(currentTrack, x, z, rbY) + hh, z, yaw: rbYaw + Math.PI + side * 0.75 });
+        e.rbHold = true;
+        e.stallT = 0; e.lostT = 0; e.bestD = Infinity;
+        placed++;
+      }
+      return placed;
     }
 
     function syncPoliceSpeedBoost() {
@@ -867,6 +896,7 @@ import { getLaneOffset } from '../world/open/roads.js';
       heat.activeUnits = 0;
       heat._rbCooldown = 0;
       heat.seenAgo = 999;
+      heat.trackT = 0;
       heat.searchRadius = 0;
       deactivateRoadblock();
       syncPoliceSpeedBoost();
@@ -960,6 +990,9 @@ import { getLaneOffset } from '../world/open/roads.js';
           if (prevLvl <= 0 || heat.seenAgo > 2.0) { heat.lkpX = where.x; heat.lkpZ = where.z; }
         } else if (playerSim && playerSim.pos && (prevLvl <= 0 || heat.seenAgo <= 2.0)) {
           heat.lkpX = playerSim.pos.x; heat.lkpZ = playerSim.pos.z;
+          // a crime done in front of the police: dispatch knows where you are for a few seconds,
+          // so units converge on you (and roadblocks go up ahead) before the search phase starts
+          heat.trackT = DISPATCH_TRACK_SEC;
         }
       }
       heat.heatPoints = clamp(heat.heatPoints + delta, 0, HEAT_MAX_POINTS);
@@ -1434,7 +1467,10 @@ import { getLaneOffset } from '../world/open/roads.js';
         dirZ = -Math.cos(pyaw);
       }
 
-      // 75-95 m ahead along velocity/road direction
+      // 75-95 m ahead, following the road the player is on: march along it in short steps and
+      // re-snap each step, so the block lands across this street (not on a side street at the next
+      // corner) and faces along it. nearestRoadPoint gives the segment yaw, not a tangent, so the old
+      // code never turned the barricade to the road at all.
       const aheadDist = 75 + ((heat._rbCycle % 5) * 5);
       heat._rbCycle++;
       let rbX = playerSim.pos.x + dirX * aheadDist;
@@ -1443,19 +1479,24 @@ import { getLaneOffset } from '../world/open/roads.js';
 
       const g = track && track.region && track.region.ground;
       if (g && typeof g.nearestRoadPoint === 'function') {
-        const snap = g.nearestRoadPoint(rbX, rbZ, true);
-        if (snap && Number.isFinite(snap.x) && Number.isFinite(snap.z)) {
-          const snapDist = hypot2(snap.x - rbX, snap.z - rbZ);
-          if (snapDist < 26.0) {
-            rbX = snap.x;
-            rbZ = snap.z;
-            if (Number.isFinite(snap.tx) && Number.isFinite(snap.tz)) {
-              const tl = hypot2(snap.tx, snap.tz);
-              if (tl > 1e-4) {
-                rbYaw = Math.atan2(-(snap.tx / tl), -(snap.tz / tl));
-              }
-            }
-          }
+        let cx = playerSim.pos.x, cz = playerSim.pos.z, hx = dirX, hz = dirZ;
+        let ok = true;
+        const STEP = 12;
+        for (let walked = 0; walked < aheadDist && ok; walked += STEP) {
+          const snap = g.nearestRoadPoint(cx + hx * STEP, cz + hz * STEP, true);
+          if (!snap || !Number.isFinite(snap.x) || hypot2(snap.x - (cx + hx * STEP), snap.z - (cz + hz * STEP)) > 14) { ok = false; break; }
+          let tx = -Math.sin(snap.yaw || 0), tz = -Math.cos(snap.yaw || 0);
+          if (tx * hx + tz * hz < 0) { tx = -tx; tz = -tz; }
+          // keep going straight through junctions: only follow the road if it bends gently
+          if (tx * hx + tz * hz > 0.7) { hx = tx; hz = tz; }
+          cx = snap.x; cz = snap.z;
+        }
+        if (ok) {
+          rbX = cx; rbZ = cz;
+          rbYaw = Math.atan2(-hx, -hz);
+        } else {
+          // the road ends or turns sharply ahead: no believable spot for a block this time
+          return false;
         }
       }
 
@@ -1474,6 +1515,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         roadblockVis.root.rotation.set(0, rbYaw, 0);
         roadblockVis.root.visible = true;
       }
+      staffRoadblock(playerSim, rbX, rbY, rbZ, rbYaw);
       emitDispatchEvent('roadblock_ahead', true);
       return true;
     }
@@ -1602,7 +1644,7 @@ import { getLaneOffset } from '../world/open/roads.js';
           recycle = (d2 > POLICE_RECYCLE_DIST * POLICE_RECYCLE_DIST && e.lostT > 6) || (e.stallT > 7 && e.lostT > 4);
         }
         // units that fell far behind or got stuck re-enter near the search area, out of view
-        if (heat._respawnCd <= 0 && recycle) {
+        if (heat._respawnCd <= 0 && recycle && !e.rbHold) {
           recycleUnit(e, playerSim);
         }
       }
@@ -1616,8 +1658,9 @@ import { getLaneOffset } from '../world/open/roads.js';
         if (ddx * ddx + ddz * ddz < nearestD2) { nearestD2 = ddx * ddx + ddz * ddz; heat._nearestIdx = i; }
       }
 
-      if (anySpotted) {
-        if (heat.seenAgo > 2.0 && heat.heatLevel > 0 && heat._lostSightNotified) emitDispatchEvent('spotted', true);
+      heat.trackT = Math.max(0, (heat.trackT || 0) - dt);
+      if (anySpotted || heat.trackT > 0) {
+        if (anySpotted && heat.seenAgo > 2.0 && heat.heatLevel > 0 && heat._lostSightNotified) emitDispatchEvent('spotted', true);
         heat.seenAgo = 0;
         heat._lostSightNotified = false;
         heat.lkpX = playerSim.pos.x;
@@ -1702,7 +1745,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         } else {
           heat._rbCooldown = Math.max(0, heat._rbCooldown - dt);
           if (heat._rbCooldown <= 0 && !heat.evading && pSpd > 4.0) {
-            deployRoadblockAhead(playerSim, track);
+            if (!deployRoadblockAhead(playerSim, track)) heat._rbCooldown = 2.0;
           }
         }
       } else if (heat.roadblock.active) {
@@ -1980,6 +2023,16 @@ import { getLaneOffset } from '../world/open/roads.js';
       }
 
       if (mode === 'POLICE') {
+        // cruisers parked across the road at a roadblock stay put until it is lifted
+        if (entry.rbHold) {
+          // ...unless the suspect stopped right at the block: then they get out of position to arrest
+          const pS = playerSim.vel ? hypot2(playerSim.vel.x, playerSim.vel.z) : 0;
+          const dP = hypot2(playerSim.pos.x - sim.pos.x, playerSim.pos.z - sim.pos.z);
+          // a driver who stops in front of the barricade gets the officers coming for them, not a standoff
+          // (the barricade is between them and the suspect, so the block is lifted and they drive up)
+          if (pS < 3.5 && dP < 70) { if (heat.roadblock.active) deactivateRoadblock(); entry.rbHold = false; }
+          else return setInput(0, 1, 0, 1);
+        }
         // F04: Escalating tactical pursuit by heatLevel (1..5)
         const hl = heat.heatLevel || 1;
         const uIdx = unitIndex || 0;
@@ -2239,6 +2292,23 @@ import { getLaneOffset } from '../world/open/roads.js';
           const d2F = dxF * dxF + dzF * dzF;
           if (typeof entry.visuals.setCastShadow === 'function') entry.visuals.setCastShadow(d2F <= 55 * 55);
           if (typeof entry.visuals.setLodLevel === 'function') entry.visuals.setLodLevel(d2F > 28 * 28 ? 'mid' : 'high');
+        }
+        // A suspect who has stopped gets boxed in, not rammed: if a unit closing on them could not
+        // stop in the room left, it brakes now (a moving suspect can still be rammed and PIT'd).
+        if (mode === 'POLICE' && playerSim && playerSim.vel && entry.sim.vel) {
+          const ps = entry.sim, pv = playerSim.vel;
+          if (hypot2(pv.x, pv.z) < 3.5) {
+            const ddx = playerSim.pos.x - ps.pos.x, ddz = playerSim.pos.z - ps.pos.z;
+            const dd = hypot2(ddx, ddz);
+            if (dd > 1e-3 && dd < 40) {
+              const closing = (ps.vel.x * ddx + ps.vel.z * ddz) / dd;
+              const room = dd - 5.0;
+              if (closing > 1.5 && closing * closing / (2 * 6.5) > room) {
+                inp.throttle = 0;
+                inp.brake = 1;
+              }
+            }
+          }
         }
         entry.lastThrottle = inp.throttle; entry.lastBrake = inp.brake; entry.lastSteer = inp.steer;
         entry.sim.step(dt, inp, track, null, _stepNoCarColOpts);

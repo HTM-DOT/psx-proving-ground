@@ -81,6 +81,8 @@ const BARKS = {
   morning: ['Fresh morning!', 'Need my coffee first.', 'Early start today.', 'Morning!'],
   car_damage: ['Whoa, rough fender bender!', 'That car looks wrecked!', 'Did you hit a wall?!'],
   car_fast: ['Slow down, maniac!', 'This is not a racetrack!', 'Whoa, way too fast!'],
+  confront: ['You wanna go?!', 'Push me again, I dare you!', 'Got a problem, buddy?!', 'Back off!'],
+  cops: ['Police? Some lunatic attacked me!', 'Yes, officer, he is still here!', 'I need the police, now!'],
 };
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qSlope = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -477,6 +479,7 @@ export function createPedestrians(region, scene, opts = {}) {
     panicSources.push({ active: false, x: 0, z: 0, intensity: 0, hop: 0, ttl: 0 });
   }
   let panicCursor = 0;
+  let sidewalkPanicCd = 0;
   function emitPanicPulse(x, z, intensity = 1.0, hop = 0, ttl = 4.5) {
     if (hop > 1 || intensity < 0.2) return;
     const slot = panicSources[panicCursor];
@@ -585,6 +588,8 @@ export function createPedestrians(region, scene, opts = {}) {
     if (kind === 'panic' || kind === 'near_miss') { pool = BARKS.panic; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'flee') { pool = BARKS.panic; bubbleCat = 'flee'; bubbleMood = 'panic'; }
     else if (kind === 'annoyed') { pool = BARKS.annoyed; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'confront') { pool = BARKS.confront; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'cops') { pool = BARKS.cops; bubbleCat = 'call'; bubbleMood = 'call'; }
     else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'call') { pool = BARKS.witness; bubbleCat = 'call'; bubbleMood = 'call'; }
@@ -792,8 +797,9 @@ export function createPedestrians(region, scene, opts = {}) {
       pendingThreat: null,
       threatType: '',
       alertness: 0,
-      _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
+      _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, urgent: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
       startleT: 0, evadeT: 0, evadeVx: 0, evadeVz: 0,
+      shoveCount: 0, shoveDecay: 0, shoveX: 0, shoveZ: 0, confrontT: 0, shoveBackCd: 0, copCallT: 0,
       panic: 0, dodge: 0, wait: 0, rainPose: 0, umbrellaBlend: 0,
       witnessState: '', witnessTarget: null, witnessT: 0, witnessCooldown: 0,
       witnessCallElapsed: 0, witnessCallSent: false,
@@ -1220,6 +1226,7 @@ export function createPedestrians(region, scene, opts = {}) {
     th.panicDur = panicDur;
     th.fleeDur = fleeDur;
     th.isDodge = !!isDodge;
+    th.urgent = false;
     th.witnessAction = witnessAction || '';
     th.witnessTarget = witnessTarget || null;
     th.witnessDur = witnessDur || 0;
@@ -1267,7 +1274,8 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     if (th.isDodge && a.down <= 0 && a.evadeT <= 0) {
-      a.startleT = a.startleT > 0 ? Math.min(a.startleT, 0.06) : (0.12 + (a.res.id % 4) * 0.02);
+      // a car about to hit them gets a reflex jump, not a long freeze first
+      a.startleT = th.urgent ? 0.03 : (a.startleT > 0 ? Math.min(a.startleT, 0.06) : (0.12 + (a.res.id % 4) * 0.02));
       a.evadeT = 0.45 + (a.res.id % 5) * 0.05;
       a.evadeVx = th.dodgeVx;
       a.evadeVz = th.dodgeVz;
@@ -1329,17 +1337,18 @@ export function createPedestrians(region, scene, opts = {}) {
       return [vx, vz];
     };
 
-    const dmg = v > 10.5
-      ? Math.round(65 + (v - 10.5) * 6.5)
+    // GTA-like: around 40 km/h they go down and get back up hurt, from ~55 km/h they stay down
+    const dmg = v > 15
+      ? Math.round(65 + (v - 15) * 6.5)
       : v > 4.5
-        ? Math.round(25 + (v - 4.5) * 6.5)
+        ? Math.round(25 + (v - 4.5) * 3.4)
         : Math.round(10 + Math.max(0, v - 1.8) * 4.0);
 
     a.hp = Math.max(0, a.hp - dmg);
 
     if (dmg >= 65 || a.hp <= 0 || (a.down > 0 && v > 8.0)) {
       a.hp = 0;
-      a.state = (v > 13.5 || dmg >= 85) ? 'deceased' : 'unconscious';
+      a.state = (v > 18 || dmg >= 85) ? 'deceased' : 'unconscious';
       saveResidentHealth(a, a.state === 'deceased');
       a.down = Infinity;
       a.staggerT = 0;
@@ -1663,17 +1672,25 @@ export function createPedestrians(region, scene, opts = {}) {
       const prefSide = cx * sx + cz * sz >= 0 ? 1 : -1;
       // PROP-017: Bilateral clearance probe so dodge never leaps straight into walls or water
       const safeSide = pickSafeDodgeSide(a, sx, sz, prefSide);
+      // under a second from impact: a reflex dive, shorter reaction and a faster leap
+      const urgent = t < 1.0;
+      const leap = urgent ? 6.2 : 4.8;
       let dvx, dvz;
       if (safeSide !== 0) {
-        dvx = sx * safeSide * 4.8;
-        dvz = sz * safeSide * 4.8;
+        dvx = sx * safeSide * leap;
+        dvz = sz * safeSide * leap;
       } else {
         // Both lateral sides blocked: retreat diagonally away from car
         const awayX = dxRaw / dist, awayZ = dzRaw / dist;
         dvx = (awayX * 0.8 + sx * prefSide * 0.4) * 4.2;
         dvz = (awayZ * 0.8 + sz * prefSide * 0.4) * 4.2;
       }
-      queueThreat(a, 'car_dodge', c.x, c.z, baseLatency, dvx, dvz, 5.0, 2.0, true);
+      const lat = urgent ? Math.min(baseLatency, 0.06 + t * 0.06) : baseLatency;
+      queueThreat(a, 'car_dodge', c.x, c.z, lat, dvx, dvz, 5.0, 2.0, true);
+      if (urgent && a._threat.active && a._threat.isDodge) {
+        a._threat.urgent = true;
+        a.reactDelay = Math.min(a.reactDelay, lat);
+      }
     }
 
     const clampedHead = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, wantHead));
@@ -1931,6 +1948,17 @@ export function createPedestrians(region, scene, opts = {}) {
     a.phoneCooldown = Math.max(0, a.phoneCooldown - dt);
     a.witnessCooldown = Math.max(0, a.witnessCooldown - dt);
     a.barkCooldown = Math.max(0, a.barkCooldown - dt);
+    // pushed around on foot: the grudge fades after a while, and a scared victim finishes the call
+    a.shoveDecay = Math.max(0, a.shoveDecay - dt);
+    if (a.shoveDecay <= 0) a.shoveCount = 0;
+    if (a.copCallT > 0) {
+      a.copCallT -= dt;
+      a.phoneT = Math.max(a.phoneT || 0, 0.5);
+      if (a.copCallT <= 0 && a.down <= 0 && !isProneImmobile(a.state)) {
+        events.push({ type: 'assault_call', x: a.shoveX, z: a.shoveZ, callerId: a.res.id });
+        emitBark(a, 'cops', true);
+      }
+    }
     a.alertness = Math.max(0, a.alertness - dt * 0.12);
     a.doorStepT = Math.max(0, a.doorStepT - dt);
     if (a.doorStepT <= 0) a.exitBuildingId = null;
@@ -2389,6 +2417,42 @@ export function createPedestrians(region, scene, opts = {}) {
       return;
     }
     a.dodge = 0;
+
+    // Squaring up to the player after being shoved twice: walk up, shove back, give up if they leave
+    if (a.confrontT > 0) {
+      a.confrontT -= dt;
+      a.shoveBackCd = Math.max(0, a.shoveBackCd - dt);
+      const cdx = walker ? walker.x - a.x : 0, cdz = walker ? walker.z - a.z : 0, cd = hypot2(cdx, cdz);
+      if (!walker || a.panic > 0 || a.down > 0 || cd > 14 || cd < 1e-3) {
+        a.confrontT = 0;
+      } else {
+        let dy = Math.atan2(-cdx, -cdz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        a.yaw += dy * Math.min(1, dt * 10);
+        a.headTargetYaw = 0; a.headHoldT = 0.3;
+        if (cd > 1.05) {
+          const step = Math.min(cd - 0.95, 2.4 * dt);
+          const ux = cdx / cd, uz = cdz / cd;
+          const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
+          a.x = cRes.x; a.z = cRes.z;
+          a.speed = 2.4;
+          a.phase += dt * 7;
+        } else {
+          a.speed = 0;
+          if (a.shoveBackCd <= 0) {
+            a.shoveBackCd = 1.8;
+            events.push({ type: 'ped_shove', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id });
+            emitBark(a, 'confront', true);
+          }
+        }
+        settle(a);
+        const cGi = ground.getGroundInfo(a.x, a.z);
+        a.gy = Math.max(WATER_DRY_FLOOR, cGi.height);
+        a.y = a.gy;
+        a.onRoad = cGi.surface === 'asphalt';
+        react(a, cars, walker, env, dt);
+        return;
+      }
+    }
 
     // Witness / Heckle / Observe / Check-Victim / Call-Help behavior + PROP-009 emergency_call dispatch
     if (a.witnessState && a.witnessT > 0) {
@@ -2980,7 +3044,27 @@ export function createPedestrians(region, scene, opts = {}) {
           a.vx = (dx / d) * Math.min(3.5, wSpd * 0.55);
           a.vz = (dz / d) * Math.min(3.5, wSpd * 0.55);
           const temper = a.res.personality ? a.res.personality.temper : 0.5;
-          if (temper > 0.55) emitBark(a, 'annoyed');
+          const courage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
+          // GTA-style: the first shove gets a look and a word; shove the same person again and a
+          // hothead squares up and shoves back, while anyone else runs off and calls the police
+          a.shoveCount = (a.shoveDecay > 0 ? a.shoveCount : 0) + 1;
+          a.shoveDecay = 20;
+          a.shoveX = walker.x; a.shoveZ = walker.z;
+          if (a.shoveCount >= 2 && temper > 0.6 && courage > 0.45) {
+            a.confrontT = 7;
+            a.shoveBackCd = 0.7;
+            a.panic = 0; a.fleeT = 0;
+            emitBark(a, 'confront', true);
+          } else if (a.shoveCount >= 2) {
+            a.confrontT = 0;
+            a.panic = Math.max(a.panic, 5);
+            a.fleeX = walker.x; a.fleeZ = walker.z;
+            a.fleeT = Math.max(a.fleeT, 4);
+            if (a.copCallT <= 0) a.copCallT = 3.5;
+            emitBark(a, 'flee', true);
+          } else if (temper > 0.55) {
+            emitBark(a, 'annoyed');
+          }
         }
       }
     }
@@ -3928,6 +4012,24 @@ export function createPedestrians(region, scene, opts = {}) {
       if (activeHorn.active) {
         activeHorn.ttl -= dt;
         if (activeHorn.ttl <= 0) activeHorn.active = false;
+      }
+      // the player tearing along the pavement (or through a park) sends people screaming before
+      // anyone is hit, like in GTA; before, only an actual hit started a panic wave
+      sidewalkPanicCd -= dt;
+      if (cars && sidewalkPanicCd <= 0) {
+        for (let ci = 0; ci < cars.length; ci++) {
+          const c = cars[ci];
+          if (!c || !c.player) continue;
+          const spd = hypot2(c.vx || 0, c.vz || 0);
+          if (spd > 5) {
+            const gi = ground.getGroundInfo(c.x, c.z);
+            if (gi && gi.surface !== 'asphalt' && !gi.inRoad && !isWater(gi)) {
+              emitPanicPulse(c.x + (c.vx || 0) * 0.6, c.z + (c.vz || 0) * 0.6, Math.min(1, Math.max(0.6, spd / 14)), 0, 2.5);
+              sidewalkPanicCd = 0.6;
+            }
+          }
+          break;
+        }
       }
       for (let pi = 0; pi < MAX_PANIC_SOURCES; pi++) {
         if (panicSources[pi].active) {

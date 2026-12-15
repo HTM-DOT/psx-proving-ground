@@ -1,23 +1,33 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { generateRegion } from '../src/world/open/region.js';
-import { createTraffic, laneOffsetPoint, SPAWN_MIN, SPAWN_FILL, DESPAWN } from '../src/world/open/traffic.js';
+import { createTraffic, laneOffsetPoint, laneOffset, SPAWN_MIN, SPAWN_FILL, DESPAWN } from '../src/world/open/traffic.js';
 import { computePedestrianSwerveSteer } from '../src/game/ai_fleet.js';
 import { VEHICLE_SPECS, VEHICLE_ORDER } from '../src/vehicle/vehicle_models.js';
 
 const region = generateRegion(1234, 'high');
 const DT = 1 / 60;
 
-function laneDistance(car) {
-  const e = region.roads.edges[car.edgeId];
+function distToLaneLine(e, dir, off, x, z) {
   let best = Infinity;
   for (let i = 1; i < e.pts.length; i++) {
-    const a = laneOffsetPoint(e, i, 0, car.dir), b = laneOffsetPoint(e, i, 1, car.dir);
+    const a = laneOffsetPoint(e, i, 0, dir, off), b = laneOffsetPoint(e, i, 1, dir, off);
     const dx = b.x - a.x, dz = b.z - a.z, L = dx * dx + dz * dz || 1;
-    const t = Math.max(0, Math.min(1, ((car.x - a.x) * dx + (car.z - a.z) * dz) / L));
-    best = Math.min(best, Math.hypot(a.x + dx * t - car.x, a.z + dz * t - car.z));
+    const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (z - a.z) * dz) / L));
+    best = Math.min(best, Math.hypot(a.x + dx * t - x, a.z + dz * t - z));
   }
   return best;
+}
+
+/** How far a car is outside its side of the road: 0 when it sits on a lane line or between its
+ *  side's lanes (avenues have two lanes each way and cars change lanes smoothly). */
+function laneDistance(car) {
+  const e = region.roads.edges[car.edgeId];
+  const o0 = laneOffset(e, 0), o1 = laneOffset(e, 1);
+  const d0 = distToLaneLine(e, car.dir, o0, car.x, car.z);
+  if (Math.abs(o1 - o0) < 1e-3) return d0;
+  const d1 = distToLaneLine(e, car.dir, o1, car.x, car.z);
+  return Math.max(0, (d0 + d1 - Math.abs(o1 - o0)) / 2);
 }
 
 describe('ambient traffic', () => {
@@ -36,7 +46,8 @@ describe('ambient traffic', () => {
           // the first frames fill the streets around a fresh player; after that new cars appear far ahead
           expect(Math.hypot(c.x - px, c.z - pz)).toBeGreaterThanOrEqual(f < 20 ? SPAWN_FILL : SPAWN_MIN - 1);
         }
-        expect(laneDistance(c)).toBeLessThanOrEqual(0.5);
+        // cars crossing a junction follow a curve between two edges, not a lane line
+        if (!c.turning) expect(laneDistance(c)).toBeLessThanOrEqual(0.5);
       }
       for (let i = 0; i < cars.length; i++) for (let j = i + 1; j < cars.length; j++) {
         const a = cars[i], b = cars[j];
@@ -50,8 +61,10 @@ describe('ambient traffic', () => {
     const metro = region.roads.settlements.find((s) => s.kind === 'metro');
     const t = createTraffic(region, null, { count: 56, seed: 3, onPromote: () => false });
     const counts = [];
+    // the game always passes the camera's facing, so cars can also appear out of view behind
+    const view = { x: 0, z: -1 };
     for (let f = 0; f < 60 * 40; f++) {
-      t.update(metro.x, metro.z, DT, null);
+      t.update(metro.x, metro.z, DT, null, null, null, view);
       if (f % 300 === 299) counts.push(t.cars().filter((c) => Math.hypot(c.x - metro.x, c.z - metro.z) < 120).length);
     }
     // every 5 s for 40 s there are several cars within 120 m, not one now and then
@@ -68,7 +81,8 @@ describe('ambient traffic', () => {
     const t = createTraffic(region, null, { count: 40, seed: 5, onPromote: () => true });
     for (let f = 0; f < 5; f++) t.update(0, 0, DT, null);
     // a car on a long enough stretch, with the player stopped 25 m ahead in its lane
-    const c0 = t.cars().find((c) => c.speed > 5);
+    // cars() hands out reused view objects, so keep the id, not the object
+    const c0 = { ...t.cars().find((c) => c.speed > 5) };
     const fx = -Math.sin(c0.yaw), fz = -Math.cos(c0.yaw);
     const player = { pos: { x: c0.x + fx * 25, y: 0, z: c0.z + fz * 25 }, yaw: c0.yaw, spec: { halfWidth: 0.9, halfLength: 2.2 } };
     for (let f = 0; f < 60 * 8; f++) t.update(player.pos.x, player.pos.z, DT, player);
@@ -81,7 +95,7 @@ describe('ambient traffic', () => {
       const calls = [];
       const t = createTraffic(region, null, { count: 40, seed: 5, onPromote: (car) => { calls.push(car); return accept; } });
       for (let f = 0; f < 5; f++) t.update(0, 0, DT, null);
-      const target = t.cars()[0];
+      const target = { ...t.cars()[0] }; // a copy: cars() reuses its view objects
       const player = { pos: { x: target.x, y: 0, z: target.z }, yaw: target.yaw, spec: { halfWidth: 0.9, halfLength: 2.2 } };
       expect(() => t.update(0, 0, DT, player)).not.toThrow();
       expect(calls.length).toBeGreaterThanOrEqual(1);

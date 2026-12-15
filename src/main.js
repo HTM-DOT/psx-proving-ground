@@ -3887,6 +3887,23 @@ import './game/survival_and_photomode.js';
             escalateHeat(100, 'witness', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);
             continue;
           }
+          // shoved twice, a scared passer-by calls the police on the player (one star, search starts there)
+          if (ev.type === 'assault_call') {
+            showSubtitle(t('subtitle', 'witnessPolice', 'POLICE DISPATCHED TO YOUR LOCATION'), 3.4, true);
+            escalateHeat(40, 'assault', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);
+            continue;
+          }
+          // ...or a hothead shoves the player back
+          if (ev.type === 'ped_shove') {
+            if (onFoot.state.active && onFoot.state.down <= 0) {
+              onFoot.state.vel.x += (ev.dx || 0) * 4.2;
+              onFoot.state.vel.z += (ev.dz || 0) * 4.2;
+              onFoot.state.staggerT = Math.max(onFoot.state.staggerT || 0, 0.45);
+              camShake = Math.max(camShake, 0.12);
+              if (audio && audio.playBodyImpact) audio.playBodyImpact(0.25);
+            }
+            continue;
+          }
           if (ev.type === 'splash') {
             if (realismFX && realismFX.spawnWaterSplash) realismFX.spawnWaterSplash(ev.x, ev.y, ev.z, ev.intensity || 1.0);
             continue;

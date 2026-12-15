@@ -3450,7 +3450,7 @@ export function createTraffic(region, scene, opts) {
         const sh = SHAPES[c.shape];
         let o = carsOutPool[i];
         if (!o) {
-          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL' };
+          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL', turning: false };
           carsOutPool[i] = o;
         }
         o.id = c.id; o.x = c.x; o.z = c.z; o.yaw = c.yaw; o.pitch = c.pitch; o.roll = c.roll;
@@ -3458,6 +3458,7 @@ export function createTraffic(region, scene, opts) {
         o.s = c.s; o.hx = sh.hx; o.hz = sh.hz;
         o.specKey = resolveNearSpecKey(c.shape); o.archetype = sh.name; o.color = c.color;
         o.hazardOn = !!c.hazardOn; o.postCrashState = c.postCrashState;
+        o.turning = !!c.turning;
         carsOutScratch[i] = o;
       }
       return carsOutScratch;
