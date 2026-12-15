@@ -586,6 +586,8 @@ import { getLaneOffset } from '../world/open/roads.js';
       _respawnCd: 0,
       _priorMode: null,
       _baseCount: 0,
+      _baseHome: [],
+      _homePending: false,
       _recycleBase: false,
       _nearestIdx: -1,
       retiring: false,
@@ -720,6 +722,8 @@ import { getLaneOffset } from '../world/open/roads.js';
         disposeVehicle(vehicles[i]);
       }
       vehicles = [];
+      heat._homePending = false;
+      heat._baseHome.length = 0;
     }
 
     function assignNewPath(entry, track, x, z, seedIncrement) {
@@ -935,6 +939,7 @@ import { getLaneOffset } from '../world/open/roads.js';
     function finishRetire() {
       heat.retiring = false;
       const prior = heat._priorMode || 'IDLE';
+      heat._homePending = prior === 'IDLE' && heat._baseHome.length > 0; // parked cars go back; driving ones carry on
       heat._priorMode = null;
       mode = prior;
       for (let i = 0; i < vehicles.length; i++) {
@@ -943,12 +948,23 @@ import { getLaneOffset } from '../world/open/roads.js';
       syncPoliceSpeedBoost();
     }
 
+    // Set by the open world: hands a retiring unit back to ambient traffic as a patrol car. Returns
+    // true when traffic took it (then the fleet drops its own copy).
+    let retireHandoff = null;
+    const HANDOFF_MIN_DIST = 35; // out of the way, so the snap onto a traffic lane is not seen
+
     function updateRetire(playerSim) {
       if (!heat.retiring) return;
       const px = playerSim && playerSim.pos ? playerSim.pos.x : 0;
       const pz = playerSim && playerSim.pos ? playerSim.pos.z : 0;
       for (let i = vehicles.length - 1; i >= heat._baseCount; i--) {
         const s = vehicles[i].sim;
+        // the officers go back on patrol: the car becomes part of ordinary traffic again
+        if (retireHandoff && s && s.pos && !s.engineSeized && !s.disabled && hypot2(s.pos.x - px, s.pos.z - pz) > HANDOFF_MIN_DIST && retireHandoff(s)) {
+          disposeVehicle(vehicles[i]);
+          vehicles.splice(i, 1);
+          continue;
+        }
         if (!s || !s.pos || hypot2(s.pos.x - px, s.pos.z - pz) > RETIRE_DESPAWN_DIST || s.engineSeized) {
           if (s && s.pos && s.engineSeized && hypot2(s.pos.x - px, s.pos.z - pz) < 60) continue; // wreck stays while in view
           disposeVehicle(vehicles[i]);
@@ -959,6 +975,26 @@ import { getLaneOffset } from '../world/open/roads.js';
         desiredCount = heat._baseCount;
         finishRetire();
       }
+    }
+
+    // After a chase, a car that was already in the world before it (a parked rival recycled as a
+    // police unit) goes back to where it stood, once neither it nor that spot is in view.
+    const HOME_HIDDEN_DIST = 90;
+    function sendBaseHome(playerSim) {
+      if (!heat._homePending || heat.retiring || mode === 'POLICE' || !playerSim || !playerSim.pos) return;
+      const px = playerSim.pos.x, pz = playerSim.pos.z;
+      let left = 0;
+      for (let i = 0; i < heat._baseHome.length && i < vehicles.length; i++) {
+        const h = heat._baseHome[i];
+        const s = vehicles[i].sim;
+        if (!h || !s || !s.pos) continue;
+        if (hypot2(s.pos.x - h.x, s.pos.z - h.z) < 2) continue;
+        if (hypot2(s.pos.x - px, s.pos.z - pz) < HOME_HIDDEN_DIST || hypot2(h.x - px, h.z - pz) < HOME_HIDDEN_DIST) { left++; continue; }
+        s.reset({ x: h.x, y: h.y, z: h.z, yaw: h.yaw });
+        vehicles[i].stuckTimer = 0;
+        vehicles[i].reverseTimer = 0;
+      }
+      if (left === 0) { heat._homePending = false; heat._baseHome.length = 0; }
     }
 
     function setHeatLevel(lvl, playerSim) {
@@ -1001,6 +1037,15 @@ import { getLaneOffset } from '../world/open/roads.js';
           heat._priorMode = mode;
           heat._baseCount = vehicles.length;
           heat._recycleBase = true;
+          // remember where the cars that were already in the world stood, so they can go back there
+          if (!heat._homePending) {
+            heat._baseHome.length = 0;
+            for (let i = 0; i < vehicles.length; i++) {
+              const bs = vehicles[i].sim;
+              heat._baseHome.push(bs && bs.pos ? { x: bs.pos.x, y: bs.pos.y, z: bs.pos.z, yaw: bs.yaw || 0 } : null);
+            }
+          }
+          heat._homePending = false;
         }
         // where the police will look: the reported scene, or where you are if they saw it
         if (where && Number.isFinite(where.x) && Number.isFinite(where.z)) {
@@ -2229,6 +2274,7 @@ import { getLaneOffset } from '../world/open/roads.js';
 
       updateHeatAndRoadblock(dt, playerSim, track);
       updateRetire(playerSim);
+      sendBaseHome(playerSim);
 
       const focusX = playerSim && playerSim.pos ? playerSim.pos.x : 0;
       const focusZ = playerSim && playerSim.pos ? playerSim.pos.z : 0;
@@ -2373,7 +2419,8 @@ import { getLaneOffset } from '../world/open/roads.js';
       getAllSims: getAllSims,
       getHeatState: getHeatState,
       addHeat: addHeat,
-      /** True when a police unit currently has the player in sight (crimes in front of a cop count). */
+      /** Lets the open world take a unit back into ordinary traffic when a chase ends. */
+      setRetireHandoff: function (fn) { retireHandoff = typeof fn === 'function' ? fn : null; },
       /** Can an officer in a car at (x, z) facing yaw see the player? View cone plus walls in between. */
       patrolCanSee: function (x, z, yaw, playerSim, track) {
         if (!playerSim || !playerSim.pos || !patrolViewCovers(x, z, yaw, playerSim.pos.x, playerSim.pos.z)) return false;
@@ -2396,6 +2443,7 @@ import { getLaneOffset } from '../world/open/roads.js';
         if (e.visuals && e.visuals.setPoliceMode) e.visuals.setPoliceMode(mode === 'POLICE');
         return e.sim;
       },
+      /** True when a police unit currently has the player in sight (crimes in front of a cop count). */
       policeCanSee: function (playerSim, track) {
         if (mode !== 'POLICE' && !heat.retiring) return false;
         for (let i = 0; i < vehicles.length; i++) {

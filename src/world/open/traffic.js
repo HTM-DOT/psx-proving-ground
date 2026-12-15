@@ -3313,8 +3313,22 @@ export function createTraffic(region, scene, opts) {
   }
 
   // A14 / A18: Clean demotion of a recovered promoted physics car back into ambient kinematic traffic (preserving archetype)
-  function reabsorbPromotedCar(sim, colorHex, archetypeHint) {
-    if (!sim || !sim.pos || cars.length >= opts.count) return false;
+  function reabsorbPromotedCar(sim, colorHex, archetypeHint, asPolice) {
+    if (!sim || !sim.pos) return false;
+    let evict = null;
+    if (cars.length >= opts.count) {
+      // a police car going back on patrol takes the place of the civilian car furthest from the player
+      if (!asPolice) return false;
+      let far = -1, farD2 = -1;
+      for (let i = 0; i < cars.length; i++) {
+        if (cars[i].police) continue;
+        const dx = cars[i].x - _lastFocusX, dz = cars[i].z - _lastFocusZ;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > farD2) { farD2 = d2; far = i; }
+      }
+      if (far < 0 || farD2 < 120 * 120) return false;
+      evict = cars[far];
+    }
     const sx = sim.pos.x, sz = sim.pos.z;
     const sFx = -Math.sin(sim.yaw || 0), sFz = -Math.cos(sim.yaw || 0);
 
@@ -3347,7 +3361,7 @@ export function createTraffic(region, scene, opts) {
     if (hasLaneCarNear(bestEdge.id, bestDir, lIdx, bestS, GAP)) return false;
 
     const specKey = (sim.spec && sim.spec.key) || sim.specKey || 'sedan90';
-    const shapeIdx = resolveArchetypeShapeIndex(specKey, archetypeHint, sim);
+    const shapeIdx = asPolice ? 0 : resolveArchetypeShapeIndex(specKey, archetypeHint, sim);
     const lOff = laneOffset(bestEdge, lIdx);
     const spd = sim.vel ? hypot2(sim.vel.x, sim.vel.z) : 4.0;
     const c = {
@@ -3375,6 +3389,11 @@ export function createTraffic(region, scene, opts) {
     c.gy = _slopeRes.gy;
     c.pitch = _slopeRes.pitch;
     c.roll = _slopeRes.roll;
+    if (asPolice) { c.police = true; c.color = POLICE_PAINT; }
+    if (evict) {
+      const ei = cars.indexOf(evict);
+      if (ei >= 0) { releaseNodeQuadrants(evict); removeCarFromSpatial(evict); cars.splice(ei, 1); }
+    }
     cars.push(c);
     updateCarSpatialCell(c);
     return true;

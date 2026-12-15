@@ -928,6 +928,11 @@ import './game/survival_and_photomode.js';
       }
     }
 
+    // After a chase, a unit drives back into ordinary traffic as a patrol car.
+    function _retireToTraffic(sim) {
+      return !!(traffic && traffic.reabsorbPromotedCar(sim, 0xe8edf2, 'sedan', true));
+    }
+
     // While you are wanted, patrol cars in traffic close by join the chase (one per frame, and not
     // more than the wanted level calls for plus two).
     function pullNearbyPatrolsIntoChase() {
@@ -3625,6 +3630,9 @@ import './game/survival_and_photomode.js';
       // A16/C04: Step player & AI without duplicate pair collision pass; resolveVehiclePairs runs once symmetrically below
       playerSim.step(simDt, controls, track, null);
       if (aiFleet && !interior) pullNearbyPatrolsIntoChase();
+      if (aiFleet && typeof aiFleet.setRetireHandoff === 'function') {
+        aiFleet.setRetireHandoff(traffic && typeof traffic.reabsorbPromotedCar === 'function' ? _retireToTraffic : null);
+      }
       if (aiFleet && !interior) aiFleet.stepAll(simDt, playerSim, track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
       if (aiFleet && typeof aiFleet.consumeDispatchEvent === 'function') {
         const dispatchEv = aiFleet.consumeDispatchEvent();
