@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, lerp } from '../shared/math.js';
+import { clamp, lerp, hypot2 } from '../shared/math.js';
 
 /**
  * Detailed Sculpted PSX Vehicle Models, Internal Mechanicals & X-Ray Mode
@@ -899,7 +899,7 @@ import { clamp, lerp } from '../shared/math.js';
         // rounded-rectangle falloff, quantized to 4 steps for the PS1 look
         const dx = Math.max(0, Math.abs(x - 15.5) - 9) / 6.5;
         const dy = Math.max(0, Math.abs(y - 31.5) - 22) / 9.5;
-        const d = Math.min(1, Math.hypot(dx, dy));
+        const d = Math.min(1, hypot2(dx, dy));
         const a = Math.round((1 - d) * 4) / 4;
         img.data[(y * 32 + x) * 4 + 3] = Math.round(a * 255);
       }
@@ -2052,7 +2052,7 @@ import { clamp, lerp } from '../shared/math.js';
     driverSilhouette.add(driverHead);
 
     // E11: Merge driver torso + both arms (3 -> 1)
-    const armLen = Math.max(0.22, Math.hypot(steerWheelZ - driverSeatZ, (steerWheelY - (driverSeatBaseY + 0.32))));
+    const armLen = Math.max(0.22, hypot2(steerWheelZ - driverSeatZ, (steerWheelY - (driverSeatBaseY + 0.32))));
     const armMidZ = (driverSeatZ + steerWheelZ) * 0.5;
     const armMidY = (driverSeatBaseY + 0.32 + steerWheelY) * 0.5;
     const armPitch = Math.atan2(steerWheelY - (driverSeatBaseY + 0.32), driverSeatZ - steerWheelZ);
@@ -2952,30 +2952,12 @@ import { clamp, lerp } from '../shared/math.js';
     };
     let tuningStanceY = 0;
 
-    // Single reused engine-bay fire glow PointLight (zero per-frame allocation)
-    const fireGlowLight = typeof THREE.PointLight === 'function'
-      ? new THREE.PointLight(0xff6b1a, 0, 12)
-      : null;
-    if (fireGlowLight) {
-      fireGlowLight.name = 'engine_fire_glow_light';
-      fireGlowLight.position.set(0, yBelt + 0.18, -hl * 0.55);
-      fireGlowLight.visible = false;
-      chassisGroup.add(fireGlowLight);
-    }
-
-    function setFireGlow(intensity, timeSec) {
-      if (!fireGlowLight) return;
-      const fi = clamp(intensity || 0, 0, 1);
-      if (fi <= 0.01) {
-        fireGlowLight.intensity = 0;
-        fireGlowLight.visible = false;
-        return;
-      }
-      const t = timeSec || 0;
-      const flicker = 0.78 + Math.sin(t * 27.0) * 0.15 + Math.cos(t * 43.0) * 0.07;
-      fireGlowLight.visible = true;
-      fireGlowLight.intensity = fi * 4.2 * flicker;
-    }
+    // No per-car fire light: switching a light on or off changes the scene's light count, which makes
+    // three.js recompile every lit material (a long freeze right at the crash). The shared fire light
+    // of the smoke system already lights burning cars.
+    // kept as an API for vehicle_physics; the visible fire comes from the smoke system
+    /** @param {number} [_intensity] @param {number} [_time] */
+    function setFireGlow(_intensity, _time) {}
     let isSplitHalf = false;
     let splitRearDebris = null;
 
@@ -3047,9 +3029,19 @@ import { clamp, lerp } from '../shared/math.js';
       return customBodyColor;
     }
 
-    function setPoliceMode(enabled) {
+    // quiet: a patrol car on its rounds, in police colours with the lightbar dark
+    let policeQuiet = false;
+    function setPoliceMode(enabled, quiet) {
+      const nextQuiet = Boolean(enabled) && Boolean(quiet);
+      if (policeMode === Boolean(enabled) && policeQuiet === nextQuiet) return;
       policeMode = Boolean(enabled);
+      policeQuiet = nextQuiet;
       policeBarGroup.visible = policeMode;
+      if (policeQuiet) {
+        pBarRedMat.emissiveIntensity = 0.12;
+        pBarBlueMat.emissiveIntensity = 0.12;
+        pBarWhiteMat.emissiveIntensity = 0.12;
+      }
       applyCurrentPaint();
     }
 
@@ -3816,7 +3808,7 @@ import { clamp, lerp } from '../shared/math.js';
       }
 
       // Police roof lightbar strobe animation
-      if (policeMode && policeBarGroup.visible) {
+      if (policeMode && !policeQuiet && policeBarGroup.visible) {
         policeFlashT += Math.min(0.05, dt || 0.016);
         const phase = (policeFlashT * 3.8) % 1.0;
         const redOn = (phase < 0.22) || (phase >= 0.30 && phase < 0.46);
@@ -4332,7 +4324,7 @@ import { clamp, lerp } from '../shared/math.js';
       setBodyColor: setBodyColor,
       setTuningVisuals: setTuningVisuals,
       setFireGlow: setFireGlow,
-      fireGlowLight: fireGlowLight,
+      fireGlowLight: null,
       setPoliceMode: setPoliceMode,
       setThermalVision: setThermalVision,
       setChassisBend: setChassisBend,

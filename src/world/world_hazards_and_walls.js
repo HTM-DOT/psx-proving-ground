@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../shared/math.js';
+import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround, hypot2 } from '../shared/math.js';
 
 /**
  * PSX Breakable Brick Walls, Shatter Barriers & Deep Water / Mud Hydroplaning Hazards
@@ -484,9 +484,9 @@ import { clamp, clamp255, hash2, tileNoise2D, sampleTrackGround } from '../share
             const dz = br.z - veh.pos.z;
             const hitR = Math.max(hw, hl * 0.72) + 0.55;
             if (dx * dx + dz * dz < hitR * hitR && Math.abs(br.y - veh.pos.y) < 1.85) {
-              const spd = Math.hypot(veh.vel.x, veh.vel.z);
+              const spd = hypot2(veh.vel.x, veh.vel.z);
               if (spd > 1.8) {
-                const invD = 1.0 / (Math.hypot(dx, dz) || 1.0);
+                const invD = 1.0 / (hypot2(dx, dz) || 1.0);
                 const nx = dx * invD;
                 const nz = dz * invD;
                 const blast = Math.max(4.5, spd * 1.15);
