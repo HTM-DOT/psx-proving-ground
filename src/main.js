@@ -3845,7 +3845,10 @@ import './game/survival_and_photomode.js';
           const distToFocus = hypot2(ps.pos.x - focus.x, ps.pos.z - focus.z);
           // same detail rules as police units: engine bay, cabin and suspension only up close
           if (entry.vis) {
-            if (typeof entry.vis.setLodLevel === 'function') entry.vis.setLodLevel(distToFocus > 28 ? 'mid' : 'high');
+            if (typeof entry.vis.setLodLevel === 'function') {
+              const farR = (entry.vis.getLodLevel && entry.vis.getLodLevel() === 'far') ? 40 : 45;
+              entry.vis.setLodLevel(distToFocus > farR ? 'far' : (distToFocus > 28 ? 'mid' : 'high'));
+            }
             if (typeof entry.vis.setCastShadow === 'function') entry.vis.setCastShadow(distToFocus <= 55);
           }
           // A14: Reabsorb recovered promoted car back into ambient kinematic traffic once > 35 m away

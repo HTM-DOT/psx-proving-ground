@@ -2369,7 +2369,11 @@ import { getLaneOffset } from '../world/open/roads.js';
           const dxF = entry.sim.pos.x - focusX, dzF = entry.sim.pos.z - focusZ;
           const d2F = dxF * dxF + dzF * dzF;
           if (typeof entry.visuals.setCastShadow === 'function') entry.visuals.setCastShadow(d2F <= 55 * 55);
-          if (typeof entry.visuals.setLodLevel === 'function') entry.visuals.setLodLevel(d2F > 28 * 28 ? 'mid' : 'high');
+          if (typeof entry.visuals.setLodLevel === 'function') {
+            // R7: baked 2-draw proxy beyond 45 m (back under 40 m); the lightbar stays live
+            const farR = (entry.visuals.getLodLevel && entry.visuals.getLodLevel() === 'far') ? 40 : 45;
+            entry.visuals.setLodLevel(d2F > farR * farR ? 'far' : (d2F > 28 * 28 ? 'mid' : 'high'));
+          }
         }
         // A suspect who has stopped gets boxed in, not rammed: if a unit closing on them could not
         // stop in the room left, it brakes now (a moving suspect can still be rammed and PIT'd).

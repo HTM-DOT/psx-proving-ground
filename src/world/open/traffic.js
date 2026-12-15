@@ -6,6 +6,10 @@ import { isSignalizedNode, signalPhase, streetscape } from './streetscape.js';
 import { getLaneOffset, isMultiLaneRoad, ROAD_SPEED_LIMIT } from './roads.js';
 import { hypot2 } from '../../shared/math.js';
 
+// R7: beyond 45 m a detailed car switches to its baked 2-draw far proxy; back under 40 m
+const FAR_LOD_IN = 45;
+const FAR_LOD_OUT = 40;
+
 // Ambient traffic for the open world: cheap kinematic cars that follow the road graph near
 // the player and hand themselves to the physics engine (onPromote) when something touches them.
 
@@ -1021,6 +1025,8 @@ function attachSculptedVan92Body(vis) {
   const shell = new THREE.Mesh(geo, shellMat);
   shell.name = 'van92SculptedBody';
   shell.position.set(0, 0.06, 0);
+  // its paint lives in a shader uniform the far-LOD bake cannot read, so it stays as is
+  shell.userData.farLodKeep = true;
   vis.root.add(shell);
   const prevSetPaint = vis.setPaintColor;
   vis.setPaintColor = function (hex, finish) {
@@ -2796,13 +2802,16 @@ export function createTraffic(region, scene, opts) {
         }
         const dNear = hypot2(c.x - px, c.z - pz);
         const isMidLod = dNear > 14;
+        const isFarLod = dNear > (p.vis.getLodLevel && p.vis.getLodLevel() === 'far' ? FAR_LOD_OUT : FAR_LOD_IN);
         if (typeof p.vis.setCastShadow === 'function') {
           p.vis.setCastShadow(dNear <= 55);
         }
         // A19 / A14 / P24: Switch detailed interior/engine to mid-LOD > 14 m, while keeping midLodCabin + driver visible 14-55 m
         if (typeof p.vis.setLodLevel === 'function') {
-          p.vis.setLodLevel(isMidLod ? 'mid' : 'high');
+          p.vis.setLodLevel(isFarLod ? 'far' : (isMidLod ? 'mid' : 'high'));
         }
+        // the far proxy already carries a frozen driver silhouette
+        if (p.driver && isFarLod && p.vis.getLodLevel && p.vis.getLodLevel() === 'far') p.driver.visible = false;
         if (p.midCabin) {
           const showMidCabin = isMidLod && dNear <= 55;
           p.midCabin.visible = showMidCabin;
