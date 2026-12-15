@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, lerp } from '../shared/math.js';
+import { clamp, lerp, hypot2 } from '../shared/math.js';
 import { getStrings, onLangChange } from '../ui/i18n.js';
 
 /**
@@ -87,7 +87,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         }
 
         // Edge circular falloff so sprite never clips quad borders
-        const edgeD = Math.hypot(nx - 0.5, ny - 0.5);
+        const edgeD = hypot2(nx - 0.5, ny - 0.5);
         const edgeMask = clamp(1.0 - Math.max(0, edgeD - 0.34) / 0.16, 0, 1);
         const rawAlpha = clamp(density * 0.92, 0, 1) * edgeMask;
 
@@ -203,9 +203,9 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         ? [
             '#ifdef USE_FOG',
             '  #ifdef FOG_EXP2',
-            '    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );',
+            '    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * fogDepth * fogDepth );',
             '  #else',
-            '    float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );',
+            '    float fogFactor = smoothstep( fogNear, fogFar, fogDepth );',
             '  #endif',
             '  gl_FragColor.rgb *= (1.0 - fogFactor);',
             '  gl_FragColor.a *= (1.0 - fogFactor);',
@@ -292,7 +292,9 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       ? new THREE.PointLight(0xff7a22, 0, 20)
       : null;
     if (fireLight) {
-      fireLight.visible = false;
+      // always visible (intensity 0 when idle) so the scene's light count never changes: see seamless_interiors
+      fireLight.visible = true;
+      fireLight.intensity = 0;
       fireLight.position.set(0, -100, 0);
       group.add(fireLight);
     }
@@ -928,13 +930,11 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         if (fireLightPower > 0.01) {
           fireClock += dt;
           const flicker = 0.82 + Math.sin(fireClock * 29.0) * 0.14 + Math.cos(fireClock * 47.0) * 0.08;
-          fireLight.visible = true;
           fireLight.intensity = fireLightPower * flicker;
           fireLight.position.set(fireLightX, fireLightY, fireLightZ);
           fireLightPower = Math.max(0, fireLightPower - dt * 5.2);
         } else {
           fireLight.intensity = 0;
-          fireLight.visible = false;
         }
       }
     }
@@ -1163,7 +1163,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         buffer[off + 8] = sim.doorLAngle || 0;
         buffer[off + 9] = sim.doorRAngle || 0;
         buffer[off + 10] = sim.trunkAngle || 0;
-        buffer[off + 11] = Math.hypot(sim.vel.x, sim.vel.z) * 3.6;
+        buffer[off + 11] = hypot2(sim.vel.x, sim.vel.z) * 3.6;
       }
       writeIdx = (writeIdx + 1) % MAX_FRAMES;
       if (totalFrames < MAX_FRAMES) totalFrames++;
@@ -1293,7 +1293,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         }
         const vis = sim.visuals;
         if (vis && typeof vis.updateDynamicParts === 'function') {
-          const spdMs = sim.vel ? Math.hypot(sim.vel.x || 0, sim.vel.z || 0) : 0;
+          const spdMs = sim.vel ? hypot2(sim.vel.x || 0, sim.vel.z || 0) : 0;
           vis.updateDynamicParts(0, {
             rpm: sim.rpm,
             speedMs: spdMs,

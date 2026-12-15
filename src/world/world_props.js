@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
+import { clamp, safeFinite, sampleTrackGround, hypot2 } from '../shared/math.js';
 
 /**
  * PSX Destructible World Props & Mechanical Sandbox Contraptions
@@ -766,7 +766,7 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
             const hitDist = vehR + p.radius;
             const distSq = dx * dx + dz * dz;
             if (distSq < hitDist * hitDist && dy < 2.4) {
-              const vehSpd = Math.hypot(veh.vel.x, veh.vel.z);
+              const vehSpd = hypot2(veh.vel.x, veh.vel.z);
               const invD = 1.0 / (Math.sqrt(distSq) || 1.0);
               const nx = dx * invD;
               const nz = dz * invD;
@@ -967,7 +967,7 @@ import { clamp, safeFinite, sampleTrackGround } from '../shared/math.js';
             for (let v = 0; v < vehicles.length; v++) {
               const veh = vehicles[v];
               if (!veh || !veh.pos || g.cooldowns.has(veh)) continue;
-              const distXZ = Math.hypot(veh.pos.x - g.x, veh.pos.z - g.z);
+              const distXZ = hypot2(veh.pos.x - g.x, veh.pos.z - g.z);
               if (distXZ < 2.5 && Math.abs(veh.pos.y - g.y) < 1.8) {
                 g.cooldowns.set(veh, 1.2);
                 g.kickTimer = 0.55;

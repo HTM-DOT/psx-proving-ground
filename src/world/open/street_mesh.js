@@ -7,6 +7,7 @@ import { propGeometry, parkedCarGeometry, urbanTreeGeometry, streetlightGeometry
 import { STOREFRONT_SLOTS, doorAtlasUV } from './materials.js';
 import { isEnterableBuilding } from './lots.js';
 import { hash2i } from './rng.js';
+import { hypot2 } from '../../shared/math.js';
 
 const hash01 = (x, z) => hash2i(Math.round(x * 10), Math.round(z * 10), 0x5f0e) / 4294967296;
 
@@ -138,7 +139,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
   if (cPolys) {
     const yOff = ROAD_LAYER_LIFT.SIDEWALK;
     const addSkirt = (ax, ay, az, bx, by, bz, drop, col, fnx, fnz) => {
-      if (Math.hypot(bx - ax, bz - az) < 0.05) return;
+      if (hypot2(bx - ax, bz - az) < 0.05) return;
       const k0 = B.v(ax, ay, az, 0, 0.1, col);
       const k1 = B.v(bx, by, bz, 1, 0.1, col);
       const k2 = B.v(bx, by - drop, bz, 1, 0, mulc(col, 0.8));
@@ -183,7 +184,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
         // 3-segment curved inner curb skirt
         for (let k = 0; k < arc.length - 1; k++) {
           const a = arc[k], b = arc[k + 1];
-          const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+          const dx = b.x - a.x, dz = b.z - a.z, l = hypot2(dx, dz) || 1;
           // Outward toward road (opposite of pOut)
           let fnx = -dz / l, fnz = dx / l;
           const mx = (a.x + b.x) * 0.5, mz = (a.z + b.z) * 0.5;

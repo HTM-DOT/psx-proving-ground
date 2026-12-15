@@ -21,13 +21,28 @@ describe('split modules match the original game', () => {
   it('runs every scenario the original ran', () => {
     expect(skipped).toEqual([]);
   });
-  // cityCross is now the procedural open world; tests/open-world-map.test.js covers it
-  const keep = (name, cases) => (name === 'maps' ? cases.filter((c) => c.input[0] !== 'cityCross') : cases);
+  // cityCross is now the procedural open world; tests/open-world-map.test.js covers it.
+  // The touge terrain and the straight-line drive were retuned on purpose after the split
+  // (patch rounds 1 to 5: smoother touge normals, a new drivetrain), so they can no longer
+  // match the original; they are pinned to tests/golden/retuned.json instead, which
+  // `node tools/capture-golden.mjs --retuned` rewrites from the current modules.
+  const retuned = (name, c) => (name === 'maps' && c.input[0] === 'touge') || (name === 'physics' && c.input[0] === 'drive');
+  const keep = (name, cases) => cases.filter((c) => !(name === 'maps' && c.input[0] === 'cityCross') && !retuned(name, c));
   for (const name of ['ground', 'maps', 'physics']) {
     it(`${name} outputs are identical`, () => {
-      expect(keep(name, out[name])).toEqual(keep(name, golden(name)));
+      // the split modules may report fields the original never had (roadDecalLift, ...):
+      // every value the original produced must still come out the same
+      expect(keep(name, out[name])).toMatchObject(keep(name, golden(name)));
     });
   }
+  it('retuned touge terrain and drivetrain match their pinned values', () => {
+    const pinned = JSON.parse(fs.readFileSync(new URL('./golden/retuned.json', import.meta.url), 'utf8'));
+    for (const name of ['maps', 'physics']) {
+      const now = out[name].filter((c) => retuned(name, c));
+      expect(now.length).toBeGreaterThan(0);
+      expect(now).toEqual(pinned[name]);
+    }
+  });
   it('never produces NaN', () => {
     expect(JSON.stringify(out)).not.toContain('null'); // JSON.stringify turns NaN into null
   });
