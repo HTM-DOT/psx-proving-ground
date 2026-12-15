@@ -3,6 +3,7 @@
 // interior floorplan mode when inside a building (PROP-098, PROP-107, PROP-108, A44).
 
 import { getStrings, onLangChange } from './i18n.js';
+import { hypot2 } from '../shared/math.js';
 
 const HALF = 4500;
 const DEFAULT_MAP_PX = 512;
@@ -726,7 +727,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     const sinY = Math.sin(yaw);
     const rx = dx * cosY - dz * sinY;
     const ry = dx * sinY + dz * cosY;
-    const distPx = Math.hypot(rx, ry);
+    const distPx = hypot2(rx, ry);
     const rimR = R - Math.max(12, Math.round(W * 0.095));
 
     if (distPx <= rimR) {
@@ -902,7 +903,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     const W = mini.width;
     const meterPerPx = view / W;
     const playerMovedPx =
-      Math.hypot(x - lastDrawnX, z - lastDrawnZ) >= meterPerPx ||
+      hypot2(x - lastDrawnX, z - lastDrawnZ) >= meterPerPx ||
       Math.abs(yaw - lastDrawnYaw) * (W * 0.5) >= 1.0;
 
     const moved =

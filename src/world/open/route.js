@@ -4,6 +4,7 @@
 // is clear of building colliders.
 
 import { roadSpeedLimit } from './roads.js';
+import { hypot2 } from '../../shared/math.js';
 
 const NEAR = 70, REACH = 12, REPLAN_SEC = 1.0, OFF_ROUTE = 160;
 const CHUNK_SIZE = 256;
@@ -69,7 +70,7 @@ export function createRouter(roads, lots) {
   for (const e of roads.edges) {
     let L = 0;
     for (let i = 1; i < e.pts.length; i++) {
-      L += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
+      L += hypot2(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
     }
     const speed = roadSpeedLimit(e.kind);
     const timeCost = L / (speed > 0 ? speed : 14);
@@ -244,7 +245,7 @@ export function createRouter(roads, lots) {
     gScore[start.id] = 0;
     cameFrom[start.id] = -1;
     camePts[start.id] = null;
-    heapPush(start.id, Math.hypot(start.x - gx, start.z - gz) * invMaxSpd);
+    heapPush(start.id, hypot2(start.x - gx, start.z - gz) * invMaxSpd);
 
     let found = false;
     while (heapLen > 0) {
@@ -266,7 +267,7 @@ export function createRouter(roads, lots) {
           gScore[to] = ng;
           cameFrom[to] = cur;
           camePts[to] = nb.pts;
-          const h = Math.hypot(nodeX[to] - gx, nodeZ[to] - gz) * invMaxSpd;
+          const h = hypot2(nodeX[to] - gx, nodeZ[to] - gz) * invMaxSpd;
           heapPush(to, ng + h);
         }
       }
@@ -296,7 +297,7 @@ export function createRouter(roads, lots) {
   function routeToward(key, x, z, tx, tz, laneOff) {
     let r = key ? routes.get(key) : null;
     const now = typeof performance !== 'undefined' ? performance.now() / 1000 : 0;
-    const dist = Math.hypot(tx - x, tz - z);
+    const dist = hypot2(tx - x, tz - z);
     if (dist <= NEAR) {
       let blocked;
       if (r && (now - r.losAt) < LOS_COOLDOWN_SEC) {
@@ -320,8 +321,8 @@ export function createRouter(roads, lots) {
     }
     const stale = !r
       || (r.idx >= r.pts.length && now - r.at > REPLAN_SEC)
-      || (now - r.at > REPLAN_SEC && Math.hypot(r.tx - tx, r.tz - tz) > 30)
-      || (now - r.at > REPLAN_SEC && r.idx > 0 && r.idx < r.pts.length && Math.hypot(r.pts[r.idx].x - x, r.pts[r.idx].z - z) > OFF_ROUTE + REACH * 4);
+      || (now - r.at > REPLAN_SEC && hypot2(r.tx - tx, r.tz - tz) > 30)
+      || (now - r.at > REPLAN_SEC && r.idx > 0 && r.idx < r.pts.length && hypot2(r.pts[r.idx].x - x, r.pts[r.idx].z - z) > OFF_ROUTE + REACH * 4);
     if (stale) {
       const out = r ? r.out : { x: tx, z: tz };
       const losAt = r ? r.losAt : -999;
@@ -329,7 +330,7 @@ export function createRouter(roads, lots) {
       r = { pts: plan(x, z, tx, tz), idx: 0, at: now, tx, tz, out, losAt, losBlocked };
       if (key) routes.set(key, r);
     }
-    while (r.idx < r.pts.length && Math.hypot(r.pts[r.idx].x - x, r.pts[r.idx].z - z) < REACH) {
+    while (r.idx < r.pts.length && hypot2(r.pts[r.idx].x - x, r.pts[r.idx].z - z) < REACH) {
       r.idx++;
     }
     if (r.idx >= r.pts.length) {
@@ -344,7 +345,7 @@ export function createRouter(roads, lots) {
       const nx = hasNext ? r.pts[r.idx + 1].x : tx;
       const nz = hasNext ? r.pts[r.idx + 1].z : tz;
       const dx = nx - wx, dz = nz - wz;
-      const d = Math.hypot(dx, dz);
+      const d = hypot2(dx, dz);
       if (d > 0.5) {
         const fx = dx / d, fz = dz / d;
         wx -= fz * laneOff;
