@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../../registry.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Shared materials for open-world chunks. Created once per map build; chunks never dispose them.
 // Textures are painted in code into pixel arrays (testable without a DOM), then uploaded as
@@ -1637,7 +1638,7 @@ function makeLampPoolTex() {
     for (let x = 0; x < S; x++) {
       const dx = (x - half) / half;
       const dy = (y - half) / half;
-      const r = Math.hypot(dx, dy);
+      const r = hypot2(dx, dy);
       const falloff = r >= 1.0 ? 0.0 : Math.pow(1.0 - r, 1.45);
       const b = (bayer4[((y & 3) << 2) | (x & 3)] + 0.5) / 16.0 - 0.5;
       const a = Math.max(0, Math.min(1, falloff + b * 0.045));
@@ -1670,7 +1671,7 @@ function paintManhole(sz = 128) {
   for (let y = 0; y < sz; y++) {
     for (let x = 0; x < sz; x++) {
       const dx = x - cx, dy = y - cy;
-      const r = Math.hypot(dx, dy) / rad;
+      const r = hypot2(dx, dy) / rad;
       const ang = Math.atan2(dy, dx);
       const n = pnoise(x * 0.25, y * 0.25, sz, 913);
       let lum = 0.26 + (n - 0.5) * 0.08;

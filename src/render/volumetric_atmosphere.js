@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, lerp } from '../shared/math.js';
+import { clamp, lerp, hypot2 } from '../shared/math.js';
 
 // A40 / P74: Centralized sky zenith color owned by volumetric_atmosphere.js (single authority; zero onBeforeRender race)
 export const sharedSkyTop = (typeof THREE !== 'undefined') ? new THREE.Color(0x6d8db4) : { r: 0.427, g: 0.553, b: 0.706 };
@@ -895,7 +895,7 @@ export const sharedAtmosphereUniforms = {
 
       // PROP-102: Volumetric wheel-spray mist plumes in rain packed into 1 InstancedMesh
       if (playerSim && state.rainIntensity > 0.15 && sprayPool.length > 0 && sprayInstMesh) {
-        const spd = Math.hypot(playerSim.vel.x, playerSim.vel.z);
+        const spd = hypot2(playerSim.vel.x, playerSim.vel.z);
         if (spd > 5.0 && Math.random() < clamp(spd / 22.0, 0.2, 0.9)) {
           const wi = (Math.random() < 0.5) ? 2 : 3;
           if (playerSim.wheelGrounded && playerSim.wheelGrounded[wi] && playerSim.wheelWorldPos) {
