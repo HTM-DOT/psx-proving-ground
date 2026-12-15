@@ -3,6 +3,7 @@
 // interior floorplan mode when inside a building (PROP-098, PROP-107, PROP-108, A44).
 
 import { getStrings, onLangChange } from './i18n.js';
+import { hypot2 } from '../shared/math.js';
 
 const HALF = 4500;
 const DEFAULT_MAP_PX = 512;
@@ -388,6 +389,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
       ctx.strokeStyle = '#101216';
       ctx.lineWidth = Math.max(0.35, 1.0 * invScale);
       for (let i = 0; i < last.traffic.length; i++) {
+        if (last.traffic[i] && last.traffic[i].police) continue; // drawn below as patrol cars
         const p = entityPos(last.traffic[i]);
         if (!p) continue;
         const wx = p.x, wz = p.z;
@@ -395,6 +397,22 @@ export function createMinimap(region, hudRoot, opts = {}) {
         worldToMapInto(wx, wz, MAP_PX, _ptScratch);
         ctx.fillRect(_ptScratch.u - r, _ptScratch.v - r, r * 2, r * 2);
         ctx.strokeRect(_ptScratch.u - r, _ptScratch.v - r, r * 2, r * 2);
+      }
+      // Patrol cars in ordinary traffic: a steady blue dot, so you can see them before you commit a crime
+      const rp = Math.max(1.0, 3.9 * invScale);
+      ctx.fillStyle = '#3a86ff';
+      for (let i = 0; i < last.traffic.length; i++) {
+        const t = last.traffic[i];
+        if (!t || !t.police) continue;
+        const p = entityPos(t);
+        if (!p) continue;
+        const wx = p.x, wz = p.z;
+        if (cull && (Math.abs(wx - px) > cullR || Math.abs(wz - pz) > cullR)) continue;
+        worldToMapInto(wx, wz, MAP_PX, _ptScratch);
+        ctx.beginPath();
+        ctx.arc(_ptScratch.u, _ptScratch.v, rp, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       }
     }
 
@@ -726,7 +744,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     const sinY = Math.sin(yaw);
     const rx = dx * cosY - dz * sinY;
     const ry = dx * sinY + dz * cosY;
-    const distPx = Math.hypot(rx, ry);
+    const distPx = hypot2(rx, ry);
     const rimR = R - Math.max(12, Math.round(W * 0.095));
 
     if (distPx <= rimR) {
@@ -902,7 +920,7 @@ export function createMinimap(region, hudRoot, opts = {}) {
     const W = mini.width;
     const meterPerPx = view / W;
     const playerMovedPx =
-      Math.hypot(x - lastDrawnX, z - lastDrawnZ) >= meterPerPx ||
+      hypot2(x - lastDrawnX, z - lastDrawnZ) >= meterPerPx ||
       Math.abs(yaw - lastDrawnYaw) * (W * 0.5) >= 1.0;
 
     const moved =

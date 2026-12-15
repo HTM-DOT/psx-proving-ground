@@ -1,5 +1,6 @@
 import { makeRng } from './rng.js';
 import { streetscape, edgePoint, PROP_SIZE } from './streetscape.js';
+import { hypot2 } from '../../shared/math.js';
 
 // The people of the open city, as plain data (no THREE): who lives behind each home door, what
 // each of them does on a given day, and how they walk there along the sidewalks. Everything is
@@ -46,7 +47,7 @@ export function sidewalkGraph(region) {
       const p = list[i], q = list[(i + 1) % n];
       const span = (q.ang - p.ang + Math.PI * 4) % (Math.PI * 2);
       const cross = roadAngles.some((t) => { const d = (t - p.ang + Math.PI * 4) % (Math.PI * 2); return d > 0 && d < span; });
-      const d = Math.hypot(q.x - p.x, q.z - p.z);
+      const d = hypot2(q.x - p.x, q.z - p.z);
       if (!cross && d > 30) continue; // a wide gap round a corner that isn't a sidewalk
       link(first + i, first + (i + 1) % n, d * (cross ? 1.4 : 1), cross ? 'cross' : 'corner');
     }
@@ -243,7 +244,7 @@ export function walkRoute(region, from, to, off = 0) {
   const pts = [];
   const add = (x, z, cross, nodeId = -1) => {
     const last = pts[pts.length - 1];
-    if (last && Math.hypot(last.x - x, last.z - z) < 0.4) {
+    if (last && hypot2(last.x - x, last.z - z) < 0.4) {
       if (cross) {
         last.cross = true;
         if (nodeId >= 0) last.nodeId = nodeId;
@@ -303,7 +304,7 @@ export function walkRoute(region, from, to, off = 0) {
   }
   add(to.x, to.z, false, -1);
   const cum = [0];
-  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + hypot2(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
   return { pts, cum, len: cum[cum.length - 1] };
 }
 
@@ -377,7 +378,7 @@ export function crosswalkSegmentsAt(route, fromIdx, outIndices) {
       // Allow bridging a single short corner waypoint (< 6 m) inside the same intersection
       const next = pts[i + 1];
       if (next && next.cross && (anchorNode < 0 || next.nodeId === anchorNode)) {
-        const d = Math.hypot(pt.x - pts[i - 1].x, pt.z - pts[i - 1].z);
+        const d = hypot2(pt.x - pts[i - 1].x, pt.z - pts[i - 1].z);
         if (d < 6.0) continue;
       }
       break;
@@ -481,7 +482,7 @@ function pick(C, kind, x, z, maxD, rng, notThis) {
       C.near.set(key, pool);
     }
     const list = [];
-    for (const p of pool) if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && Math.hypot(p.x - x, p.z - z) < R) list.push(p);
+    for (const p of pool) if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && hypot2(p.x - x, p.z - z) < R) list.push(p);
     if (list.length) return list[Math.floor(rng() * list.length)];
   }
   return null;
@@ -607,7 +608,7 @@ export function residentsOf(door, seed) {
 }
 
 /** Real seconds to walk from p to q, guessed from the straight line (streets add about a third). */
-const walkSecs = (p, q, speed) => (Math.hypot(q.x - p.x, q.z - p.z) * 1.35 + 6) / speed;
+const walkSecs = (p, q, speed) => (hypot2(q.x - p.x, q.z - p.z) * 1.35 + 6) / speed;
 const toGame = (sec) => (sec * CLOCK_RATE) / 60;
 
 /**
@@ -740,7 +741,7 @@ export function obstacleGrid(region) {
     const az = Math.abs(si) * hx + Math.abs(co) * hz;
     const obj = {
       x, z, hx, hz, yaw, co, si,
-      r: Math.hypot(hx, hz),
+      r: hypot2(hx, hz),
       isObb: true,
       isBuilding: buildingId != null,
       buildingId,
