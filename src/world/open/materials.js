@@ -531,11 +531,12 @@ export function paintProps(size = 128) {
     const c = hashi(k, 4, 153) > 0.5 ? [246, 246, 244] : [168, 168, 166];
     for (let i = 0; i < len; i++) setPx(img, x + i, y, c, 0.24);
   }
-  // Subtle panel seam & corner bolts
-  const half = size >> 1;
-  rect(img, 0, 0, size, 1, [148, 148, 146], 0.5);
-  rect(img, 0, half, size, 1, [148, 148, 146], 0.45);
-  for (const [bx, by] of [[5, 5], [size - 7, 5], [5, half + 5], [size - 7, half + 5]]) {
+  // Subtle panel seams & corner bolts, kept off the texture's edge rows so the tile wraps cleanly
+  // (a seam on row 0 drew a hard line wherever the texture repeated)
+  const half = size >> 1, q = size >> 2;
+  rect(img, 0, q, size, 1, [148, 148, 146], 0.5);
+  rect(img, 0, q + half, size, 1, [148, 148, 146], 0.45);
+  for (const [bx, by] of [[5, q + 5], [size - 7, q + 5], [5, q + half + 5], [size - 7, q + half + 5]]) {
     rect(img, bx, by, 2, 2, [120, 122, 126], 0.75);
     setPx(img, bx, by, [244, 244, 242], 0.65);
   }

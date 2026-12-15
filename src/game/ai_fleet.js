@@ -863,11 +863,16 @@ import { getLaneOffset } from '../world/open/roads.js';
       return { x: sx, y: sampleGroundY(currentTrack, sx, sz, 0) + 0.75, z: sz, yaw: pYaw };
     }
 
+    let unitBuiltThisStep = false;
     function ensurePoliceUnitsForHeat(lvl, playerSim) {
       const targetUnits = clamp(lvl, 1, 5);
       if (currentTrack && vehicles.length < targetUnits) {
         desiredCount = Math.max(desiredCount, targetUnits);
-        while (vehicles.length < targetUnits) {
+        // one new cruiser per call: building a car's model takes tens of milliseconds, and a jump
+        // straight to three stars used to build all three in one frame (a visible hitch). The
+        // per-frame heat update calls this again, so the rest arrive over the next frames.
+        if (vehicles.length < targetUnits && !unitBuiltThisStep) {
+          unitBuiltThisStep = true;
           let customSp = null;
           if (playerSim && playerSim.pos) {
             customSp = pickPoliceSpawn(playerSim, heat.lkpX, heat.lkpZ);
@@ -2198,6 +2203,7 @@ import { getLaneOffset } from '../world/open/roads.js';
     }
 
     function stepAll(dt, playerSim, track, extraSims, walkers, ambientTraffic, opts) {
+      unitBuiltThisStep = false;
       allSimsScratch.length = 0;
       if (playerSim) allSimsScratch.push(playerSim);
       for (let i = 0; i < vehicles.length; i++) {

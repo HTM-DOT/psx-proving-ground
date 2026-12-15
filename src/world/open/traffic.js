@@ -2745,6 +2745,9 @@ export function createTraffic(region, scene, opts) {
       nearSet.add(candPool[i].c);
     }
     for (const list of pool) for (const p of list) if (p.car && !nearSet.has(p.car)) p.car = null;
+    // building a detailed car model costs tens of milliseconds, so at most one new one per frame;
+    // a car still waiting keeps its far model for a frame or two (it is at the edge of the near ring)
+    let builtNear = 0;
     for (const c of nearSet) {
       const list = pool[c.shape];
       let p = null;
@@ -2756,6 +2759,8 @@ export function createTraffic(region, scene, opts) {
             nearSet.delete(c);
             continue;
           }
+          if (builtNear >= 1) { nearSet.delete(c); continue; }
+          builtNear++;
           p = buildNearSlot(c.shape);
         }
         p.car = c;

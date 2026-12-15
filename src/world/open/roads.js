@@ -27,7 +27,9 @@ export function getLaneOffset(edgeKind, roadWidth, laneIndex = 0) {
   const idx = laneIndex === 1 ? 1 : 0;
   let off;
   if (edgeKind === 'avenue') {
-    off = w >= 14 ? (idx === 1 ? 1.85 : 4.25) : Math.min(3.2, w * 0.25);
+    // 16 m avenues carry two lanes each way plus a parking lane: the outer lane sits at 3.8 m so a
+    // 2.5 m truck passes curb-parked cars with 0.8 m to spare (it used to clear them by 23 cm)
+    off = w >= 18 ? (idx === 1 ? 1.85 : 4.25) : w >= 14 ? (idx === 1 ? 1.7 : 3.8) : Math.min(3.2, w * 0.25);
   } else if (edgeKind === 'highway') {
     off = idx === 1 ? 2.8 : 6.8;
   } else if (edgeKind === 'ring') {

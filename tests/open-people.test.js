@@ -124,4 +124,44 @@ describe('people on the street', () => {
       expect(seen).toContain(wantType);
     });
   }
+
+  // like GTA: an explosion sends the street running, not just the people right next to it
+  it('a blast makes most people in earshot run', () => {
+    const P = createPedestrians(region, null);
+    P.update(0, 30, 1 / 30, 9 * 60, [], null);
+    const crowd = P.people().filter((p) => p.mode === 'walk' && p.down <= 0);
+    expect(crowd.length).toBeGreaterThan(5);
+    const c = crowd[0];
+    const near = (p) => Math.hypot(p.x - c.x, p.z - c.z) < 40;
+    const ids = new Set(P.people().filter(near).map((p) => p.res.id));
+    P.notifyBlast(c.x, c.z, 1);
+    const ran = new Set();
+    for (let f = 0; f < 30 * 4; f++) {
+      P.update(c.x, c.z, 1 / 30, 9 * 60, [], null);
+      for (const p of P.people()) if (ids.has(p.res.id) && (p.panic > 0 || p.fleeT > 0 || p._threat.active)) ran.add(p.res.id);
+    }
+    expect(ran.size / ids.size).toBeGreaterThan(0.6);
+  });
+
+  // like GTA: hit a car and its driver gets out, either to argue at your car or to run and call the police
+  for (const [mood, wantType] of [['angry', 'driver_bang'], ['scared', 'assault_call']]) {
+    it(`an ${mood} driver gets out after a crash and answers with ${wantType}`, () => {
+      const P = createPedestrians(region, null);
+      P.update(0, 30, 1 / 30, 9 * 60, [], null);
+      const before = P.people().length;
+      const car = { x: 4, z: 30 };
+      const d = P.spawnDriver(car.x, car.z, 0, mood);
+      expect(d).toBeTruthy();
+      expect(d.isDriver).toBe(true);
+      expect(Math.hypot(d.x - car.x, d.z - car.z)).toBeLessThan(2);
+      expect(P.people().length).toBe(before + 1);
+      // the player sits in their car a few metres away
+      const env = { playerPos: { x: car.x + 6, z: car.z } };
+      const seen = [];
+      for (let f = 0; f < 30 * 10 && !seen.includes(wantType); f++) {
+        for (const e of P.update(car.x, car.z, 1 / 30, 9 * 60, [], null, undefined, env)) seen.push(e.type);
+      }
+      expect(seen).toContain(wantType);
+    });
+  }
 });

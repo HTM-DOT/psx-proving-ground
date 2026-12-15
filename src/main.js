@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import './render/skip_hidden_matrices.js';
 import { registry } from './registry.js';
 import { clamp, wrapAngle, hypot2 } from './shared/math.js';
 import { createHorizon } from './render/horizon.js';
@@ -125,6 +126,7 @@ import './game/survival_and_photomode.js';
       return typeof people.spawnBubble === 'function' ? _npcBubbleAdapter : null;
     }
     function notifySeamlessEvent(type, x, z) {
+      if (type === 'explosion' && people && typeof people.notifyBlast === 'function') people.notifyBlast(x, z, 1);
       if (track && track.seamlessInteriors && typeof track.seamlessInteriors.notifyExternalEvent === 'function') {
         _seamExtEvtScratch.type = type;
         _seamExtEvtScratch.x = x;
@@ -1641,7 +1643,9 @@ import './game/survival_and_photomode.js';
       sim.vel.z = -Math.cos(car.yaw) * car.speed;
       vis.root.position.set(sim.pos.x, sim.pos.y, sim.pos.z);
       vis.root.rotation.set(sim.pitch, sim.yaw, sim.roll, 'YXZ');
-      promoted.push({ sim: sim, vis: vis, color: car.color, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0 });
+      // A real knock from the player (close by, not a scrape) makes the driver get out once the car stops
+      const hitByPlayer = dist < 16 && impactSpeed >= 3.0;
+      promoted.push({ sim: sim, vis: vis, color: car.color, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0, hitByPlayer: hitByPlayer, impact: impactSpeed, settleSec: 0, driverOut: false });
       return true;
     }
 
@@ -3617,6 +3621,25 @@ import './game/survival_and_photomode.js';
           } else {
             entry.recoverMode = false;
           }
+          // GTA-style: after a real crash the driver gets out. A hothead walks up to argue (and shoves
+          // back if the player is on foot); anyone shaken, or facing a wanted player, runs and calls it in.
+          if (entry.hitByPlayer && !entry.driverOut && !ps.exploded) {
+            entry.settleSec = spd < 1.2 ? entry.settleSec + simDt : 0;
+            if (entry.settleSec > 1.3) {
+              entry.driverOut = true;
+              const dFocus = hypot2(ps.pos.x - focus.x, ps.pos.z - focus.z);
+              if (dFocus < 45 && people && typeof people.spawnDriver === 'function') {
+                const heat = (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null;
+                const stars = heat ? (heat.heatLevel || 0) : 0;
+                const temperRoll = ((Math.floor(ps.pos.x * 7.3) ^ Math.floor(ps.pos.z * 3.1)) & 0xff) / 255;
+                const shaken = isDisabled || entry.impact > 15 || stars >= 3;
+                const mood = !shaken && temperRoll < 0.65 ? 'angry' : 'scared';
+                const drv = people.spawnDriver(ps.pos.x, ps.pos.z, ps.yaw || 0, mood);
+                if (drv) entry.abandoned = true;
+              }
+            }
+          }
+          if (entry.abandoned) entry.recoverMode = false;
 
           const inp = _promotedInputScratch;
           inp.nitro = 0;
@@ -3708,6 +3731,11 @@ import './game/survival_and_photomode.js';
           // A16: Step promoted sim without duplicate pair collision pass; resolveVehiclePairs runs once below
           ps.step(simDt, inp, track, null);
           const distToFocus = hypot2(ps.pos.x - focus.x, ps.pos.z - focus.z);
+          // same detail rules as police units: engine bay, cabin and suspension only up close
+          if (entry.vis) {
+            if (typeof entry.vis.setLodLevel === 'function') entry.vis.setLodLevel(distToFocus > 28 ? 'mid' : 'high');
+            if (typeof entry.vis.setCastShadow === 'function') entry.vis.setCastShadow(distToFocus <= 55);
+          }
           // A14: Reabsorb recovered promoted car back into ambient kinematic traffic once > 35 m away
           if (entry.recoverMode && !isDisabled && distToFocus > 35 && traffic && typeof traffic.reabsorbPromotedCar === 'function') {
             if (traffic.reabsorbPromotedCar(ps, entry.color)) {
@@ -3888,6 +3916,10 @@ import './game/survival_and_photomode.js';
             continue;
           }
           // shoved twice, a scared passer-by calls the police on the player (one star, search starts there)
+          if (ev.type === 'driver_bang') {
+            if (!onFoot.state.active && playerSim) { camShake = Math.max(camShake, 0.08); if (audio && audio.playBodyImpact) audio.playBodyImpact(0.18); }
+            continue;
+          }
           if (ev.type === 'assault_call') {
             showSubtitle(t('subtitle', 'witnessPolice', 'POLICE DISPATCHED TO YOUR LOCATION'), 3.4, true);
             escalateHeat(40, 'assault', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);

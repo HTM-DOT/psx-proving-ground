@@ -10,7 +10,7 @@ import {
   nearestSidewalkPlace, nearestShelter, crosswalkSegmentsAt, seatSlotsForPlace, MIN_SEAT_SPACING,
   CLOCK_RATE, DAY,
 } from './people.js';
-import { streetscape, signalPhase } from './streetscape.js';
+import { streetscape, signalPhase, remainingRedSec } from './streetscape.js';
 import { createNpcBubbleSystem, pickConversationPair, getTimePeriod, pickTimeBubble } from './npc_bubbles.js';
 import { hypot2 } from '../../shared/math.js';
 
@@ -46,7 +46,6 @@ const WATER_LIMIT = -0.45;
 const WATER_DRY_FLOOR = -0.35;
 const WATER_GRAD_EPS = 1.0;
 const FOV_COS_LIMIT = 0.26; // ±75° baseline forward vision cone
-const SIGNAL_CYCLE = 14;
 const MAX_ACTIVE_RAGDOLLS = 12; // A01: 8-node Verlet pool for closest 12 fallen NPCs
 const VERLET_POOL_SIZE = MAX_ACTIVE_RAGDOLLS;
 const LOD0_FORCE_DIST = 56; // A02: Retain LOD0 up to 56 m for fallen/crawling/sitting/check_victim/ragdoll
@@ -83,6 +82,8 @@ const BARKS = {
   car_fast: ['Slow down, maniac!', 'This is not a racetrack!', 'Whoa, way too fast!'],
   confront: ['You wanna go?!', 'Push me again, I dare you!', 'Got a problem, buddy?!', 'Back off!'],
   cops: ['Police? Some lunatic attacked me!', 'Yes, officer, he is still here!', 'I need the police, now!'],
+  driver_angry: ['Are you blind?! Look at my car!', 'Get out here, you maniac!', 'You are paying for that!', 'Learn to drive!'],
+  driver_scared: ['Somebody help!', 'He hit me on purpose!', 'I am calling the cops!'],
 };
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qSlope = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -126,13 +127,6 @@ function isFallenState(state) {
 }
 
 /** PROP-024: Remaining seconds of red light for cars on this crosswalk axis (matches streetscape.js). */
-function remainingRedSec(nodeId, timeSec, dx, dz) {
-  const ns = Math.abs(dz) >= Math.abs(dx);
-  const offset = ((nodeId * 3.7) % SIGNAL_CYCLE + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  const t = (((timeSec + offset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  if (ns) return t >= 7 ? (SIGNAL_CYCLE - t) : 0;
-  return t < 7 ? (7 - t) : 0;
-}
 
 /**
  * A03 / P05-P06: Free-pelvis 11-node articulated Verlet ragdoll body:
@@ -462,6 +456,7 @@ export function createPedestrians(region, scene, opts = {}) {
   let lastCars = null;
   let currentTimePeriod = 'midday';
   let lastGameMinute = 720;
+  let lastEvalDay = 0;
   const _statsOut = { live: 0, drawn: 0, incapacitated: 0, timePeriod: 'midday', gameMinute: 720, encounters: 0 };
   const _crossSegs = [];
   const npcBubbles = opts.bubbles || createNpcBubbleSystem(scene);
@@ -476,12 +471,13 @@ export function createPedestrians(region, scene, opts = {}) {
   // A10: Pre-allocated 2-hop PanicField circular buffer (zero-alloc)
   const panicSources = [];
   for (let i = 0; i < MAX_PANIC_SOURCES; i++) {
-    panicSources.push({ active: false, x: 0, z: 0, intensity: 0, hop: 0, ttl: 0 });
+    panicSources.push({ active: false, x: 0, z: 0, intensity: 0, hop: 0, ttl: 0, radius: PANIC_RADIUS });
   }
   let panicCursor = 0;
   let sidewalkPanicCd = 0;
-  function emitPanicPulse(x, z, intensity = 1.0, hop = 0, ttl = 4.5) {
-    if (hop > 1 || intensity < 0.2) return;
+  function emitPanicPulse(x, z, intensity = 1.0, hop = 0, ttl = 4.5, radius = PANIC_RADIUS) {
+    // a big bang carries through a crowd two people deep: everyone who runs makes the next ones run
+    if (hop > 2 || intensity < 0.2) return;
     const slot = panicSources[panicCursor];
     panicCursor = (panicCursor + 1) % MAX_PANIC_SOURCES;
     slot.active = true;
@@ -490,6 +486,7 @@ export function createPedestrians(region, scene, opts = {}) {
     slot.intensity = intensity;
     slot.hop = hop;
     slot.ttl = ttl;
+    slot.radius = radius;
   }
 
   // A10: Pre-allocated 120 s circular buffer of offending vehicles
@@ -590,6 +587,8 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'annoyed') { pool = BARKS.annoyed; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'confront') { pool = BARKS.confront; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'cops') { pool = BARKS.cops; bubbleCat = 'call'; bubbleMood = 'call'; }
+    else if (kind === 'driver_angry') { pool = BARKS.driver_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'driver_scared') { pool = BARKS.driver_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
     else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'call') { pool = BARKS.witness; bubbleCat = 'call'; bubbleMood = 'call'; }
@@ -863,6 +862,7 @@ export function createPedestrians(region, scene, opts = {}) {
       candAt = { x: px, z: pz };
     }
     const day = Math.floor(minute / DAY), m = minute - day * DAY;
+    lastEvalDay = day;
     let budget = filled ? 120 : 3000;
     for (const res of candidates) {
       if (live.has(res.id)) continue;
@@ -1562,19 +1562,22 @@ export function createPedestrians(region, scene, opts = {}) {
         if (!ps.active || ps.ttl <= 0) continue;
         const pdx = ps.x - a.x, pdz = ps.z - a.z;
         const pd2 = pdx * pdx + pdz * pdz;
-        if (pd2 > PANIC_RADIUS * PANIC_RADIUS || pd2 < 0.04) continue;
+        const pr = ps.radius || PANIC_RADIUS;
+        if (pd2 > pr * pr || pd2 < 0.04) continue;
         const pd = Math.sqrt(pd2);
-        const effInt = ps.intensity * (1 - pd / PANIC_RADIUS);
+        const effInt = ps.intensity * (1 - pd / pr);
         if (effInt < 0.15) continue;
         const ang = Math.atan2(-pdx, -pdz) - a.yaw;
         wantHead = Math.max(-0.9, Math.min(0.9, Math.atan2(Math.sin(ang), Math.cos(ang))));
         urgentHead = true;
-        if (courage < 0.45 || (courage < 0.65 && effInt > 0.5)) {
+        // close to a blast even the brave run; further out it depends on nerve
+        if (courage < 0.45 || (courage < 0.65 && effInt > 0.5) || effInt > 0.7) {
           const waveDelay = Math.max(baseLatency, pd / 28);
-          queueThreat(a, 'panic_field', ps.x, ps.z, waveDelay, 0, 0, 3.8 * effInt + 1.5, 2.8, false);
-          if (ps.hop === 0 && !a.panicHopEmitted) {
+          queueThreat(a, 'panic_field', ps.x, ps.z, waveDelay, 0, 0, 3.8 * effInt + 1.5 + (ps.hop === 0 && pr > PANIC_RADIUS ? 3 : 0), 2.8, false);
+          if (!a.panicHopEmitted) {
             a.panicHopEmitted = true;
-            emitPanicPulse(a.x, a.z, ps.intensity * PANIC_ATTENUATION, 1, 3.2);
+            emitPanicPulse(a.x, a.z, ps.intensity * PANIC_ATTENUATION, ps.hop + 1, 3.2);
+            if (effInt > 0.4) emitBark(a, 'panic');
           }
           break;
         } else if (courage < 0.72 && !a.witnessState) {
@@ -2422,15 +2425,20 @@ export function createPedestrians(region, scene, opts = {}) {
     if (a.confrontT > 0) {
       a.confrontT -= dt;
       a.shoveBackCd = Math.max(0, a.shoveBackCd - dt);
-      const cdx = walker ? walker.x - a.x : 0, cdz = walker ? walker.z - a.z : 0, cd = hypot2(cdx, cdz);
-      if (!walker || a.panic > 0 || a.down > 0 || cd > 14 || cd < 1e-3) {
+      // A driver whose car the player hit argues with the player's car when the player is still in it
+      const carTgt = !walker && a.isDriver && env && env.playerPos && Number.isFinite(env.playerPos.x) ? env.playerPos : null;
+      const tgt = walker || carTgt;
+      const reach = carTgt ? 2.6 : 1.05;
+      const cdx = tgt ? tgt.x - a.x : 0, cdz = tgt ? tgt.z - a.z : 0, cd = hypot2(cdx, cdz);
+      if (!tgt || a.panic > 0 || a.down > 0 || cd > (carTgt ? 18 : 14) || cd < 1e-3) {
         a.confrontT = 0;
+        if (a.route) reprojectOnRoute(a);
       } else {
         let dy = Math.atan2(-cdx, -cdz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
         a.yaw += dy * Math.min(1, dt * 10);
         a.headTargetYaw = 0; a.headHoldT = 0.3;
-        if (cd > 1.05) {
-          const step = Math.min(cd - 0.95, 2.4 * dt);
+        if (cd > reach) {
+          const step = Math.min(cd - (reach - 0.1), 2.4 * dt);
           const ux = cdx / cd, uz = cdz / cd;
           const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
           a.x = cRes.x; a.z = cRes.z;
@@ -2438,10 +2446,17 @@ export function createPedestrians(region, scene, opts = {}) {
           a.phase += dt * 7;
         } else {
           a.speed = 0;
-          if (a.shoveBackCd <= 0) {
+          if (a.shoveBackCd <= 0 && carTgt) {
+            // Bangs on the player's car and yells; keep it up long enough and they call it in
+            a.shoveBackCd = 2.2;
+            events.push({ type: 'driver_bang', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id });
+            emitBark(a, 'driver_angry', true);
+            a.driverBangs = (a.driverBangs || 0) + 1;
+            if (a.driverBangs === 3 && a.copCallT <= 0) { a.shoveX = a.x; a.shoveZ = a.z; a.copCallT = 2.5; }
+          } else if (a.shoveBackCd <= 0) {
             a.shoveBackCd = 1.8;
             events.push({ type: 'ped_shove', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id });
-            emitBark(a, 'confront', true);
+            emitBark(a, a.isDriver ? 'driver_angry' : 'confront', true);
           }
         }
         settle(a);
@@ -3998,7 +4013,54 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   let frame = 0;
+  /**
+   * A driver gets out of a car the player crashed into. mood 'angry' squares up to the player
+   * (on foot: shoves; still in the car: bangs on it and yells), 'scared' runs off and calls the police.
+   * Borrows a resident who is out and about but not on screen, so the crowd stays the same people.
+   */
+  function spawnDriver(x, z, yaw, mood) {
+    if (live.size >= MAX_LIVE + 4) return null;
+    let pool = candidates;
+    if (!pool || pool.length === 0) pool = residentsNear(region, x, z, HOME_RADIUS, homes);
+    const m = lastGameMinute;
+    for (const res of pool) {
+      if (live.has(res.id)) continue;
+      const rec = residentHealth.get(res.id);
+      if (rec && (rec.permanentDead || isProneImmobile(rec.state))) continue;
+      const s = schedule(res, lastEvalDay);
+      const st = stateAt(s.acts, m);
+      if (st.k === 0 || st.walked === Infinity) continue;
+      const a = spawn(res, s, st.k, st.walked, null);
+      if (!a) continue;
+      if (a.mode !== 'walk') { releaseSeat(a); continue; }
+      const sx = -Math.cos(yaw), sz = Math.sin(yaw); // driver side of the car
+      a.x = x + sx * 1.3; a.z = z + sz * 1.3;
+      const gi = ground.getGroundInfo(a.x, a.z);
+      if (isWater(gi)) continue;
+      a.gy = gi.height; a.y = a.gy;
+      a.yaw = Math.atan2(-sx, -sz);
+      a.isDriver = true;
+      reprojectOnRoute(a);
+      a.fade = 0.25; a.fadeDir = 1; a.fadeDur = 0.35;
+      a.shoveX = x; a.shoveZ = z;
+      if (mood === 'angry') {
+        a.confrontT = 9; a.shoveBackCd = 1.0;
+        emitBark(a, 'driver_angry', true);
+      } else {
+        a.panic = Math.max(a.panic, 5);
+        a.fleeX = x; a.fleeZ = z;
+        a.fleeT = Math.max(a.fleeT, 5);
+        a.copCallT = 3;
+        emitBark(a, 'driver_scared', true);
+      }
+      live.set(res.id, a);
+      return a;
+    }
+    return null;
+  }
+
   return {
+    spawnDriver,
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
       lastFocusX = px;
@@ -4191,9 +4253,23 @@ export function createPedestrians(region, scene, opts = {}) {
     resetWantedLevel() { wantedLevel = 0; wantedDecayT = 0; },
     /** A10: Trigger an external 2-hop PanicField pulse (e.g. crash/explosion). */
     emitPanicPulse,
+    /** An explosion or gunfire: everyone in earshot runs, and their running spreads it further. */
+    notifyBlast(x, z, power = 1) {
+      const p = Math.max(0.3, Math.min(1, power));
+      emitPanicPulse(x, z, p, 0, 5, 30 + 30 * p);
+    },
     /** A06 / P01-P03: 3D PSX overhead bubble inspection & test spawn hooks. */
     getBubbles: () => (npcBubbles ? npcBubbles.getActive() : []),
     spawnBubble: (...args) => (npcBubbles ? npcBubbles.spawn(...args) : null),
+    /** Test/inspection hook: a read-only snapshot of the live walkers (position, driver flag, waiting, fleeing). */
+    inspectAgents() {
+      const out = [];
+      for (const a of live.values()) {
+        if (a.gone) continue;
+        out.push({ id: a.res && a.res.id, x: a.x, z: a.z, isDriver: !!a.isDriver, waiting: (a.wait || 0) > 0.1, fleeing: (a.fleeT || 0) > 0, confront: (a.confrontT || 0) > 0 });
+      }
+      return out;
+    },
     /** A02: Expose most recent vehicle collider list for physical paramedic collision checks. */
     getRecentCars: () => lastCars,
     /** G04 / G05: Lightweight zero-alloc stats including current timePeriod and active encounters. */

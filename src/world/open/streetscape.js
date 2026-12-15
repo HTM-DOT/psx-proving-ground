@@ -27,7 +27,12 @@ const hash01 = (a, b, s) => hash2i(Math.round(a * 10), Math.round(b * 10), s) / 
 
 // ---- signalized junctions & deterministic traffic light cycle ----------------------------------
 
-const SIGNAL_CYCLE = 14; // 6s NS green, 1s NS yellow, 6s EW green, 1s EW yellow
+// A real city cycle: 12 s green, 3 s yellow and 1 s all-red per direction. The old 14 s cycle
+// (6 s green) left a wide avenue's crosswalk red for cars only 7 s, too short to ever walk across.
+export const SIGNAL_CYCLE = 32;
+/** Centre of a curb-parked car, measured in from the road edge (at most 5 cm further in). */
+export const PARKED_FROM_CURB = 1.15;
+const SIG_GREEN = 12, SIG_YELLOW = 3, SIG_HALF = 16;
 
 /** True if node `nodeId` is a signalized urban avenue junction (degree >= 4, meets an avenue). */
 export function isSignalizedNode(nodeId, roads) {
@@ -52,10 +57,22 @@ export function isSignalizedNode(nodeId, roads) {
  */
 export function signalPhase(nodeId, timeSec, dx, dz) {
   const ns = Math.abs(dz) >= Math.abs(dx);
+  const t = signalCycleTime(nodeId, timeSec);
+  const local = ns ? t : (t - SIG_HALF + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+  return local < SIG_GREEN ? 'green' : local < SIG_GREEN + SIG_YELLOW ? 'yellow' : 'red';
+}
+
+function signalCycleTime(nodeId, timeSec) {
   const offset = ((nodeId * 3.7) % SIGNAL_CYCLE + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  const t = (((timeSec + offset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  if (ns) return t < 6 ? 'green' : t < 7 ? 'yellow' : 'red';
-  return t >= 7 && t < 13 ? 'green' : t >= 13 ? 'yellow' : 'red';
+  return (((timeSec + offset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+}
+
+/** Seconds of red left for traffic approaching along (dx, dz); 0 while it is green or yellow. */
+export function remainingRedSec(nodeId, timeSec, dx, dz) {
+  const ns = Math.abs(dz) >= Math.abs(dx);
+  const t = signalCycleTime(nodeId, timeSec);
+  const local = ns ? t : (t - SIG_HALF + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+  return local >= SIG_GREEN + SIG_YELLOW ? SIGNAL_CYCLE - local : 0;
 }
 
 // ---- sidewalk layout (roads only) -------------------------------------------------------------
@@ -714,13 +731,13 @@ export function streetscape(region) {
         // a phone booth now and then; a bike rack
         if (rng() < 0.22) { const a = a0 + 10 + rng() * (a1 - a0 - 20); const p = P(a, front - 0.15); tryPut('phone', p.x, p.z, yRoad, 0.7); }
         if (rng() < 0.3) { const a = a0 + 10 + rng() * (a1 - a0 - 20); const p = P(a, curb + 0.2); tryPut('bikeRack', p.x, p.z, along, 1.0, { v: Math.floor(rng() * 4) }); }
-        // parked cars along avenue curbs (6.65 m from centre on 16 m avenues -> clear of traffic lanes)
+        // parked cars hug avenue curbs (6.8-6.85 m from centre on 16 m avenues -> clear of traffic lanes)
         if (avenue) {
           let run = rng() < 0.5;
           for (let a = a0 + 8; a < a1 - 8; a += 6.4) {
             if (rng() < 0.18) run = !run;
             if (!run || Math.abs(a - busA) < 9) continue;
-            const p = P(a + (rng() - 0.5) * 0.6, I.hw - 1.35 + rng() * 0.1);
+            const p = P(a + (rng() - 0.5) * 0.6, I.hw - PARKED_FROM_CURB - rng() * 0.05);
             if (!free(p.x, p.z, 1.8) || hitsBuilding(p.x, p.z, 0.95)) continue;
             const yaw = Math.atan2(-p.tx * s, -p.tz * s) + (rng() - 0.5) * 0.05; // facing its lane's travel
             bucket(p.x, p.z).parked.push({ x: p.x, z: p.z, yaw, shape: rng() < 0.72 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });
