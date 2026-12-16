@@ -3,15 +3,16 @@ import { registry } from '../../registry.js';
 import {
   PARTS, SHADOW_PART_INDEX, VARIANT_COUNT, FACE_EXPR, FACE_UV_OFFSETS,
   TORSO_HALF_W, SHOULDER_OVERLAP_RATIO,
-  partGeometry, poseParts, lookFor, getCharacterTexture,
+  partGeometry, poseParts, lookFor, getCharacterTexture, getCharacterAtlasStack,
 } from '../../game/character.js';
 import {
   walkRoute, routeAt, residentsNear, daySchedule, stateAt, obstacleGrid,
   nearestSidewalkPlace, nearestShelter, crosswalkSegmentsAt, seatSlotsForPlace, MIN_SEAT_SPACING,
   CLOCK_RATE, DAY,
 } from './people.js';
-import { streetscape, signalPhase } from './streetscape.js';
+import { streetscape, signalPhase, remainingRedSec } from './streetscape.js';
 import { createNpcBubbleSystem, pickConversationPair, getTimePeriod, pickTimeBubble } from './npc_bubbles.js';
+import { hypot2 } from '../../shared/math.js';
 
 // The people on the streets near the player. Every resident has a day (people.js); the few whose
 // day puts them outdoors near the player are brought to life here as walkers with human perception
@@ -45,7 +46,6 @@ const WATER_LIMIT = -0.45;
 const WATER_DRY_FLOOR = -0.35;
 const WATER_GRAD_EPS = 1.0;
 const FOV_COS_LIMIT = 0.26; // ±75° baseline forward vision cone
-const SIGNAL_CYCLE = 14;
 const MAX_ACTIVE_RAGDOLLS = 12; // A01: 8-node Verlet pool for closest 12 fallen NPCs
 const VERLET_POOL_SIZE = MAX_ACTIVE_RAGDOLLS;
 const LOD0_FORCE_DIST = 56; // A02: Retain LOD0 up to 56 m for fallen/crawling/sitting/check_victim/ragdoll
@@ -80,7 +80,16 @@ const BARKS = {
   morning: ['Fresh morning!', 'Need my coffee first.', 'Early start today.', 'Morning!'],
   car_damage: ['Whoa, rough fender bender!', 'That car looks wrecked!', 'Did you hit a wall?!'],
   car_fast: ['Slow down, maniac!', 'This is not a racetrack!', 'Whoa, way too fast!'],
+  confront: ['You wanna go?!', 'Push me again, I dare you!', 'Got a problem, buddy?!', 'Back off!'],
+  cops: ['Police? Some lunatic attacked me!', 'Yes, officer, he is still here!', 'I need the police, now!'],
+  driver_angry: ['Are you blind?! Look at my car!', 'Get out here, you maniac!', 'You are paying for that!', 'Learn to drive!'],
+  driver_scared: ['Somebody help!', 'He hit me on purpose!', 'I am calling the cops!'],
+  officer: ['Police! Stop right there!', 'Freeze!', 'On the ground, now!', 'Hands where I can see them!'],
 };
+
+// Officers who get out of a cruiser to chase a suspect on foot
+const OFFICER_RUN = 4.9; // a touch slower than the player's sprint, faster than walking
+const OFFICER_LOOK = { shirt: 0x1f2d4d, pants: 0x161b26 };
 
 const _m = new THREE.Matrix4(), _root = new THREE.Matrix4(), _q = new THREE.Quaternion(), _qSlope = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color(), _up = new THREE.Vector3(0, 1, 0), _sn = new THREE.Vector3();
@@ -123,13 +132,6 @@ function isFallenState(state) {
 }
 
 /** PROP-024: Remaining seconds of red light for cars on this crosswalk axis (matches streetscape.js). */
-function remainingRedSec(nodeId, timeSec, dx, dz) {
-  const ns = Math.abs(dz) >= Math.abs(dx);
-  const offset = ((nodeId * 3.7) % SIGNAL_CYCLE + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  const t = (((timeSec + offset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  if (ns) return t >= 7 ? (SIGNAL_CYCLE - t) : 0;
-  return t < 7 ? (7 - t) : 0;
-}
 
 /**
  * A03 / P05-P06: Free-pelvis 11-node articulated Verlet ragdoll body:
@@ -379,7 +381,7 @@ function stepVerletBody(vb, a, dt, ground, cars, obstacles, track) {
 
   // Sync free pelvis particle back into agent world root (clamping sudden jumps)
   const dpX = P[0] - a.x, dpZ = P[2] - a.z;
-  const dpLen = Math.hypot(dpX, dpZ);
+  const dpLen = hypot2(dpX, dpZ);
   if (dpLen < 2.5) {
     a.x = P[0];
     a.y = Math.max(a.gy, P[1] - 0.06);
@@ -389,7 +391,7 @@ function stepVerletBody(vb, a, dt, ground, cars, obstacles, track) {
     a.vz = (P[2] - O[2]) / stepDt;
   }
   const spX = P[3] - P[0], spZ = P[5] - P[2];
-  const spH = Math.hypot(spX, spZ);
+  const spH = hypot2(spX, spZ);
   if (spH > 0.14 && !a.airborne) {
     const ragYaw = Math.atan2(spX, spZ);
     let dyaw = ragYaw - a.downYaw;
@@ -455,10 +457,19 @@ export function createPedestrians(region, scene, opts = {}) {
   let extSignalTime = null;
   let lastRain = false;
   let lastFocusX = 0;
+  let lastCamFx = 0, lastCamFz = 0;
+  /** Someone the player is close to and looking at: a bus rider keeps waiting instead of vanishing. */
+  function watchedByPlayer(a, range = 45) {
+    const dx = a.x - lastFocusX, dz = a.z - lastFocusZ, d = hypot2(dx, dz);
+    if (d > range) return false;
+    if (d < 12) return true;
+    return (dx * lastCamFx + dz * lastCamFz) / d > -0.2;
+  }
   let lastFocusZ = 0;
   let lastCars = null;
   let currentTimePeriod = 'midday';
   let lastGameMinute = 720;
+  let lastEvalDay = 0;
   const _statsOut = { live: 0, drawn: 0, incapacitated: 0, timePeriod: 'midday', gameMinute: 720, encounters: 0 };
   const _crossSegs = [];
   const npcBubbles = opts.bubbles || createNpcBubbleSystem(scene);
@@ -473,11 +484,13 @@ export function createPedestrians(region, scene, opts = {}) {
   // A10: Pre-allocated 2-hop PanicField circular buffer (zero-alloc)
   const panicSources = [];
   for (let i = 0; i < MAX_PANIC_SOURCES; i++) {
-    panicSources.push({ active: false, x: 0, z: 0, intensity: 0, hop: 0, ttl: 0 });
+    panicSources.push({ active: false, x: 0, z: 0, intensity: 0, hop: 0, ttl: 0, radius: PANIC_RADIUS });
   }
   let panicCursor = 0;
-  function emitPanicPulse(x, z, intensity = 1.0, hop = 0, ttl = 4.5) {
-    if (hop > 1 || intensity < 0.2) return;
+  let sidewalkPanicCd = 0;
+  function emitPanicPulse(x, z, intensity = 1.0, hop = 0, ttl = 4.5, radius = PANIC_RADIUS) {
+    // a big bang carries through a crowd two people deep: everyone who runs makes the next ones run
+    if (hop > 2 || intensity < 0.2) return;
     const slot = panicSources[panicCursor];
     panicCursor = (panicCursor + 1) % MAX_PANIC_SOURCES;
     slot.active = true;
@@ -486,6 +499,7 @@ export function createPedestrians(region, scene, opts = {}) {
     slot.intensity = intensity;
     slot.hop = hop;
     slot.ttl = ttl;
+    slot.radius = radius;
   }
 
   // A10: Pre-allocated 120 s circular buffer of offending vehicles
@@ -548,6 +562,7 @@ export function createPedestrians(region, scene, opts = {}) {
     sit: 0, headYaw: 0, rain: 0, limp: 0, stagger: 0, startle: 0, crouch: 0, crawl: 0, tired: 0, alertness: 0,
     talk: 0, talkPhase: 0, phone: 0, umbrella: 0, coffee: 0, bag: 0,
     ragdoll: 0, ragdollSeed: 0, ragdollTime: 0, ragdollPitch: -Math.PI / 2, ragdollRoll: 0, verlet: null, idleTime: 0, look: null,
+    punch: 0, punchSide: -1, guard: 0,
   };
 
   function schedule(res, day) {
@@ -555,7 +570,27 @@ export function createPedestrians(region, scene, opts = {}) {
     if (!s || s.day !== day) { s = { day, acts: daySchedule(region, res, day), routes: [] }; schedules.set(res.id, s); }
     return s;
   }
+  // Who already went in (or rode off) ahead of their timetable, say after running from a scare:
+  // without this the next evaluate would put them back on the pavement where the clock says they
+  // should be, and they would come out of the door and walk the last stretch again.
+  const wentInside = new Map();
+  let wentInsideDay = -1;
+  function markInside(a) {
+    if (wentInsideDay !== lastEvalDay) { wentInside.clear(); wentInsideDay = lastEvalDay; }
+    wentInside.set(a.res.id, a.k);
+  }
+  function alreadyInside(id, day, k) {
+    if (wentInsideDay !== day) return false;
+    const kk = wentInside.get(id);
+    return kk !== undefined && k <= kk;
+  }
+
   function route(res, s, k) {
+    if (s.routes[k] === undefined && k > 0 && (s.acts[k].bus || s.acts[k].place === s.acts[k - 1].place)) {
+      // riding the bus, or going in through the door they stood at: no walk, they move on from where they stand
+      const pl = s.acts[k].place;
+      s.routes[k] = { pts: [{ x: pl.x, z: pl.z, cross: false, nodeId: -1 }], cum: [0], len: 0 };
+    }
     if (s.routes[k] === undefined) s.routes[k] = k > 0 ? walkRoute(region, s.acts[k - 1].place, s.acts[k].place, res.off) : null;
     return s.routes[k];
   }
@@ -584,6 +619,11 @@ export function createPedestrians(region, scene, opts = {}) {
     if (kind === 'panic' || kind === 'near_miss') { pool = BARKS.panic; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'flee') { pool = BARKS.panic; bubbleCat = 'flee'; bubbleMood = 'panic'; }
     else if (kind === 'annoyed') { pool = BARKS.annoyed; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'confront') { pool = BARKS.confront; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'cops') { pool = BARKS.cops; bubbleCat = 'call'; bubbleMood = 'call'; }
+    else if (kind === 'driver_angry') { pool = BARKS.driver_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'driver_scared') { pool = BARKS.driver_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
+    else if (kind === 'officer') { pool = BARKS.officer; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'call') { pool = BARKS.witness; bubbleCat = 'call'; bubbleMood = 'call'; }
@@ -622,7 +662,7 @@ export function createPedestrians(region, scene, opts = {}) {
     a.barkCooldown = (kind === 'panic' || kind === 'flee' || kind === 'hurt') ? 2.6 : 5.2;
 
     // C06: Compute distance to player BEFORE spawning bubble so distant NPCs never starve the 12-slot pool
-    const distToPlayer = Math.hypot(a.x - lastFocusX, a.z - lastFocusZ);
+    const distToPlayer = hypot2(a.x - lastFocusX, a.z - lastFocusZ);
     if (npcBubbles && (force || distToPlayer <= 28.0)) {
       npcBubbles.spawn({
         ownerId: a.res.id,
@@ -650,7 +690,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function startTwoWayConversation(a, b, topic = null) {
     if (!a || !b || a.gone || b.gone) return false;
     const midX = (a.x + b.x) * 0.5, midZ = (a.z + b.z) * 0.5;
-    if (Math.hypot(midX - lastFocusX, midZ - lastFocusZ) >= 22.0) return false;
+    if (hypot2(midX - lastFocusX, midZ - lastFocusZ) >= 22.0) return false;
     const seed = a.res.id * 3 + b.res.id + Math.floor(simTime * 0.25);
     const [lineA, lineB] = pickConversationPair(seed, topic);
     if (npcBubbles) {
@@ -688,7 +728,7 @@ export function createPedestrians(region, scene, opts = {}) {
     for (const id of signalNodes) {
       const n = roadNodes[id];
       if (!n) continue;
-      const d = Math.hypot(n.x - x, n.z - z);
+      const d = hypot2(n.x - x, n.z - z);
       if (d < bd) { bd = d; best = id; }
     }
     return best;
@@ -771,7 +811,7 @@ export function createPedestrians(region, scene, opts = {}) {
     // PROP-020: Couple lookFor to res.role
     const look = lookFor(lookSeed, res.role);
     const a = {
-      res, s, k, look,
+      res, s, k, look, _simAcc: 0,
       x: 0, z: 0, y: 0, yaw: 0, headYaw: 0, speed: 0,
       headTargetYaw: 0, headHoldT: 0, headLookCooldown: 1.5 + (res.id % 5) * 0.6,
       phase: (res.id * 1.7) % 6.28,
@@ -791,8 +831,10 @@ export function createPedestrians(region, scene, opts = {}) {
       pendingThreat: null,
       threatType: '',
       alertness: 0,
-      _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
+      _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, urgent: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
       startleT: 0, evadeT: 0, evadeVx: 0, evadeVz: 0,
+      shoveCount: 0, shoveDecay: 0, shoveX: 0, shoveZ: 0, confrontT: 0, shoveBackCd: 0, copCallT: 0, officer: false, officerT: 0, officerLostT: 0, grabCd: 0,
+      fightT: 0, punchT: 0, punchSide: -1, beatAfterKo: 0, grudgeT: 0, sideStepT: 0,
       panic: 0, dodge: 0, wait: 0, rainPose: 0, umbrellaBlend: 0,
       witnessState: '', witnessTarget: null, witnessT: 0, witnessCooldown: 0,
       witnessCallElapsed: 0, witnessCallSent: false,
@@ -819,6 +861,7 @@ export function createPedestrians(region, scene, opts = {}) {
       crawlGoalX: 0, crawlGoalZ: 0, crawlGoalT: 0, hasCrawlGoal: false,
       emsDispatched: false,
       sitting: false,
+      busWait: false,
       ragdollActive: false,
       rainShelterTried: false,
       panicHopEmitted: false,
@@ -851,11 +894,13 @@ export function createPedestrians(region, scene, opts = {}) {
 
   /** Every so often: who should be out near the player now, and who is gone. */
   function evaluate(px, pz, minute, camFx, camFz) {
-    if (!candAt || Math.hypot(px - candAt.x, pz - candAt.z) > 60) {
-      candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => Math.hypot(p.home.x - px, p.home.z - pz) - Math.hypot(q.home.x - px, q.home.z - pz));
+    lastCamFx = camFx || 0; lastCamFz = camFz || 0;
+    if (!candAt || hypot2(px - candAt.x, pz - candAt.z) > 60) {
+      candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => hypot2(p.home.x - px, p.home.z - pz) - hypot2(q.home.x - px, q.home.z - pz));
       candAt = { x: px, z: pz };
     }
     const day = Math.floor(minute / DAY), m = minute - day * DAY;
+    lastEvalDay = day;
     let budget = filled ? 120 : 3000;
     for (const res of candidates) {
       if (live.has(res.id)) continue;
@@ -886,12 +931,13 @@ export function createPedestrians(region, scene, opts = {}) {
       const s = schedule(res, day);
       const st = stateAt(s.acts, m);
       if (st.k === 0 || st.walked === Infinity) continue;
+      if (alreadyInside(res.id, day, st.k)) continue;
       const from = s.acts[st.k - 1].place, to = s.acts[st.k].place;
       if (distToSeg(px, pz, from.x, from.z, to.x, to.z) > LIVE + 60) continue;
       if (s.routes[st.k] === undefined) budget -= 2;
       const a = spawn(res, s, st.k, st.walked, rec);
       if (!a) continue;
-      const d = Math.hypot(a.x - px, a.z - pz);
+      const d = hypot2(a.x - px, a.z - pz);
       if (d > LIVE) { releaseSeat(a); continue; }
       const justOut = a.mode === 'walk' && a.dist < 1.2 && from && from.kind === 'door';
       const inFront = ((a.x - px) * camFx + (a.z - pz) * camFz) > -10;
@@ -920,7 +966,7 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     for (const [id, a] of live) {
       const dx = a.x - px, dz = a.z - pz;
-      const dist = Math.hypot(dx, dz);
+      const dist = hypot2(dx, dz);
       const camDot = dist > 0.01 ? ((dx * camFx + dz * camFz) / dist) : 1;
       if (isProneImmobile(a.state)) {
         // A08: Extend scene persistence while EMS is dispatched (180 s fallback when far away)
@@ -952,8 +998,8 @@ export function createPedestrians(region, scene, opts = {}) {
     if (!cars) return false;
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
-      const dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz);
-      const v = Math.hypot(c.vx, c.vz);
+      const dx = x - c.x, dz = z - c.z, d = hypot2(dx, dz);
+      const v = hypot2(c.vx, c.vz);
       if (d < 5.0 && v > 0.5) return true;
       if (d > 24 || v < 2) continue;
       if ((dx * c.vx + dz * c.vz) / (d * v) > 0.52) return true;
@@ -982,7 +1028,7 @@ export function createPedestrians(region, scene, opts = {}) {
     const carPhase = signalPhase(nodeId, sigTime, -cdz, cdx);
     if (carPhase !== 'red') return true;
     // PROP-024: Pre-crossing clearance margin across full crossing width
-    const crossWidth = totalWidthOverride > 0 ? totalWidthOverride : Math.hypot(cdx, cdz);
+    const crossWidth = totalWidthOverride > 0 ? totalWidthOverride : hypot2(cdx, cdz);
     const remRed = remainingRedSec(nodeId, sigTime, -cdz, cdx);
     const needed = crossWidth / (Math.max(0.55, pedSpeed) * 1.35) + 1.5;
     return remRed < needed;
@@ -1004,7 +1050,7 @@ export function createPedestrians(region, scene, opts = {}) {
    */
   function hasLineOfSight(x0, z0, x1, z1) {
     const sdx = x1 - x0, sdz = z1 - z0;
-    const segLen = Math.hypot(sdx, sdz);
+    const segLen = hypot2(sdx, sdz);
     if (segLen < 1.2) return true;
     const steps = segLen > 12 ? 3 : 1;
     const pad = 0.08;
@@ -1137,11 +1183,11 @@ export function createPedestrians(region, scene, opts = {}) {
     const hzM = ground.getGroundInfo(prevX, prevZ - WATER_GRAD_EPS).height;
     let nx = hxP - hxM;
     let nz = hzP - hzM;
-    let nl = Math.hypot(nx, nz);
+    let nl = hypot2(nx, nz);
     if (nl > 1e-4) {
       nx /= nl; nz /= nl;
     } else {
-      const rx = prevX - candX, rz = prevZ - candZ, rl = Math.hypot(rx, rz) || 1;
+      const rx = prevX - candX, rz = prevZ - candZ, rl = hypot2(rx, rz) || 1;
       nx = rx / rl; nz = rz / rl;
     }
     let t1x = -nz, t1z = nx;
@@ -1149,7 +1195,7 @@ export function createPedestrians(region, scene, opts = {}) {
     const sign = Math.abs(dotT) > 0.1 ? (dotT >= 0 ? 1 : -1) : (a.res.id % 2 ? 1 : -1);
     const tangX = t1x * sign;
     const tangZ = t1z * sign;
-    const dist = Math.max(0.05, stepDist || Math.hypot(candX - prevX, candZ - prevZ));
+    const dist = Math.max(0.05, stepDist || hypot2(candX - prevX, candZ - prevZ));
     let outX = prevX + tangX * dist;
     let outZ = prevZ + tangZ * dist;
     const giTang = ground.getGroundInfo(outX, outZ);
@@ -1219,6 +1265,7 @@ export function createPedestrians(region, scene, opts = {}) {
     th.panicDur = panicDur;
     th.fleeDur = fleeDur;
     th.isDodge = !!isDodge;
+    th.urgent = false;
     th.witnessAction = witnessAction || '';
     th.witnessTarget = witnessTarget || null;
     th.witnessDur = witnessDur || 0;
@@ -1266,7 +1313,8 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     if (th.isDodge && a.down <= 0 && a.evadeT <= 0) {
-      a.startleT = a.startleT > 0 ? Math.min(a.startleT, 0.06) : (0.12 + (a.res.id % 4) * 0.02);
+      // a car about to hit them gets a reflex jump, not a long freeze first
+      a.startleT = th.urgent ? 0.03 : (a.startleT > 0 ? Math.min(a.startleT, 0.06) : (0.12 + (a.res.id % 4) * 0.02));
       a.evadeT = 0.45 + (a.res.id % 5) * 0.05;
       a.evadeVx = th.dodgeVx;
       a.evadeVz = th.dodgeVz;
@@ -1291,8 +1339,100 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   /** PROP-011: Apply 3-tier speed-proportional vehicle impact + impact-vector prone/supine/lateral pose. */
+  let meleeCallCd = 0;
+  /** A punch from the player lands on a. Returns what happened, for the wanted level. */
+  function applyMeleeHit(a, fx, fz, dmg, heavy, px, pz) {
+    breakSocial(a);
+    releaseSeat(a);
+    a._threat.active = false;
+    a.pendingThreat = null;
+    a.witnessState = ''; a.witnessTarget = null;
+    a.startleT = 0; a.evadeT = 0; a.dodge = 0;
+    a.restLeft = true;
+    a.hitCooldown = 0.2;
+    a.hitStamp = (a.hitStamp || 0) + 1;
+    a.lastHitByPlayer = true;
+    a.phoneT = 0;
+    const wasOut = isProneImmobile(a.state);
+    const wasDown = wasOut || a.down > 0;
+    const faceDot = -Math.sin(a.yaw) * fx - Math.cos(a.yaw) * fz; // > 0: hit from behind
+    a.downYaw = Math.atan2(fx, fz);
+    a.targetPitch = faceDot > 0 ? Math.PI / 2 : -Math.PI / 2;
+    a.targetRoll = 0;
+    if (wasOut) {
+      // kicking someone who is already out cold: a few of these and they do not get up again
+      a.beatAfterKo = (a.beatAfterKo || 0) + 1;
+      if (a.beatAfterKo >= 4 && a.state !== 'deceased' && a.state !== 'dead') {
+        a.state = 'deceased';
+        saveResidentHealth(a, true);
+        emitPanicPulse(a.x, a.z, 1.0, 0, 5.5);
+        return { ko: true, killed: true };
+      }
+      return { ko: true, killed: false };
+    }
+    a.hp = Math.max(0, a.hp - dmg * (wasDown ? 1.3 : 1));
+    if (a.hp <= 0) {
+      a.state = 'unconscious';
+      saveResidentHealth(a, false);
+      a.down = Infinity;
+      a.staggerT = 0; a.fallTime = 0; a.incapTime = 0;
+      a.vx = fx * 2.0; a.vz = fz * 2.0; a.vy = 1.6;
+      a.y = Math.max(a.y, a.gy + 0.08);
+      a.airborne = true;
+      a.spinVel = 0; a.tumblePitchVel = (faceDot > 0 ? 1 : -1) * 4.5; a.tumbleRollVel = 0;
+      a.panic = 0; a.fightT = 0; a.confrontT = 0; a.fleeT = 0; a.grudgeT = 0;
+      emitBark(a, 'hurt', false);
+      return { ko: true, killed: false };
+    }
+    if (heavy || a.hp < 30 || wasDown) {
+      // knocked off their feet, back up in a couple of seconds
+      a.state = 'stagger';
+      a.staggerT = 0;
+      a.fallTime = 0;
+      a.down = 2.2 + (heavy ? 0.6 : 0);
+      a.vx = fx * 2.6; a.vz = fz * 2.6; a.vy = 1.5;
+      a.y = Math.max(a.y, a.gy + 0.06);
+      a.airborne = true;
+      a.spinVel = (a.res.id % 2 ? 1 : -1) * 1.2;
+      a.tumblePitchVel = (faceDot > 0 ? 1 : -1) * 3.4;
+      a.tumbleRollVel = 0;
+    } else {
+      a.state = 'stagger';
+      a.staggerT = 0.45;
+      a.vx = fx * 2.0; a.vz = fz * 2.0;
+    }
+    emitBark(a, 'hurt', false);
+    if (a.officer) {
+      // an officer who is hit keeps after the player and makes the arrest
+      a.officerT = Math.max(a.officerT, 40);
+      a.officerLostT = 0;
+      return { ko: false, killed: false };
+    }
+    const temper = a.res.personality ? a.res.personality.temper : 0.5;
+    const courage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
+    if (a.fightT > 0 || (temper > 0.55 && courage > 0.5 && a.hp > 45)) {
+      // a hothead fights back
+      a.fightT = Math.max(a.fightT, 10);
+      a.confrontT = Math.max(a.confrontT, 10);
+      a.grudgeT = 25;
+      a.shoveBackCd = Math.max(a.shoveBackCd, a.down > 0 ? a.down + 0.4 : 0.6);
+      a.panic = 0; a.fleeT = 0;
+      if (a.down <= 0) emitBark(a, 'confront', true);
+    } else {
+      // anyone else runs, and calls the police once out of reach
+      a.fightT = 0; a.confrontT = 0;
+      a.panic = Math.max(a.panic, 6);
+      a.fleeX = px; a.fleeZ = pz;
+      a.fleeT = Math.max(a.fleeT, 6);
+      a.shoveX = px; a.shoveZ = pz;
+      if (a.copCallT <= 0 && meleeCallCd <= 0) { a.copCallT = 4 + (a.res.id % 5) * 0.4; meleeCallCd = 12; }
+      emitBark(a, 'flee', true);
+    }
+    return { ko: false, killed: false };
+  }
+
   function applyCarImpact(a, c, dx, dz, v) {
-    const dl = Math.hypot(dx, dz) || 1;
+    const dl = hypot2(dx, dz) || 1;
     const sideSign = a.res.id % 2 ? 1 : -1;
     breakSocial(a);
     releaseSeat(a);
@@ -1309,7 +1449,7 @@ export function createPedestrians(region, scene, opts = {}) {
     a.downYaw = Math.atan2(c.vx, c.vz);
 
     // PROP-011: Impact-vector resting orientation (prone / supine / lateral)
-    const spd = Math.hypot(c.vx, c.vz) || 1;
+    const spd = hypot2(c.vx, c.vz) || 1;
     const dot = (-Math.sin(a.yaw) * c.vx - Math.cos(a.yaw) * c.vz) / spd;
     if (dot > 0.25) {
       a.targetPitch = Math.PI / 2; // hit from behind -> face-down (prone)
@@ -1323,22 +1463,23 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     const clampHoriz = (vx, vz, maxSpd) => {
-      const s = Math.hypot(vx, vz);
+      const s = hypot2(vx, vz);
       if (s > maxSpd) { const k = maxSpd / s; return [vx * k, vz * k]; }
       return [vx, vz];
     };
 
-    const dmg = v > 10.5
-      ? Math.round(65 + (v - 10.5) * 6.5)
+    // GTA-like: around 40 km/h they go down and get back up hurt, from ~55 km/h they stay down
+    const dmg = v > 15
+      ? Math.round(65 + (v - 15) * 6.5)
       : v > 4.5
-        ? Math.round(25 + (v - 4.5) * 6.5)
+        ? Math.round(25 + (v - 4.5) * 3.4)
         : Math.round(10 + Math.max(0, v - 1.8) * 4.0);
 
     a.hp = Math.max(0, a.hp - dmg);
 
     if (dmg >= 65 || a.hp <= 0 || (a.down > 0 && v > 8.0)) {
       a.hp = 0;
-      a.state = (v > 13.5 || dmg >= 85) ? 'deceased' : 'unconscious';
+      a.state = (v > 18 || dmg >= 85) ? 'deceased' : 'unconscious';
       saveResidentHealth(a, a.state === 'deceased');
       a.down = Infinity;
       a.staggerT = 0;
@@ -1481,9 +1622,11 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     // PROP-015: Orthogonal horn dodge (supports both env.horn and direct notifyHorn stimulus)
-    const hornSrc = activeHorn.active ? activeHorn : (env && env.horn ? env.horn : null);
+    // a siren coming down the street clears people off the asphalt the same way a horn does
+    const hornSrc = activeHorn.active ? activeHorn
+      : (env && env.horn ? env.horn : (env && env.siren && a.onRoad ? env.siren : null));
     if (hornSrc) {
-      const hdx = hornSrc.x - a.x, hdz = hornSrc.z - a.z, hd = Math.hypot(hdx, hdz);
+      const hdx = hornSrc.x - a.x, hdz = hornSrc.z - a.z, hd = hypot2(hdx, hdz);
       if (hd < 22 && hd > 0.05) {
         const ang = Math.atan2(-hdx, -hdz) - a.yaw;
         wantHead = Math.max(-0.9, Math.min(0.9, Math.atan2(Math.sin(ang), Math.cos(ang))));
@@ -1494,7 +1637,7 @@ export function createPedestrians(region, scene, opts = {}) {
           // Determine vehicle forward vector (fx, fz) -> lateral normal (-fz, fx)
           let fx = 0, fz = 0;
           if (Number.isFinite(hornSrc.fx) && Number.isFinite(hornSrc.fz)) {
-            const fl = Math.hypot(hornSrc.fx, hornSrc.fz) || 1;
+            const fl = hypot2(hornSrc.fx, hornSrc.fz) || 1;
             fx = hornSrc.fx / fl; fz = hornSrc.fz / fl;
           } else if (Number.isFinite(hornSrc.heading)) {
             fx = -Math.sin(hornSrc.heading); fz = -Math.cos(hornSrc.heading);
@@ -1526,7 +1669,7 @@ export function createPedestrians(region, scene, opts = {}) {
     // Crash (auditory, 360° within 26 m) + A10 2-hop PanicField cascade
     const courage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
     if (env && env.crash) {
-      const cdx = env.crash.x - a.x, cdz = env.crash.z - a.z, cd = Math.hypot(cdx, cdz);
+      const cdx = env.crash.x - a.x, cdz = env.crash.z - a.z, cd = hypot2(cdx, cdz);
       if (cd < 26) {
         const ang = Math.atan2(-cdx, -cdz) - a.yaw;
         wantHead = Math.max(-0.9, Math.min(0.9, Math.atan2(Math.sin(ang), Math.cos(ang))));
@@ -1550,19 +1693,22 @@ export function createPedestrians(region, scene, opts = {}) {
         if (!ps.active || ps.ttl <= 0) continue;
         const pdx = ps.x - a.x, pdz = ps.z - a.z;
         const pd2 = pdx * pdx + pdz * pdz;
-        if (pd2 > PANIC_RADIUS * PANIC_RADIUS || pd2 < 0.04) continue;
+        const pr = ps.radius || PANIC_RADIUS;
+        if (pd2 > pr * pr || pd2 < 0.04) continue;
         const pd = Math.sqrt(pd2);
-        const effInt = ps.intensity * (1 - pd / PANIC_RADIUS);
+        const effInt = ps.intensity * (1 - pd / pr);
         if (effInt < 0.15) continue;
         const ang = Math.atan2(-pdx, -pdz) - a.yaw;
         wantHead = Math.max(-0.9, Math.min(0.9, Math.atan2(Math.sin(ang), Math.cos(ang))));
         urgentHead = true;
-        if (courage < 0.45 || (courage < 0.65 && effInt > 0.5)) {
+        // close to a blast even the brave run; further out it depends on nerve
+        if (courage < 0.45 || (courage < 0.65 && effInt > 0.5) || effInt > 0.7) {
           const waveDelay = Math.max(baseLatency, pd / 28);
-          queueThreat(a, 'panic_field', ps.x, ps.z, waveDelay, 0, 0, 3.8 * effInt + 1.5, 2.8, false);
-          if (ps.hop === 0 && !a.panicHopEmitted) {
+          queueThreat(a, 'panic_field', ps.x, ps.z, waveDelay, 0, 0, 3.8 * effInt + 1.5 + (ps.hop === 0 && pr > PANIC_RADIUS ? 3 : 0), 2.8, false);
+          if (!a.panicHopEmitted) {
             a.panicHopEmitted = true;
-            emitPanicPulse(a.x, a.z, ps.intensity * PANIC_ATTENUATION, 1, 3.2);
+            emitPanicPulse(a.x, a.z, ps.intensity * PANIC_ATTENUATION, ps.hop + 1, 3.2);
+            if (effInt > 0.4) emitBark(a, 'panic');
           }
           break;
         } else if (courage < 0.72 && !a.witnessState) {
@@ -1574,12 +1720,13 @@ export function createPedestrians(region, scene, opts = {}) {
     }
 
     if (walker && a.down <= 0) {
-      const wdx = walker.x - a.x, wdz = walker.z - a.z, wd = Math.hypot(wdx, wdz);
+      const wdx = walker.x - a.x, wdz = walker.z - a.z, wd = hypot2(wdx, wdz);
       if (wd < 3.6 && wd > 0.05) {
         const ang = Math.atan2(-wdx, -wdz) - a.yaw;
         const rel = Math.atan2(Math.sin(ang), Math.cos(ang));
         if (Math.abs(rel) < 1.25 && !urgentHead) wantHead = Math.max(-0.85, Math.min(0.85, rel * 0.85));
-        if (wd < 1.45 && a.mode === 'walk' && !a.chatPartner) {
+        if (wd < 1.45 && a.mode === 'walk' && !a.chatPartner && a.confrontT <= 0) {
+          // personal space (not for someone squaring up to the player, who means to get close)
           const inv = 1 / wd;
           a.x -= wdx * inv * 0.04;
           a.z -= wdz * inv * 0.04;
@@ -1589,7 +1736,7 @@ export function createPedestrians(region, scene, opts = {}) {
 
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i];
-      const v = Math.hypot(c.vx, c.vz);
+      const v = hypot2(c.vx, c.vz);
       const maxReach = 18 + v * stepDt;
       const dxRaw = a.x - c.x, dzRaw = a.z - c.z;
       if (Math.abs(dxRaw) > maxReach || Math.abs(dzRaw) > maxReach) continue;
@@ -1615,7 +1762,7 @@ export function createPedestrians(region, scene, opts = {}) {
         continue;
       }
 
-      const dist = Math.hypot(dxRaw, dzRaw);
+      const dist = hypot2(dxRaw, dzRaw);
       if (dist < 0.05) continue;
 
       // PROP-013 & PROP-021: Vision gated by alertness-widened FOV + 2D building OBB line-of-sight
@@ -1639,7 +1786,7 @@ export function createPedestrians(region, scene, opts = {}) {
         const approach = (dxRaw * c.vx + dzRaw * c.vz) / (dist * v);
         if (approach > 0.30 || (!a.onRoad && dist < (isOffender ? 9.5 : 6.5))) {
           const tProj = Math.max(0, (dxRaw * c.vx + dzRaw * c.vz) / (v * v));
-          const missProj = Math.hypot(dxRaw - c.vx * tProj, dzRaw - c.vz * tProj);
+          const missProj = hypot2(dxRaw - c.vx * tProj, dzRaw - c.vz * tProj);
           if (missProj < c.hw + (isOffender ? 4.2 : 2.8) || (!a.onRoad && dist < (isOffender ? 8.0 : 5.5))) {
             queueThreat(a, 'car', c.x, c.z, isOffender ? baseLatency * 0.65 : baseLatency, 0, 0, 4.0, isOffender ? 3.2 : 2.2, false);
           }
@@ -1654,23 +1801,31 @@ export function createPedestrians(region, scene, opts = {}) {
       if (v < 4 || a.dodge > 0 || a.down > 0) continue;
       const t = (dxRaw * c.vx + dzRaw * c.vz) / (v * v);
       if (t < 0 || t > 1.5) continue;
-      const cx = dxRaw - c.vx * t, cz = dzRaw - c.vz * t, miss = Math.hypot(cx, cz);
+      const cx = dxRaw - c.vx * t, cz = dzRaw - c.vz * t, miss = hypot2(cx, cz);
       if (miss > c.hw + 1.45) continue;
       const sx = -c.vz / v, sz = c.vx / v;
       const prefSide = cx * sx + cz * sz >= 0 ? 1 : -1;
       // PROP-017: Bilateral clearance probe so dodge never leaps straight into walls or water
       const safeSide = pickSafeDodgeSide(a, sx, sz, prefSide);
+      // under a second from impact: a reflex dive, shorter reaction and a faster leap
+      const urgent = t < 1.0;
+      const leap = urgent ? 6.2 : 4.8;
       let dvx, dvz;
       if (safeSide !== 0) {
-        dvx = sx * safeSide * 4.8;
-        dvz = sz * safeSide * 4.8;
+        dvx = sx * safeSide * leap;
+        dvz = sz * safeSide * leap;
       } else {
         // Both lateral sides blocked: retreat diagonally away from car
         const awayX = dxRaw / dist, awayZ = dzRaw / dist;
         dvx = (awayX * 0.8 + sx * prefSide * 0.4) * 4.2;
         dvz = (awayZ * 0.8 + sz * prefSide * 0.4) * 4.2;
       }
-      queueThreat(a, 'car_dodge', c.x, c.z, baseLatency, dvx, dvz, 5.0, 2.0, true);
+      const lat = urgent ? Math.min(baseLatency, 0.06 + t * 0.06) : baseLatency;
+      queueThreat(a, 'car_dodge', c.x, c.z, lat, dvx, dvz, 5.0, 2.0, true);
+      if (urgent && a._threat.active && a._threat.isDodge) {
+        a._threat.urgent = true;
+        a.reactDelay = Math.min(a.reactDelay, lat);
+      }
     }
 
     const clampedHead = Math.max(-MAX_HEAD_YAW, Math.min(MAX_HEAD_YAW, wantHead));
@@ -1684,7 +1839,7 @@ export function createPedestrians(region, scene, opts = {}) {
    */
   function computeEscapeDir(a, cars, out) {
     let rx = a.x - a.fleeX, rz = a.z - a.fleeZ;
-    let rl = Math.hypot(rx, rz);
+    let rl = hypot2(rx, rz);
     if (rl > 0.01) { rx /= rl; rz /= rl; }
     else { rx = -Math.sin(a.yaw); rz = -Math.cos(a.yaw); }
 
@@ -1814,7 +1969,7 @@ export function createPedestrians(region, scene, opts = {}) {
       }
     }
     if (sx === 0 && sz === 0) { _steerOut[0] = tx; _steerOut[1] = tz; return _steerOut; }
-    const rx = tx + sx, rz = tz + sz, rl = Math.hypot(rx, rz) || 1;
+    const rx = tx + sx, rz = tz + sz, rl = hypot2(rx, rz) || 1;
     _steerOut[0] = rx / rl; _steerOut[1] = rz / rl;
     return _steerOut;
   }
@@ -1827,7 +1982,7 @@ export function createPedestrians(region, scene, opts = {}) {
   function findSidewalkGoal(a, out) {
     if (a.hasCrawlGoal && a.crawlGoalT > 0) {
       const dx = a.crawlGoalX - a.x, dz = a.crawlGoalZ - a.z;
-      const d = Math.hypot(dx, dz);
+      const d = hypot2(dx, dz);
       if (d > 0.45) {
         out[0] = dx / d; out[1] = dz / d;
         return true;
@@ -1928,6 +2083,36 @@ export function createPedestrians(region, scene, opts = {}) {
     a.phoneCooldown = Math.max(0, a.phoneCooldown - dt);
     a.witnessCooldown = Math.max(0, a.witnessCooldown - dt);
     a.barkCooldown = Math.max(0, a.barkCooldown - dt);
+    // pushed around on foot: the grudge fades after a while, and a scared victim finishes the call
+    a.shoveDecay = Math.max(0, a.shoveDecay - dt);
+    if (a.shoveDecay <= 0) a.shoveCount = 0;
+    a.punchT = Math.max(0, a.punchT - dt);
+    if (a.fightT > 0) { a.fightT -= dt; if (a.confrontT <= 0 || a.down > 0 || a.panic > 0) a.fightT = 0; }
+    if (a.grudgeT > 0) {
+      // knocked down mid-fight: back on their feet, they come at the player again, or give up if hurt
+      a.grudgeT -= dt;
+      if (a.fightT <= 0 && a.down <= 0 && a.staggerT <= 0 && !isProneImmobile(a.state) && a.panic <= 0 && walker) {
+        const gd = hypot2(walker.x - a.x, walker.z - a.z);
+        if (a.hp > 50 && a.state === 'normal' && gd < 10) {
+          a.fightT = 8; a.confrontT = 8; a.shoveBackCd = 0.5;
+          emitBark(a, 'confront', true);
+        } else if (a.hp <= 50 || a.state !== 'normal') {
+          a.grudgeT = 0;
+          a.panic = Math.max(a.panic, 4); a.fleeX = walker.x; a.fleeZ = walker.z; a.fleeT = Math.max(a.fleeT, 5);
+          a.shoveX = walker.x; a.shoveZ = walker.z;
+          if (a.copCallT <= 0) a.copCallT = 4;
+        }
+        if (gd >= 10) a.grudgeT = 0;
+      }
+    }
+    if (a.copCallT > 0) {
+      a.copCallT -= dt;
+      a.phoneT = Math.max(a.phoneT || 0, 0.5);
+      if (a.copCallT <= 0 && a.down <= 0 && !isProneImmobile(a.state)) {
+        events.push({ type: 'assault_call', x: a.shoveX, z: a.shoveZ, callerId: a.res.id });
+        emitBark(a, 'cops', true);
+      }
+    }
     a.alertness = Math.max(0, a.alertness - dt * 0.12);
     a.doorStepT = Math.max(0, a.doorStepT - dt);
     if (a.doorStepT <= 0) a.exitBuildingId = null;
@@ -1945,6 +2130,51 @@ export function createPedestrians(region, scene, opts = {}) {
       a.persistentPair = false;
     }
     if (a.standBlend > 0) a.standBlend = Math.max(0, a.standBlend - dt / 0.45);
+
+    // A police officer out of a cruiser runs the player down and makes the arrest; nothing else
+    // (gunfire, a shove, a crowd panicking) makes them run away.
+    if (a.officer && a.down <= 0 && !isProneImmobile(a.state) && a.fadeDir >= 0 && a.hp > 0) {
+      if (a.fadeDir > 0) { a.fade = Math.min(1, a.fade + dt / (a.fadeDur || DOOR_FADE_SEC)); if (a.fade >= 1) a.fadeDir = 0; }
+      a.panic = 0; a.fleeT = 0; a.confrontT = 0; a._threat.active = false; a.evadeT = 0;
+      a.officerT -= dt;
+      a.officerLostT = walker ? 0 : a.officerLostT + dt;
+      const odx = walker ? walker.x - a.x : 0, odz = walker ? walker.z - a.z : 0, od = hypot2(odx, odz);
+      if (a.officerT <= 0 || a.officerLostT > 3 || (walker && od > 70)) {
+        // gives up and goes back to the car
+        a.officer = false; a.fadeDir = -1; a.fadeDur = 0.6;
+        return;
+      }
+      a.grabCd = Math.max(0, a.grabCd - dt);
+      if (walker && od > 1e-3) {
+        let dy = Math.atan2(-odx, -odz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        a.yaw += dy * Math.min(1, dt * 10);
+        a.headTargetYaw = 0; a.headHoldT = 0.3;
+        if (od > 0.95) {
+          const step = Math.min(od - 0.85, OFFICER_RUN * dt);
+          const ux = odx / od, uz = odz / od;
+          const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
+          a.x = cRes.x; a.z = cRes.z;
+          a.speed = OFFICER_RUN;
+          a.phase += dt * 9;
+          if (a.grabCd <= 0 && od < 12) { a.grabCd = 3.5; emitBark(a, 'officer', true); }
+        }
+        if (od <= 1.3) {
+          if (od <= 0.95) a.speed = 0;
+          if (a.grabCd <= 0 || a.grabCd > 0.5) {
+            a.grabCd = 0.5;
+            events.push({ type: 'officer_grab', x: a.x, z: a.z, attackerId: a.res.id });
+          }
+        }
+      } else {
+        a.speed = Math.max(0, a.speed - dt * 6);
+      }
+      settle(a);
+      const oGi = ground.getGroundInfo(a.x, a.z);
+      a.gy = Math.max(WATER_DRY_FLOOR, oGi.height);
+      a.y = a.gy;
+      a.onRoad = oGi.surface === 'asphalt';
+      return;
+    }
 
     if (a._threat.active) {
       a.reactDelay -= dt;
@@ -1987,7 +2217,7 @@ export function createPedestrians(region, scene, opts = {}) {
           a.pendingReplyText = null;
           a.pendingReplyT = 0;
           a.pendingReplyFrom = null;
-          if (npcBubbles && Math.hypot(a.x - lastFocusX, a.z - lastFocusZ) <= 26.0) {
+          if (npcBubbles && hypot2(a.x - lastFocusX, a.z - lastFocusZ) <= 26.0) {
             npcBubbles.spawn({
               ownerId: a.res.id,
               agent: a,
@@ -2218,10 +2448,10 @@ export function createPedestrians(region, scene, opts = {}) {
       if (cars && cars.length) {
         for (let i = 0; i < cars.length; i++) {
           const c = cars[i];
-          const maxReach = 7 + Math.hypot(c.vx, c.vz) * dt;
+          const maxReach = 7 + hypot2(c.vx, c.vz) * dt;
           if (Math.abs(a.x - c.x) > maxReach || Math.abs(a.z - c.z) > maxReach) continue;
           if (sweptCarHit(a, c, dt, _hitScratch)) {
-            const v = Math.hypot(c.vx, c.vz);
+            const v = hypot2(c.vx, c.vz);
             // A05 / P08-P09: Continuous crush damage on downed & unconscious pedestrians at any speed > 0.15 m/s
             if (v > 0.15 && a.state !== 'dead' && a.state !== 'deceased') {
               applyVehicleCrush(a, c, dt, v, _hitScratch);
@@ -2233,7 +2463,7 @@ export function createPedestrians(region, scene, opts = {}) {
             if (!isProneImmobile(a.state) && v > 2.2 && a.hitCooldown <= 0) {
               applyCarImpact(a, c, _hitScratch.dx, _hitScratch.dz, v);
             } else if (v > 0.6) {
-              const dl = Math.hypot(_hitScratch.dx, _hitScratch.dz) || 1;
+              const dl = hypot2(_hitScratch.dx, _hitScratch.dz) || 1;
               a.vx = c.vx * 0.55 + (_hitScratch.dx / dl) * Math.min(2.8, 0.6 + v * 0.12);
               a.vz = c.vz * 0.55 + (_hitScratch.dz / dl) * Math.min(2.8, 0.6 + v * 0.12);
               a.hitStamp = (a.hitStamp || 0) + 1;
@@ -2250,9 +2480,9 @@ export function createPedestrians(region, scene, opts = {}) {
       }
       if (settle(a)) {
         const bx = a.x - ox, bz = a.z - oz;
-        if (Math.hypot(bx, bz) > 1e-4) {
+        if (hypot2(bx, bz) > 1e-4) {
           // PROP-008: Secondary wall impact damage
-          const wallSpd = Math.hypot(a.vx, a.vz);
+          const wallSpd = hypot2(a.vx, a.vz);
           if (wallSpd > 6.5) {
             const secDmg = Math.round((wallSpd - 6.5) * 4.5);
             a.hp = Math.max(0, a.hp - secDmg);
@@ -2324,11 +2554,11 @@ export function createPedestrians(region, scene, opts = {}) {
       a.vx *= damp; a.vz *= damp;
       const sPrevX = a.x, sPrevZ = a.z;
       const sCandX = sPrevX + a.vx * dt, sCandZ = sPrevZ + a.vz * dt;
-      const sSpd = Math.hypot(a.vx, a.vz);
+      const sSpd = hypot2(a.vx, a.vz);
       const sRes = constrainShoreline(a, sPrevX, sPrevZ, sCandX, sCandZ, sSpd > 0.01 ? a.vx / sSpd : 0, sSpd > 0.01 ? a.vz / sSpd : 0, sSpd * dt);
       a.x = sRes.x; a.z = sRes.z;
       if (sRes.blocked) { a.vx = sRes.tangX * sSpd * 0.7; a.vz = sRes.tangZ * sSpd * 0.7; }
-      a.speed = Math.hypot(a.vx, a.vz);
+      a.speed = hypot2(a.vx, a.vz);
       a.phase += dt * a.speed * 3.5;
       settle(a);
       const sGi = ground.getGroundInfo(a.x, a.z);
@@ -2360,7 +2590,7 @@ export function createPedestrians(region, scene, opts = {}) {
       a.vz += (a.evadeVz - a.vz) * accelAlpha;
       const dPrevX = a.x, dPrevZ = a.z;
       const dCandX = dPrevX + a.vx * dt, dCandZ = dPrevZ + a.vz * dt;
-      const dSpd = Math.hypot(a.vx, a.vz);
+      const dSpd = hypot2(a.vx, a.vz);
       if (dSpd > 0.1) {
         const dRes = constrainShoreline(a, dPrevX, dPrevZ, dCandX, dCandZ, a.vx / dSpd, a.vz / dSpd, dSpd * dt);
         a.x = dRes.x; a.z = dRes.z;
@@ -2387,6 +2617,74 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     a.dodge = 0;
 
+    // Squaring up to the player after being shoved twice: walk up, shove back, give up if they leave
+    if (a.confrontT > 0) {
+      a.confrontT -= dt;
+      a.shoveBackCd = Math.max(0, a.shoveBackCd - dt);
+      // A driver whose car the player hit argues with the player's car when the player is still in it
+      const carTgt = !walker && a.isDriver && env && env.playerPos && Number.isFinite(env.playerPos.x) ? env.playerPos : null;
+      const tgt = walker || carTgt;
+      const reach = carTgt ? 2.6 : 1.05;
+      const cdx = tgt ? tgt.x - a.x : 0, cdz = tgt ? tgt.z - a.z : 0, cd = hypot2(cdx, cdz);
+      if (!tgt || a.panic > 0 || a.down > 0 || cd > (carTgt ? 18 : 14) || cd < 1e-3) {
+        a.confrontT = 0;
+        if (a.route) reprojectOnRoute(a);
+      } else {
+        let dy = Math.atan2(-cdx, -cdz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        a.yaw += dy * Math.min(1, dt * 10);
+        a.headTargetYaw = 0; a.headHoldT = 0.3;
+        if (cd > reach) {
+          const step = Math.min(cd - (reach - 0.1), 2.4 * dt);
+          let ux = cdx / cd, uz = cdz / cd;
+          // a post or a bin in the way: go round it instead of walking into it on the spot
+          if (a.sideStepT > 0) {
+            a.sideStepT -= dt;
+            const sg = a.res.id % 2 ? 1 : -1;
+            ux += -uz * sg * 0.9; uz += (cdx / cd) * sg * 0.9;
+            const ul = hypot2(ux, uz) || 1; ux /= ul; uz /= ul;
+          }
+          const sx0 = a.x, sz0 = a.z;
+          const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
+          a.x = cRes.x; a.z = cRes.z;
+          a.speed = 2.4;
+          a.phase += dt * 7;
+          settle(a);
+          const gained = ((a.x - sx0) * cdx + (a.z - sz0) * cdz) / cd;
+          if (gained < step * 0.25 && !(a.sideStepT > 0)) a.sideStepT = 0.8;
+        } else {
+          a.speed = 0;
+          if (a.shoveBackCd <= 0 && carTgt) {
+            // Bangs on the player's car and yells; keep it up long enough and they call it in
+            a.shoveBackCd = 2.2;
+            events.push({ type: 'driver_bang', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id });
+            emitBark(a, 'driver_angry', true);
+            a.driverBangs = (a.driverBangs || 0) + 1;
+            if (a.driverBangs === 3 && a.copCallT <= 0) { a.shoveX = a.x; a.shoveZ = a.z; a.copCallT = 2.5; }
+          } else if (a.shoveBackCd <= 0 && a.fightT > 0 && walker) {
+            // in a real fight they throw punches, not shoves: left, right, a pause to circle
+            a.punchSide = -a.punchSide;
+            a.punchT = 0.32;
+            a.punchCount = (a.punchCount || 0) + 1;
+            a.shoveBackCd = a.punchCount % 3 === 0 ? 1.4 : 0.55;
+            const temper = a.res.personality ? a.res.personality.temper : 0.5;
+            events.push({ type: 'ped_punch', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id, damage: Math.round(6 + temper * 6) });
+            if (a.punchCount % 3 === 1) emitBark(a, 'confront', true);
+          } else if (a.shoveBackCd <= 0) {
+            a.shoveBackCd = 1.8;
+            events.push({ type: 'ped_shove', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id });
+            emitBark(a, a.isDriver ? 'driver_angry' : 'confront', true);
+          }
+        }
+        settle(a);
+        const cGi = ground.getGroundInfo(a.x, a.z);
+        a.gy = Math.max(WATER_DRY_FLOOR, cGi.height);
+        a.y = a.gy;
+        a.onRoad = cGi.surface === 'asphalt';
+        react(a, cars, walker, env, dt);
+        return;
+      }
+    }
+
     // Witness / Heckle / Observe / Check-Victim / Call-Help behavior + PROP-009 emergency_call dispatch
     if (a.witnessState && a.witnessT > 0) {
       a.witnessT -= dt;
@@ -2405,7 +2703,7 @@ export function createPedestrians(region, scene, opts = {}) {
         const witCourage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
         if (tgt) {
           const tdx = tgt.x - a.x, tdz = tgt.z - a.z;
-          const td = Math.hypot(tdx, tdz);
+          const td = hypot2(tdx, tdz);
           const faceYaw = Math.atan2(-tdx, -tdz);
           let dy = faceYaw - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
           a.yaw += dy * Math.min(1, dt * 8);
@@ -2483,7 +2781,7 @@ export function createPedestrians(region, scene, opts = {}) {
               emitBark(a, 'call', false);
               const emEvt = { type: 'emergency_call', x: tgt.x, z: tgt.z, victimId: tgt.res.id, callerId: a.res.id };
               // A06 / P03: Only emit HUD-visible emergency_call event if <= 35 m or involves player (no 150 m spam)
-              if (tgt.lastHitByPlayer === true || Math.hypot(tgt.x - lastFocusX, tgt.z - lastFocusZ) <= HUD_TOAST_RADIUS) {
+              if (tgt.lastHitByPlayer === true || hypot2(tgt.x - lastFocusX, tgt.z - lastFocusZ) <= HUD_TOAST_RADIUS) {
                 events.push(emEvt);
               }
               if (opts.onEmergencyCall) opts.onEmergencyCall(emEvt);
@@ -2526,7 +2824,7 @@ export function createPedestrians(region, scene, opts = {}) {
         sv.elapsed = (sv.elapsed || 0) + dt;
         if (sv.phase === 'enter') {
           const tx = door.x, tz = door.z;
-          const ddx = tx - a.x, ddz = tz - a.z, dd = Math.hypot(ddx, ddz);
+          const ddx = tx - a.x, ddz = tz - a.z, dd = hypot2(ddx, ddz);
           const walkSpd = sv.isRainShelter ? 2.15 : 1.35;
           if (dd <= 0.65 || sv.elapsed > 10.0) {
             if (env && typeof env.onPedDoorPass === 'function') env.onPedDoorPass(door.x, door.z);
@@ -2572,7 +2870,7 @@ export function createPedestrians(region, scene, opts = {}) {
           return;
         } else if (sv.phase === 'exit') {
           const tx = door.x + dnx * 1.65, tz = door.z + dnz * 1.65;
-          const ddx = tx - a.x, ddz = tz - a.z, dd = Math.hypot(ddx, ddz);
+          const ddx = tx - a.x, ddz = tz - a.z, dd = hypot2(ddx, ddz);
           const walkSpd = 1.25;
           if (dd <= 0.45 || sv.elapsed > 3.0) {
             a.mode = 'walk';
@@ -2598,7 +2896,7 @@ export function createPedestrians(region, scene, opts = {}) {
     if (a.mode === 'rest') {
       if (a.seat) {
         const sdx = a.seat.x - a.x, sdz = a.seat.z - a.z;
-        const distToSeat = Math.hypot(sdx, sdz);
+        const distToSeat = hypot2(sdx, sdz);
         if (distToSeat > 0.015) {
           const step = Math.min(distToSeat, Math.max(1.8 * dt, distToSeat * Math.min(1, dt * 7)));
           a.x += (sdx / distToSeat) * step;
@@ -2663,7 +2961,7 @@ export function createPedestrians(region, scene, opts = {}) {
             const giPace = ground.getGroundInfo(targetX, targetZ);
             if (!isWater(giPace) && giPace.surface !== 'asphalt') {
               const pdxP = targetX - a.x, pdzP = targetZ - a.z;
-              const pLen = Math.hypot(pdxP, pdzP);
+              const pLen = hypot2(pdxP, pdzP);
               a.x = targetX;
               a.z = targetZ;
               a.gy = giPace.height;
@@ -2688,7 +2986,16 @@ export function createPedestrians(region, scene, opts = {}) {
           }
         }
       }
+      if (a.busWait && !watchedByPlayer(a, 55)) {
+        // gone on the bus once the player is not watching
+        a.busWait = false;
+        markInside(a);
+        releaseSeat(a);
+        a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC;
+        return;
+      }
       if (m >= act.until || a.restLeft || (rain && act.stay === 'sit')) {
+        a.busWait = false;
         releaseSeat(a);
         a.encounterRole = null;
         a.phoneT = 0;
@@ -2699,7 +3006,7 @@ export function createPedestrians(region, scene, opts = {}) {
         if (!a.route || !a.route.pts || a.route.pts.length === 0) { a.gone = true; return; }
       }
       if (walker) {
-        const dx = a.x - walker.x, dz = a.z - walker.z, d = Math.hypot(dx, dz);
+        const dx = a.x - walker.x, dz = a.z - walker.z, d = hypot2(dx, dz);
         if (d < R + 0.35) {
           const pen = R + 0.35 - d;
           const nx = d > 1e-4 ? dx / d : Math.sin(a.yaw);
@@ -2718,7 +3025,7 @@ export function createPedestrians(region, scene, opts = {}) {
     // Sidewalk conversation pause
     if (a.chatT > 0 && a.chatPartner) {
       const p = a.chatPartner;
-      const chatDist = Math.hypot(p.x - a.x, p.z - a.z);
+      const chatDist = hypot2(p.x - a.x, p.z - a.z);
       a.chatT -= dt;
       if (
         a.chatT <= 0 || chatDist > 2.8 || rain || a.panic > 0 ||
@@ -2759,7 +3066,15 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     const activeR = a.route;
     if (activeR.pts.length < 2 || activeR.len <= 0.01) {
-      if (act.stay === 'inside') { a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return; }
+      if (act.stay === 'inside' && act.bus && watchedByPlayer(a)) {
+        // the bus has not come yet as far as the player can tell: keep waiting at the stop
+        a.mode = 'rest';
+        a.seat = claimSeat(a.res, act.place);
+        a.seatKey = a.seat.key;
+        a.busWait = true;
+        return;
+      }
+      if (act.stay === 'inside') { markInside(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return; }
       a.mode = 'rest';
       a.seat = claimSeat(a.res, act.place);
       a.seatKey = a.seat.key;
@@ -2795,7 +3110,7 @@ export function createPedestrians(region, scene, opts = {}) {
           const sIdx = segCount > 0 ? _crossSegs[ci] : crossIdx;
           const p0 = activeR.pts[sIdx - 1], p1 = activeR.pts[sIdx];
           if (!p0 || !p1) continue;
-          totalCrossWidth += Math.hypot(p1.x - p0.x, p1.z - p0.z);
+          totalCrossWidth += hypot2(p1.x - p0.x, p1.z - p0.z);
         }
         for (let ci = 0; ci < nChecks; ci++) {
           const sIdx = segCount > 0 ? _crossSegs[ci] : crossIdx;
@@ -2891,24 +3206,24 @@ export function createPedestrians(region, scene, opts = {}) {
         const w = Math.min(1, a.fleeSlideT * 2.5);
         tx = tx * (1 - w * 0.85) + a.fleeSlideX * (w * 0.85);
         tz = tz * (1 - w * 0.85) + a.fleeSlideZ * (w * 0.85);
-        const sl = Math.hypot(tx, tz) || 1;
+        const sl = hypot2(tx, tz) || 1;
         tx /= sl; tz /= sl;
       }
     } else {
       const target = routeAt(activeR, Math.min(activeR.len, a.dist + 1.6), _targetPt);
       tx = target.x - a.x; tz = target.z - a.z;
-      tl = Math.hypot(tx, tz);
+      tl = hypot2(tx, tz);
       if (tl > 0.01) { tx /= tl; tz /= tl; }
     }
 
     // A06: Paired social walker gentle cohesion
     if (a.pairPartner && !a.pairPartner.gone && a.panic <= 0 && a.fleeT <= 0 && tl > 0.01) {
       const pdx = a.pairPartner.x - a.x, pdz = a.pairPartner.z - a.z;
-      const pd = Math.hypot(pdx, pdz);
+      const pd = hypot2(pdx, pdz);
       if (pd > 1.35 && pd < 4.5) {
         tx = tx * 0.82 + (pdx / pd) * 0.18;
         tz = tz * 0.82 + (pdz / pd) * 0.18;
-        const pl = Math.hypot(tx, tz) || 1;
+        const pl = hypot2(tx, tz) || 1;
         tx /= pl; tz /= pl;
       }
     }
@@ -2945,7 +3260,7 @@ export function createPedestrians(region, scene, opts = {}) {
     const hitWall = settle(a);
     if (hitWall && a.fleeT > 0) {
       const wx = a.x - preX, wz = a.z - preZ;
-      const wl = Math.hypot(wx, wz);
+      const wl = hypot2(wx, wz);
       if (wl > 1e-4) {
         const nx = wx / wl, nz = wz / wl;
         let t1x = -nz, t1z = nx;
@@ -2962,10 +3277,10 @@ export function createPedestrians(region, scene, opts = {}) {
       a.onRoad = ground.getGroundInfo(a.x, a.z).surface === 'asphalt';
     }
     if (walker) {
-      const dx = a.x - walker.x, dz = a.z - walker.z, d = Math.hypot(dx, dz);
+      const dx = a.x - walker.x, dz = a.z - walker.z, d = hypot2(dx, dz);
       if (d < R + 0.35 && d > 1e-4) {
         // A05: Momentum-scaled player push impulse modulated by walker speed & NPC temper
-        const wSpd = walker.speed != null ? walker.speed : (walker.vel ? Math.hypot(walker.vel.x || 0, walker.vel.z || 0) : 1.5);
+        const wSpd = walker.speed != null ? walker.speed : (walker.vel ? hypot2(walker.vel.x || 0, walker.vel.z || 0) : 1.5);
         const momScale = 1.0 + Math.min(1.6, wSpd * 0.28);
         const pen = (R + 0.35 - d) * momScale;
         a.x += (dx / d) * pen; a.z += (dz / d) * pen;
@@ -2977,7 +3292,27 @@ export function createPedestrians(region, scene, opts = {}) {
           a.vx = (dx / d) * Math.min(3.5, wSpd * 0.55);
           a.vz = (dz / d) * Math.min(3.5, wSpd * 0.55);
           const temper = a.res.personality ? a.res.personality.temper : 0.5;
-          if (temper > 0.55) emitBark(a, 'annoyed');
+          const courage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
+          // GTA-style: the first shove gets a look and a word; shove the same person again and a
+          // hothead squares up and shoves back, while anyone else runs off and calls the police
+          a.shoveCount = (a.shoveDecay > 0 ? a.shoveCount : 0) + 1;
+          a.shoveDecay = 20;
+          a.shoveX = walker.x; a.shoveZ = walker.z;
+          if (a.shoveCount >= 2 && temper > 0.6 && courage > 0.45) {
+            a.confrontT = 7;
+            a.shoveBackCd = 0.7;
+            a.panic = 0; a.fleeT = 0;
+            emitBark(a, 'confront', true);
+          } else if (a.shoveCount >= 2) {
+            a.confrontT = 0;
+            a.panic = Math.max(a.panic, 5);
+            a.fleeX = walker.x; a.fleeZ = walker.z;
+            a.fleeT = Math.max(a.fleeT, 4);
+            if (a.copCallT <= 0) a.copCallT = 3.5;
+            emitBark(a, 'flee', true);
+          } else if (temper > 0.55) {
+            emitBark(a, 'annoyed');
+          }
         }
       }
     }
@@ -2987,7 +3322,7 @@ export function createPedestrians(region, scene, opts = {}) {
         if (act.place && act.place.door && act.place.door.use === 'shop' && (a.res.id % 3 === 0)) {
           emitBark(a, 'shop_enter');
         }
-        breakSocial(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return;
+        breakSocial(a); markInside(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return;
       }
       breakSocial(a);
       a.mode = 'rest';
@@ -3375,12 +3710,17 @@ export function createPedestrians(region, scene, opts = {}) {
   const lod1VarCounts = [0, 0, 0, 0];
   const propCounts = [0, 0, 0, 0, 0];
 
-  function makeInstancedPart(geoKey, mat, name, castShadow, hasFaceUv, capacity = MAX_DRAWN) {
+  function makeInstancedPart(geoKey, mat, name, castShadow, hasFaceUv, capacity = MAX_DRAWN, atlasRow = false) {
     const geo = partGeometry(geoKey).clone();
     const fadeArr = new Float32Array(capacity);
     fadeArr.fill(1);
     const fadeAttr = new THREE.InstancedBufferAttribute(fadeArr, 1);
     geo.setAttribute('aFade', fadeAttr);
+    let rowAttr = null;
+    if (atlasRow) {
+      rowAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+      geo.setAttribute('aAtlasRow', rowAttr);
+    }
     let faceAttr = null;
     if (hasFaceUv) {
       const faceArr = new Float32Array(capacity * 2);
@@ -3396,6 +3736,7 @@ export function createPedestrians(region, scene, opts = {}) {
     m.name = name;
     m.userData.fadeAttr = fadeAttr;
     m.userData.faceAttr = faceAttr;
+    m.userData.rowAttr = rowAttr;
     scene.add(m);
     return m;
   }
@@ -3405,6 +3746,8 @@ export function createPedestrians(region, scene, opts = {}) {
     const makeM = (o) => {
       if (P && P.makePSXMaterial) return P.makePSXMaterial(o);
       const { instanceFade, instanceFaceUv, ...rest } = o;
+      delete rest.instanceAtlasRows;
+      delete rest.atlasRowTexels;
       return new THREE.MeshLambertMaterial(rest);
     };
     bodyMats = [];
@@ -3414,6 +3757,11 @@ export function createPedestrians(region, scene, opts = {}) {
       bodyMats.push(makeM(atlas ? { vertexColors: true, map: atlas, instanceFade: true } : { vertexColors: true, instanceFade: true }));
       headMats.push(makeM(atlas ? { vertexColors: true, map: atlas, instanceFade: true, instanceFaceUv: true } : { vertexColors: true, instanceFade: true, instanceFaceUv: true }));
     }
+    // R10: one draw per body part for every outfit variant, via a stacked atlas and a per-instance row
+    const stack = getCharacterAtlasStack();
+    const stackRows = { instanceAtlasRows: VARIANT_COUNT, atlasRowTexels: stack ? stack.image.height / VARIANT_COUNT : 256 };
+    const bodyStackMat = makeM(Object.assign(stack ? { vertexColors: true, map: stack, instanceFade: true } : { vertexColors: true, instanceFade: true }, stackRows));
+    const headStackMat = makeM(Object.assign(stack ? { vertexColors: true, map: stack, instanceFade: true, instanceFaceUv: true } : { vertexColors: true, instanceFade: true, instanceFaceUv: true }, stackRows));
     shadowMat = makeM({ vertexColors: true, transparent: true, opacity: 0.56, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     variantMeshes = VARIANT_PARTS.map(() => []);
     for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
@@ -3423,9 +3771,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const isPairedArm = pIdx === 4;
       const partLabel = isPairedArm ? 'armUpper' : part.name;
       const cap = isPairedArm ? MAX_DRAWN * 2 : MAX_DRAWN;
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        variantMeshes[vp].push(makeInstancedPart(part.geo, isHead ? headMats[v] : bodyMats[v], 'people-' + partLabel + '-v' + v, true, isHead, cap));
-      }
+      variantMeshes[vp].push(makeInstancedPart(part.geo, isHead ? headStackMat : bodyStackMat, 'people-' + partLabel, true, isHead, cap, true));
     }
     meshes = PARTS.map((part, idx) => {
       if (VARIANT_PART_SET.has(idx) || PAIRED_RIGHT_SET.has(idx)) return null;
@@ -3450,10 +3796,11 @@ export function createPedestrians(region, scene, opts = {}) {
     // A10 / P14: Per-variant LOD1 torso & head meshes keep glasses (v2), jackets (v1), and hoodies (v3) visible at 32-65 m
     lod1TorsoByVar = [];
     lod1HeadByVar = [];
-    for (let v = 0; v < VARIANT_COUNT; v++) {
-      lod1TorsoByVar.push(makeInstancedPart('lod1Torso', bodyMats[v], 'people-lod1-torso-v' + v, false, false));
-      lod1HeadByVar.push(makeInstancedPart('lod1Head', headMats[v], 'people-lod1-head-v' + v, false, true));
-    }
+    lod1TorsoByVar.push(makeInstancedPart('lod1Torso', bodyStackMat, 'people-lod1-torso', false, false, MAX_DRAWN, true));
+    lod1HeadByVar.push(makeInstancedPart('lod1Head', headStackMat, 'people-lod1-head', false, true, MAX_DRAWN, true));
+    // thermal vision tints these too
+    bodyMats.push(bodyStackMat);
+    headMats.push(headStackMat);
     lod1Meshes = [
       lod1TorsoByVar[0],
       makeInstancedPart('lod1Arm', bodyMats[1], 'people-lod1-arm', false, false, MAX_DRAWN * 2),
@@ -3478,7 +3825,7 @@ export function createPedestrians(region, scene, opts = {}) {
     drawPairs.length = 0;
     let poolIdx = 0;
     for (const a of live.values()) {
-      const d = Math.hypot(a.x - px, a.z - pz);
+      const d = hypot2(a.x - px, a.z - pz);
       if (d < DRAW + DRAW_HYSTERESIS) {
         let pair = drawPool[poolIdx++];
         if (!pair) drawPool.push((pair = { d: 0, effD: 0, a: null }));
@@ -3551,15 +3898,17 @@ export function createPedestrians(region, scene, opts = {}) {
         _root.compose(_p, _q, _s.setScalar(visScale));
 
         const vId1 = a.look.variant != null ? a.look.variant : 0;
-        const vSlot = lod1VarCounts[vId1]++;
+        const vSlot = lod1VarCounts[0]++;
+        const atlasRow1 = VARIANT_COUNT - 1 - vId1;
         const wScale1 = a.look.widthScale || 1;
         const hScale1 = a.look.headScale || 1;
 
         // Torso scaled by widthScale using variant atlas (preserves jacket/hoodie/sweater)
         _lodLocal.makeScale(wScale1, 1, 1);
         _m.multiplyMatrices(_root, _lodLocal);
-        const tMesh1 = lod1TorsoByVar[vId1];
+        const tMesh1 = lod1TorsoByVar[0];
         tMesh1.setMatrixAt(vSlot, _m);
+        tMesh1.userData.rowAttr.setX(vSlot, atlasRow1);
         tMesh1.setColorAt(vSlot, _c.setHex(a.look.shirt));
         tMesh1.userData.fadeAttr.setX(vSlot, instFade);
 
@@ -3567,8 +3916,9 @@ export function createPedestrians(region, scene, opts = {}) {
         _q.identity();
         _lodLocal.compose(_p.set(0, 1.49, 0), _q, _s.set(hScale1, hScale1, hScale1));
         _m.multiplyMatrices(_root, _lodLocal);
-        const hMesh1 = lod1HeadByVar[vId1];
+        const hMesh1 = lod1HeadByVar[0];
         hMesh1.setMatrixAt(vSlot, _m);
+        hMesh1.userData.rowAttr.setX(vSlot, atlasRow1);
         hMesh1.setColorAt(vSlot, _c.setHex(a.look.skin));
         hMesh1.userData.fadeAttr.setX(vSlot, instFade);
         if (hMesh1.userData.faceAttr) hMesh1.userData.faceAttr.setXY(vSlot, 0, 0);
@@ -3710,6 +4060,9 @@ export function createPedestrians(region, scene, opts = {}) {
           poseMod.umbrella = hasUmbrella ? a.umbrellaBlend : 0;
           poseMod.coffee = hasCoffee ? 1 : 0;
           poseMod.bag = hasBag ? 1 : 0;
+          poseMod.guard = a.fightT > 0 && a.confrontT > 0 ? 1 : 0;
+          poseMod.punch = a.punchT > 0 ? (a.punchT > 0.24 ? -0.25 : Math.min(1, a.punchT / 0.12)) : 0;
+          poseMod.punchSide = a.punchSide;
           poseMod.ragdoll = 0;
           poseMod.ragdollSeed = 0;
           poseMod.ragdollTime = 0;
@@ -3723,16 +4076,19 @@ export function createPedestrians(region, scene, opts = {}) {
       _root.compose(_p, _q, _s.setScalar(visScale));
 
       const vId = a.look.variant != null ? a.look.variant : 0;
-      const vn = variantCounts[vId]++;
+      const vn = variantCounts[0]++;
+      const atlasRow = VARIANT_COUNT - 1 - vId;
       const uvOff = FACE_UV_OFFSETS[a.faceExpr] || FACE_UV_OFFSETS[0];
       for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
         const pIdx = VARIANT_PARTS[vp];
-        const vm = variantMeshes[vp][vId];
+        const vm = variantMeshes[vp][0];
         if (pIdx === 4) {
           const vn2 = vn * 2;
           const colHex = a.look[PARTS[4].tint];
           _m.multiplyMatrices(_root, local[4]);
           vm.setMatrixAt(vn2, _m);
+          vm.userData.rowAttr.setX(vn2, atlasRow);
+          vm.userData.rowAttr.setX(vn2 + 1, atlasRow);
           vm.setColorAt(vn2, _c.setHex(colHex));
           vm.userData.fadeAttr.setX(vn2, instFade);
           _m.multiplyMatrices(_root, local[6]);
@@ -3742,6 +4098,7 @@ export function createPedestrians(region, scene, opts = {}) {
         } else {
           _m.multiplyMatrices(_root, local[pIdx]);
           vm.setMatrixAt(vn, _m);
+          vm.userData.rowAttr.setX(vn, atlasRow);
           vm.setColorAt(vn, _c.setHex(a.look[PARTS[pIdx].tint]));
           vm.userData.fadeAttr.setX(vn, instFade);
           if (vm.userData.faceAttr) vm.userData.faceAttr.setXY(vn, uvOff[0], uvOff[1]);
@@ -3876,13 +4233,12 @@ export function createPedestrians(region, scene, opts = {}) {
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         if (mesh.userData && mesh.userData.fadeAttr) mesh.userData.fadeAttr.needsUpdate = true;
         if (mesh.userData && mesh.userData.faceAttr) mesh.userData.faceAttr.needsUpdate = true;
+        if (mesh.userData && mesh.userData.rowAttr) mesh.userData.rowAttr.needsUpdate = true;
       }
     };
     for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
       const mult = VARIANT_PARTS[vp] === 4 ? 2 : 1;
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        syncInstanced(variantMeshes[vp][v], variantCounts[v] * mult);
-      }
+      syncInstanced(variantMeshes[vp][0], variantCounts[0] * mult);
     }
     for (let i = 0; i < meshes.length; i++) {
       const sm = meshes[i];
@@ -3897,10 +4253,8 @@ export function createPedestrians(region, scene, opts = {}) {
       }
     }
     if (lod1TorsoByVar && lod1HeadByVar) {
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        syncInstanced(lod1TorsoByVar[v], lod1VarCounts[v]);
-        syncInstanced(lod1HeadByVar[v], lod1VarCounts[v]);
-      }
+      syncInstanced(lod1TorsoByVar[0], lod1VarCounts[0]);
+      syncInstanced(lod1HeadByVar[0], lod1VarCounts[0]);
     }
     if (lod1Meshes) {
       syncInstanced(lod1Meshes[1], lod1Count * 2);
@@ -3911,9 +4265,183 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   let frame = 0;
+  /**
+   * A driver gets out of a car the player crashed into. mood 'angry' squares up to the player
+   * (on foot: shoves; still in the car: bangs on it and yells), 'scared' runs off and calls the police.
+   * Borrows a resident who is out and about but not on screen, so the crowd stays the same people.
+   */
+  function spawnDriver(x, z, yaw, mood) {
+    if (live.size >= MAX_LIVE + 4) return null;
+    let pool = candidates;
+    if (!pool || pool.length === 0) pool = residentsNear(region, x, z, HOME_RADIUS, homes);
+    const m = lastGameMinute;
+    for (const res of pool) {
+      if (live.has(res.id)) continue;
+      const rec = residentHealth.get(res.id);
+      if (rec && (rec.permanentDead || isProneImmobile(rec.state))) continue;
+      const s = schedule(res, lastEvalDay);
+      const st = stateAt(s.acts, m);
+      if (st.k === 0 || st.walked === Infinity) continue;
+      const a = spawn(res, s, st.k, st.walked, null);
+      if (!a) continue;
+      if (a.mode !== 'walk') { releaseSeat(a); continue; }
+      const sx = -Math.cos(yaw), sz = Math.sin(yaw); // driver side of the car
+      a.x = x + sx * 1.3; a.z = z + sz * 1.3;
+      const gi = ground.getGroundInfo(a.x, a.z);
+      if (isWater(gi)) continue;
+      a.gy = gi.height; a.y = a.gy;
+      a.yaw = Math.atan2(-sx, -sz);
+      a.isDriver = true;
+      reprojectOnRoute(a);
+      a.fade = 0.25; a.fadeDir = 1; a.fadeDur = 0.35;
+      a.shoveX = x; a.shoveZ = z;
+      if (mood === 'angry') {
+        a.confrontT = 9; a.shoveBackCd = 1.0;
+        emitBark(a, 'driver_angry', true);
+      } else {
+        a.panic = Math.max(a.panic, 5);
+        a.fleeX = x; a.fleeZ = z;
+        a.fleeT = Math.max(a.fleeT, 5);
+        a.copCallT = 3;
+        emitBark(a, 'driver_scared', true);
+      }
+      live.set(res.id, a);
+      return a;
+    }
+    return null;
+  }
+
+  /**
+   * An officer gets out of a stopped cruiser at (x, z) to chase the player on foot. Borrows a
+   * resident who is out of view (as spawnDriver does) and puts them in uniform.
+   */
+  function spawnOfficer(x, z, yaw, side) {
+    if (live.size >= MAX_LIVE + 6) return null;
+    let pool = candidates;
+    if (!pool || pool.length === 0) pool = residentsNear(region, x, z, HOME_RADIUS, homes);
+    const m = lastGameMinute;
+    const sd = side < 0 ? -1 : 1;
+    for (const res of pool) {
+      if (live.has(res.id)) continue;
+      const rec = residentHealth.get(res.id);
+      if (rec && (rec.permanentDead || isProneImmobile(rec.state))) continue;
+      const sch = schedule(res, lastEvalDay);
+      const st = stateAt(sch.acts, m);
+      if (st.k === 0 || st.walked === Infinity) continue;
+      const a = spawn(res, sch, st.k, st.walked, null);
+      if (!a) continue;
+      if (a.mode !== 'walk') { releaseSeat(a); continue; }
+      const sx = -Math.cos(yaw) * sd, sz = Math.sin(yaw) * sd; // the side the officer gets out on
+      a.x = x + sx * 1.4; a.z = z + sz * 1.4;
+      const gi = ground.getGroundInfo(a.x, a.z);
+      if (isWater(gi)) continue;
+      a.gy = gi.height; a.y = a.gy;
+      a.yaw = Math.atan2(-sx, -sz);
+      a.isDriver = true;
+      a.officer = true;
+      a.officerT = 40; a.officerLostT = 0; a.grabCd = 0;
+      a.look = Object.assign({}, a.look, OFFICER_LOOK);
+      a.fade = 0.25; a.fadeDir = 1; a.fadeDur = 0.35;
+      live.set(res.id, a);
+      return a;
+    }
+    return null;
+  }
+
+  const _strikeOut = { hit: false, id: -1, x: 0, z: 0, officer: false, ko: false, killed: false, copSaw: false, witnesses: 0, fightsBack: false };
+  /**
+   * The player throws a punch from (px, py, pz) facing yaw. Hits the closest person in front within
+   * reach (or someone lying at their feet), and the people around react: most run, a passer-by
+   * calls the police, an officer who sees it comes for the player. Returns the shared result.
+   */
+  function strikeFromPlayer(px, py, pz, yaw, reach, damage, heavy) {
+    const o = _strikeOut;
+    o.hit = false; o.id = -1; o.officer = false; o.ko = false; o.killed = false; o.copSaw = false; o.witnesses = 0; o.fightsBack = false;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let best = null, bestScore = Infinity;
+    for (const a of live.values()) {
+      if (a.gone || a.fade < 0.5 || a.state === 'dead' || a.state === 'deceased') continue;
+      if (Number.isFinite(py) && Math.abs((a.gy || 0) - py) > 1.3) continue;
+      const dx = a.x - px, dz = a.z - pz, d = hypot2(dx, dz);
+      const lying = a.down > 0 || isProneImmobile(a.state);
+      if (d > reach + (lying ? 0.35 : 0) || d < 1e-3) continue;
+      const dot = (dx * fx + dz * fz) / d;
+      if (dot < (d < 0.6 ? -0.2 : 0.35)) continue;
+      const score = d - dot * 0.5 + (lying ? 0.4 : 0);
+      if (score < bestScore) { bestScore = score; best = a; }
+    }
+    if (!best) return o;
+    const r = applyMeleeHit(best, fx, fz, damage, heavy, px, pz);
+    o.hit = true; o.id = best.res.id; o.x = best.x; o.z = best.z;
+    o.officer = !!best.officer; o.ko = r.ko; o.killed = r.killed; o.fightsBack = best.fightT > 0;
+    // the street around it: an officer in view acts on it, most others back off or run
+    for (const b of live.values()) {
+      if (b === best || b.gone || b.down > 0 || isProneImmobile(b.state)) continue;
+      const d = hypot2(b.x - best.x, b.z - best.z);
+      if (b.officer && d < 32) { o.copSaw = true; b.officerT = Math.max(b.officerT, 40); b.officerLostT = 0; continue; }
+      if (d > 20) continue;
+      o.witnesses++;
+      if (b.fightT > 0) continue;
+      const courage = b.res.personality ? b.res.personality.courage : (b.res.bravery != null ? b.res.bravery : 0.5);
+      if (courage > 0.75 && d > 4 && !r.ko) {
+        // the brave ones stay and shout
+        b.witnessState = 'heckle'; b.witnessT = 2.5; b.witnessCooldown = 4;
+        b.headTargetYaw = 0; b.headHoldT = 2;
+      } else if (d < 14) {
+        b.panic = Math.max(b.panic, r.ko ? 5 : 3.5);
+        b.fleeX = px; b.fleeZ = pz;
+        b.fleeT = Math.max(b.fleeT, r.ko ? 5 : 3);
+      }
+      if (meleeCallCd <= 0 && b.copCallT <= 0 && d > 5) {
+        b.copCallT = 5 + (b.res.id % 7) * 0.5;
+        b.shoveX = px; b.shoveZ = pz;
+        meleeCallCd = 12;
+      }
+    }
+    emitPanicPulse(best.x, best.z, r.ko ? 0.9 : 0.55, 0, 4, r.ko ? 16 : 11);
+    return o;
+  }
+
+  const _targetOut = { x: 0, z: 0 };
+  /** Whoever stands right in front of the player, to turn to before a punch (or null). */
+  function meleeTargetNear(px, pz, yaw, maxD) {
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let best = null, bestScore = Infinity;
+    for (const a of live.values()) {
+      if (a.gone || a.fade < 0.5 || a.state === 'dead' || a.state === 'deceased') continue;
+      const dx = a.x - px, dz = a.z - pz, d = hypot2(dx, dz);
+      if (d > maxD || d < 1e-3) continue;
+      const dot = (dx * fx + dz * fz) / d;
+      if (dot < 0.2) continue; // within about 80 degrees either side
+      const score = d * (1.6 - dot);
+      if (score < bestScore) { bestScore = score; best = a; }
+    }
+    if (!best) return null;
+    _targetOut.x = best.x; _targetOut.z = best.z;
+    return _targetOut;
+  }
+
+  /** The player went down: whoever was fighting them has made their point and walks off. */
+  function endFightsNear(x, z, r) {
+    for (const a of live.values()) {
+      if (a.fightT <= 0 && a.confrontT <= 0) continue;
+      if (hypot2(a.x - x, a.z - z) > r) continue;
+      a.fightT = 0; a.confrontT = 0; a.punchT = 0; a.grudgeT = 0;
+      a.shoveCount = 0;
+      emitBark(a, 'annoyed', true);
+      if (a.route) reprojectOnRoute(a);
+    }
+  }
+
   return {
+    strikeFromPlayer,
+    meleeTargetNear,
+    endFightsNear,
+    spawnOfficer,
+    spawnDriver,
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
+      meleeCallCd = Math.max(0, meleeCallCd - dt);
       lastFocusX = px;
       lastFocusZ = pz;
       lastCars = cars || null;
@@ -3925,6 +4453,24 @@ export function createPedestrians(region, scene, opts = {}) {
       if (activeHorn.active) {
         activeHorn.ttl -= dt;
         if (activeHorn.ttl <= 0) activeHorn.active = false;
+      }
+      // the player tearing along the pavement (or through a park) sends people screaming before
+      // anyone is hit, like in GTA; before, only an actual hit started a panic wave
+      sidewalkPanicCd -= dt;
+      if (cars && sidewalkPanicCd <= 0) {
+        for (let ci = 0; ci < cars.length; ci++) {
+          const c = cars[ci];
+          if (!c || !c.player) continue;
+          const spd = hypot2(c.vx || 0, c.vz || 0);
+          if (spd > 5) {
+            const gi = ground.getGroundInfo(c.x, c.z);
+            if (gi && gi.surface !== 'asphalt' && !gi.inRoad && !isWater(gi)) {
+              emitPanicPulse(c.x + (c.vx || 0) * 0.6, c.z + (c.vz || 0) * 0.6, Math.min(1, Math.max(0.6, spd / 14)), 0, 2.5);
+              sidewalkPanicCd = 0.6;
+            }
+          }
+          break;
+        }
       }
       for (let pi = 0; pi < MAX_PANIC_SOURCES; pi++) {
         if (panicSources[pi].active) {
@@ -3946,7 +4492,20 @@ export function createPedestrians(region, scene, opts = {}) {
       for (const a of live.values()) activeList.push(a);
       for (let i = 0; i < activeList.length; i++) {
         const a = activeList[i];
-        stepAgent(a, dt, minute, cars, walker, env);
+        // Simulation LOD: calm people far from the player are stepped every 2nd / 4th frame with the
+        // accumulated time (staggered by id), so a full downtown doesn't cost 300 full steps a frame.
+        // Anyone panicking, hurt, ragdolled or on the road is always stepped every frame.
+        const ddx = a.x - px, ddz = a.z - pz;
+        const d2 = ddx * ddx + ddz * ddz;
+        let every = 1;
+        if (d2 > 70 * 70 && !(a.panic > 0) && !(a.down > 0) && !a.onRoad && !isLowProfile(a.state)) {
+          every = d2 > 130 * 130 ? 4 : 2;
+        }
+        a._simAcc += dt;
+        if (every > 1 && (a.res.id + frame) % every !== 0 && a._simAcc < 0.1) continue;
+        const stepDt = Math.min(a._simAcc, 0.1);
+        a._simAcc = 0;
+        stepAgent(a, stepDt, minute, cars, walker, env);
         if (a.gone) { releaseSeat(a); live.delete(a.res.id); continue; }
       }
       separate(activeList);
@@ -3955,7 +4514,7 @@ export function createPedestrians(region, scene, opts = {}) {
       for (let i = 0; i < activeList.length; i++) {
         const a = activeList[i];
         if (a.gone || (a.mode === 'rest' && a.down <= 0 && !isLowProfile(a.state) && a.gyT > 0)) continue;
-        const near = Math.abs(a.x - px) < 45 && Math.abs(a.z - pz) < 45 && Math.hypot(a.x - px, a.z - pz) < 45;
+        const near = Math.abs(a.x - px) < 45 && Math.abs(a.z - pz) < 45 && hypot2(a.x - px, a.z - pz) < 45;
         if (near || (a.res.id + frame) % 3 === 0 || a.down > 0 || isLowProfile(a.state)) {
           const giU = ground.getGroundInfo(a.x, a.z);
           if (a.down <= 0 && !isProneImmobile(a.state) && (isWater(giU) || giU.height < WATER_DRY_FLOOR)) {
@@ -3985,7 +4544,7 @@ export function createPedestrians(region, scene, opts = {}) {
       let best = null, bestD = maxDist;
       for (const a of live.values()) {
         if (a.gone || a.down > 0 || isLowProfile(a.state)) continue;
-        const d = Math.hypot(a.x - px, a.z - pz);
+        const d = hypot2(a.x - px, a.z - pz);
         if (d < bestD) { bestD = d; best = a; }
       }
       if (!best) return null;
@@ -4073,9 +4632,31 @@ export function createPedestrians(region, scene, opts = {}) {
     resetWantedLevel() { wantedLevel = 0; wantedDecayT = 0; },
     /** A10: Trigger an external 2-hop PanicField pulse (e.g. crash/explosion). */
     emitPanicPulse,
+    /** An explosion or gunfire: everyone in earshot runs, and their running spreads it further. */
+    notifyBlast(x, z, power = 1) {
+      const p = Math.max(0.3, Math.min(1, power));
+      emitPanicPulse(x, z, p, 0, 5, 30 + 30 * p);
+    },
     /** A06 / P01-P03: 3D PSX overhead bubble inspection & test spawn hooks. */
     getBubbles: () => (npcBubbles ? npcBubbles.getActive() : []),
     spawnBubble: (...args) => (npcBubbles ? npcBubbles.spawn(...args) : null),
+    /** Test/inspection hook: a read-only snapshot of the live walkers (position, driver flag, waiting, fleeing). */
+    inspectAgents() {
+      const out = [];
+      for (const a of live.values()) {
+        if (a.gone) continue;
+        const act = a.s && a.s.acts ? a.s.acts[a.k] : null;
+        const pl = act ? act.place : null;
+        out.push({
+          id: a.res && a.res.id, x: a.x, z: a.z, isDriver: !!a.isDriver, waiting: (a.wait || 0) > 0.1, fleeing: (a.fleeT || 0) > 0, confront: (a.confrontT || 0) > 0, officer: !!a.officer,
+          // debug view of the routine: what they are doing and where they are headed
+          mode: a.mode, role: a.res && a.res.role, k: a.k, speed: a.speed, dist: a.dist, routeLen: a.route ? a.route.len : 0,
+          stay: act ? act.stay : '', place: pl ? (pl.kind === 'door' ? 'door:' + ((pl.door && (pl.door.use === 'shop' ? (pl.door.shop && pl.door.shop.type) : pl.door.use)) || '?') : (pl.spot || pl.kind)) : '',
+          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state, hp: a.hp, down: a.down, fightT: a.fightT, confrontT: a.confrontT, shoveBackCd: a.shoveBackCd, staggerT: a.staggerT, copCallT: a.copCallT, personality: a.res.personality || null,
+        });
+      }
+      return out;
+    },
     /** A02: Expose most recent vehicle collider list for physical paramedic collision checks. */
     getRecentCars: () => lastCars,
     /** G04 / G05: Lightweight zero-alloc stats including current timePeriod and active encounters. */
@@ -4171,7 +4752,7 @@ export function createPedestrians(region, scene, opts = {}) {
 function distToSeg(px, pz, ax, az, bx, bz) {
   const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
   const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2));
-  return Math.hypot(ax + dx * t - px, az + dz * t - pz);
+  return hypot2(ax + dx * t - px, az + dz * t - pz);
 }
 
 export { CLOCK_RATE };

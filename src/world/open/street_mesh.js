@@ -7,6 +7,8 @@ import { propGeometry, parkedCarGeometry, urbanTreeGeometry, streetlightGeometry
 import { STOREFRONT_SLOTS, doorAtlasUV } from './materials.js';
 import { isEnterableBuilding } from './lots.js';
 import { hash2i } from './rng.js';
+import { hypot2 } from '../../shared/math.js';
+import { setShadowSubset } from '../../render/shadow_subset.js';
 
 const hash01 = (x, z) => hash2i(Math.round(x * 10), Math.round(z * 10), 0x5f0e) / 4294967296;
 
@@ -138,7 +140,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
   if (cPolys) {
     const yOff = ROAD_LAYER_LIFT.SIDEWALK;
     const addSkirt = (ax, ay, az, bx, by, bz, drop, col, fnx, fnz) => {
-      if (Math.hypot(bx - ax, bz - az) < 0.05) return;
+      if (hypot2(bx - ax, bz - az) < 0.05) return;
       const k0 = B.v(ax, ay, az, 0, 0.1, col);
       const k1 = B.v(bx, by, bz, 1, 0.1, col);
       const k2 = B.v(bx, by - drop, bz, 1, 0, mulc(col, 0.8));
@@ -183,7 +185,7 @@ function buildSidewalks(region, cx, cz, lod, mats, group, sharedSidewalkBucket) 
         // 3-segment curved inner curb skirt
         for (let k = 0; k < arc.length - 1; k++) {
           const a = arc[k], b = arc[k + 1];
-          const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+          const dx = b.x - a.x, dz = b.z - a.z, l = hypot2(dx, dz) || 1;
           // Outward toward road (opposite of pOut)
           let fnx = -dz / l, fnz = dx / l;
           const mx = (a.x + b.x) * 0.5, mz = (a.z + b.z) * 0.5;
@@ -457,6 +459,19 @@ class Merge {
     this.iCount = iOff;
   }
   empty() { return this.iCount === 0; }
+  /** Appends another Merge's vertices and triangles after this one's. */
+  append(o) {
+    if (!o || o.iCount === 0) return;
+    const baseV = this.vCount, baseI = this.iCount;
+    this._growV(baseV + o.vCount);
+    this._growI(baseI + o.iCount);
+    this.p.set(o.p.subarray(0, o.vCount * 3), baseV * 3);
+    this.uv.set(o.uv.subarray(0, o.vCount * 2), baseV * 2);
+    this.c.set(o.c.subarray(0, o.vCount * 3), baseV * 3);
+    for (let k = 0; k < o.iCount; k++) this.i[baseI + k] = o.i[k] + baseV;
+    this.vCount = baseV + o.vCount;
+    this.iCount = baseI + o.iCount;
+  }
   geometry() {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(this.p.slice(0, this.vCount * 3), 3));
@@ -490,6 +505,9 @@ function lod1TreeGeometry() {
 }
 
 const TRUNK_BARK_TINT = new THREE.Color(0.38, 0.28, 0.20);
+// R10: props tall or wide enough for their shadow to read; the rest sit inside a building's or a car's shadow
+const SHADOW_PROPS = new Set(['trafficlight', 'shelter', 'busSign', 'stopSign', 'phone', 'shed', 'swing', 'clothesline',
+  'picket', 'hedge', 'lowWall', 'table']);
 
 function mergeBucketInto(merge, bucket) {
   if (!bucket || bucket.empty()) return;
@@ -512,6 +530,10 @@ function mergeBucketInto(merge, bucket) {
 function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
   const S = streetscape(region), H = region.ground.sampleHeight;
   const ch = S.chunk(cx, cz);
+  // R10: street furniture is split in two: MS casts shadows (poles, trunks, shelters, fences), M only receives them
+  // (benches, bins, kerb boxes, parked-car wheels, facade trim). They end up in one mesh, casters first, and the
+  // shadow pass draws just the casters' part of the index.
+  const MS = new Merge();
   const M = new Merge();
   const ML = new Merge();
   const MLP = new Merge();
@@ -550,13 +572,13 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     if (tree && lod === 0) {
       // C12: Fold bark-tinted urban tree trunks + iron grates into unified street-props (M); canopy -> mats.foliage
       const [gTrunk, gGrate, gCanopy] = urbanTreeGeometry(p.kind === 'lawnTree');
-      if (gTrunk) M.add(gTrunk, _m, TRUNK_BARK_TINT);
+      if (gTrunk) MS.add(gTrunk, _m, TRUNK_BARK_TINT);
       if (gGrate) M.add(gGrate, _m, GREENS[0]);
       if (gCanopy) MT.add(gCanopy, _m, GREENS[p.g || 0]);
     } else if (kind === 'streetlight' && lod === 0) {
       // A36, B21 & E22: pole metal -> M, emissive bulb -> ML, slope-aligned sodium pool -> MLP at road height + 0.03
       const [gPole, gBulb, gPool] = streetlightGeometry();
-      if (gPole) M.add(gPole, _m, GREENS[0]);
+      if (gPole) MS.add(gPole, _m, GREENS[0]);
       if (gBulb) ML.add(gBulb, _m, GREENS[0]);
       if (gPool) {
         // A30 / P52: Conform streetlight ground glow pool vertices to terrain + curb height at ROAD_LAYER_LIFT.STREETLIGHT_POOL
@@ -600,7 +622,7 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
         MLP.iCount = iOff;
       }
     } else {
-      const target = tree ? MT : kind === 'streetlight' ? ML : M;
+      const target = tree ? MT : kind === 'streetlight' ? ML : (lod === 0 && SHADOW_PROPS.has(kind)) ? MS : M;
       const geo = lod >= 1 ? lod1Geo : propGeometry(kind, p.v || 0);
       target.add(geo, _m, tree ? GREENS[p.g || 0] : GREENS[0]);
     }
@@ -637,10 +659,17 @@ function buildProps(region, cx, cz, lod, mats, group, sharedBuckets) {
     m.castShadow = true; m.receiveShadow = true;
     group.add(m);
   }
-  if (!M.empty()) {
-    const m = new THREE.Mesh(M.geometry(), mats.street);
+  const casterIdx = MS.iCount;
+  MS.append(M);
+  if (!MS.empty()) {
+    const geo = MS.geometry();
+    const m = new THREE.Mesh(geo, mats.street);
     m.name = 'street-props';
-    if (lod === 0) { m.castShadow = true; m.receiveShadow = true; }
+    if (lod === 0) {
+      m.receiveShadow = true;
+      m.castShadow = casterIdx > 0;
+      if (casterIdx > 0 && casterIdx < MS.iCount) setShadowSubset(geo, casterIdx);
+    }
     group.add(m);
   }
   if (!ML.empty()) {

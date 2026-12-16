@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { generateRegion } from '../src/world/open/region.js';
 import { roadIndex, clearOfRoads } from '../src/world/open/lots.js';
-import { streetscape, signalPhase, isSignalizedNode, PROP_SIZE } from '../src/world/open/streetscape.js';
+import { streetscape, signalPhase, remainingRedSec, isSignalizedNode, PROP_SIZE, SIGNAL_CYCLE, PARKED_FROM_CURB } from '../src/world/open/streetscape.js';
 import { laneOffset } from '../src/world/open/traffic.js';
 import { createStreamer } from '../src/world/open/streamer.js';
 import { createOpenMaterials, paintMultiLaneAsphalt } from '../src/world/open/materials.js';
@@ -20,7 +20,7 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
     // avenue travel lane vs curb-parked car clearance for a 2.5 m wide truck (hx = 1.25)
     const av = region.roads.edges.find((e) => e.kind === 'avenue');
     const truckOuter = laneOffset(av) + 1.25;
-    const parkedInner = (av.width / 2 - 1.35) - PROP_SIZE.parked.hx;
+    const parkedInner = (av.width / 2 - PARKED_FROM_CURB - 0.05) - PROP_SIZE.parked.hx;
     expect(parkedInner - truckOuter).toBeGreaterThanOrEqual(0.8);
   });
 
@@ -68,7 +68,7 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
   it('alternates signalPhase cleanly between NS and EW approaches', () => {
     for (const nodeId of [0, 7, 42, 113]) {
       let nsGreen = 0, ewGreen = 0, conflict = 0;
-      for (let t = 0; t < 14; t += 0.5) {
+      for (let t = 0; t < SIGNAL_CYCLE; t += 0.5) {
         const ns = signalPhase(nodeId, t, 0, 1);
         const ew = signalPhase(nodeId, t, 1, 0);
         if (ns === 'green') nsGreen++;
@@ -78,6 +78,19 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
       expect(nsGreen).toBeGreaterThan(0);
       expect(ewGreen).toBeGreaterThan(0);
       expect(conflict).toBe(0);
+    }
+  });
+
+  it('leaves a red long enough to walk across a wide avenue, with an all-red gap between greens', () => {
+    for (const nodeId of [0, 7, 42, 113]) {
+      let maxRed = 0, allRed = 0;
+      for (let t = 0; t < SIGNAL_CYCLE; t += 0.25) {
+        maxRed = Math.max(maxRed, remainingRedSec(nodeId, t, 0, 1));
+        if (signalPhase(nodeId, t, 0, 1) === 'red' && signalPhase(nodeId, t, 1, 0) === 'red') allRed++;
+      }
+      // 16 m crossing at a slow 1.1 m/s walk (×1.35 crossing pace) plus the 1.5 s margin peds keep
+      expect(maxRed).toBeGreaterThan(16 / (1.1 * 1.35) + 1.5);
+      expect(allRed).toBeGreaterThan(0);
     }
   });
 
@@ -101,7 +114,8 @@ describe('open-world scale & placement (Bloco 1 + 2)', () => {
       for (const p of ch.props) {
         if (!foundCrane && p.kind === 'crane') {
           st.update(p.x, p.z, 0);
-          if (st.colliders.some((c) => c.solid && c.label === 'crane')) foundCrane = true;
+          // a crane is four leg colliders and a boom ('crane_leg', 'crane_boom')
+          if (st.colliders.some((c) => c.solid && c.label.startsWith('crane'))) foundCrane = true;
         }
         if (foundFence && foundCrane) break;
       }

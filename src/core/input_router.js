@@ -113,6 +113,7 @@ export function attachInputRouter(deps) {
     else if (code === 'KeyY' && !(st.onFoot && st.onFoot.state.active)) {
       if (!modalCaptureActive) actions.honk();
     }
+    else if (code === 'KeyY' && !modalCaptureActive && actions.punch) actions.punch();
     else if (code === 'Space' && replayActive) st.replaySys.togglePlay();
   }
 

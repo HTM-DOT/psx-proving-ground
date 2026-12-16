@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import './render/skip_hidden_matrices.js';
 import { registry } from './registry.js';
-import { clamp, wrapAngle } from './shared/math.js';
+import { clamp, wrapAngle, hypot2 } from './shared/math.js';
 import { createHorizon } from './render/horizon.js';
 import { liftOverCar } from './shared/camera.js';
 import { buildPixelHUD } from './ui/hud_canvas.js';
@@ -18,6 +19,7 @@ import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
+import { createMelee, MELEE } from './game/melee.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
 import {
   buildInterior, buildRoofAccessBox, doorNear, getDoorScheduleInfo, getKeeperLine, isDoorOpen,
@@ -125,6 +127,7 @@ import './game/survival_and_photomode.js';
       return typeof people.spawnBubble === 'function' ? _npcBubbleAdapter : null;
     }
     function notifySeamlessEvent(type, x, z) {
+      if (type === 'explosion' && people && typeof people.notifyBlast === 'function') people.notifyBlast(x, z, 1);
       if (track && track.seamlessInteriors && typeof track.seamlessInteriors.notifyExternalEvent === 'function') {
         _seamExtEvtScratch.type = type;
         _seamExtEvtScratch.x = x;
@@ -146,6 +149,10 @@ import './game/survival_and_photomode.js';
     const _emsMiniArr = [null];
     let _claimedTrafficPose = null;
     let _lastFrameWorkMs = 0;
+    let _worldDtAcc = 0;
+    // a few frames after a map is built, compile every material in the scene at once (behind the
+    // loading fade) instead of one by one the first time each comes into view while driving
+    let _shaderWarmFrames = 0;
     let minimap = null;
     let forceMapRebuild = false;
     const promoted = []; // traffic cars a crash turned into physics cars: {sim, vis, idleSec, recoverMode}
@@ -175,6 +182,18 @@ import './game/survival_and_photomode.js';
 
     // on foot: F gets out of a stopped car and back in beside it
     const onFoot = createOnFoot();
+    const melee = createMelee();
+    let punchHintShown = false;
+    // like GTA: each punch turns to whoever is right in front and steps in if they are just out of reach
+    function meleeLockOn() {
+      const w = onFoot.state;
+      if (!people || typeof people.meleeTargetNear !== 'function') return;
+      const tg = people.meleeTargetNear(w.pos.x, w.pos.z, w.yaw, 2.4);
+      if (!tg) return;
+      w.yaw = Math.atan2(-(tg.x - w.pos.x), -(tg.z - w.pos.z));
+      const tdx = tg.x - w.pos.x, tdz = tg.z - w.pos.z, td = hypot2(tdx, tdz);
+      if (td > 1.0) { const lunge = Math.min(4, (td - 0.8) * 4); w.vel.x += tdx / td * lunge; w.vel.z += tdz / td * lunge; }
+    }
     let walkerBody = null;
     let footCamYaw = 0, footCamPitch = 0.2;
     let footCamDist = 3.6;
@@ -310,7 +329,7 @@ import './game/survival_and_photomode.js';
     function isNearRoofReturn() {
       if (!activeRoofAccess || !activeRoofAccess.exitDoor || !onFoot.state.active || interior) return false;
       const w = onFoot.state, ed = activeRoofAccess.exitDoor;
-      return Math.hypot(w.pos.x - ed.x, w.pos.z - ed.z) < 2.1 && Math.abs(w.pos.y - ed.y) < 2.0;
+      return hypot2(w.pos.x - ed.x, w.pos.z - ed.z) < 2.1 && Math.abs(w.pos.y - ed.y) < 2.0;
     }
     function findNearestBench(px, pz) {
       if (!track || !track.region || interior) return null;
@@ -325,7 +344,7 @@ import './game/survival_and_photomode.js';
           for (let k = 0; k < ch.spots.length; k++) {
             const sp = ch.spots[k];
             if (!sp || sp.kind !== 'bench') continue;
-            const d = Math.hypot(sp.x - px, sp.z - pz);
+            const d = hypot2(sp.x - px, sp.z - pz);
             if (d < bestD) {
               bestD = d;
               _benchScratch.x = sp.x;
@@ -346,7 +365,7 @@ import './game/survival_and_photomode.js';
       let best = null, bestD = 2.1;
       for (let i = 0; i < interior.interactables.length; i++) {
         const it = interior.interactables[i];
-        const d = Math.hypot(w.pos.x - it.x, w.pos.z - it.z);
+        const d = hypot2(w.pos.x - it.x, w.pos.z - it.z);
         if (d < bestD) { bestD = d; best = it; }
       }
       return best;
@@ -357,7 +376,7 @@ import './game/survival_and_photomode.js';
       let best = null, bestD = 2.6;
       for (let i = 0; i < activeRoofAccess.interactables.length; i++) {
         const it = activeRoofAccess.interactables[i];
-        const d = Math.hypot(w.pos.x - it.x, w.pos.z - it.z);
+        const d = hypot2(w.pos.x - it.x, w.pos.z - it.z);
         if (d < bestD) { bestD = d; best = it; }
       }
       return best;
@@ -645,14 +664,14 @@ import './game/survival_and_photomode.js';
     }
     function isNearKeeper() {
       if (!interior || !interior.keeper || !onFoot.state.active) return false;
-      return Math.hypot(onFoot.state.pos.x - interior.keeper.x, onFoot.state.pos.z - interior.keeper.z) < 2.6;
+      return hypot2(onFoot.state.pos.x - interior.keeper.x, onFoot.state.pos.z - interior.keeper.z) < 2.6;
     }
     function nearElevator() {
       if (!interior || !interior.elevators || !interior.elevators.length || !onFoot.state.active) return null;
       const w = onFoot.state;
       for (let i = 0; i < interior.elevators.length; i++) {
         const el = interior.elevators[i];
-        if (Math.hypot(w.pos.x - el.x, w.pos.z - el.z) < 1.85) return el;
+        if (hypot2(w.pos.x - el.x, w.pos.z - el.z) < 1.85) return el;
       }
       return null;
     }
@@ -728,12 +747,12 @@ import './game/survival_and_photomode.js';
     const _hornPos = { x: 0, z: 0 };
     const _crashPos = { x: 0, z: 0 };
     const _pedEnv = {
-      rain: false, rainIntensity: 0, horn: null, crash: null, signalTime: null,
+      rain: false, rainIntensity: 0, horn: null, crash: null, siren: null, signalTime: null,
       openDoors: null, onPedDoorPass: null, playerHorn: false, playerBurnout: false,
       playerSmoking: false, playerPos: null,
       heatLevel: 0, policeSirenActive: false, gameMinute: 465
     };
-    const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0 };
+    const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0, punch: 0, punchSide: -1, guard: 0 };
     const _walkerRagdollMod = { ragdoll: 0, ragdollTime: 0, airborne: false, idleTime: 0, faceExpr: 2 };
     const _patronPoseMod = { counterIdle: true, sit: 0, idleTime: 0, headYaw: 0 };
     const _minimapExtra = { onFoot: false, hasCar: false, carX: 0, carZ: 0, doors: null, interior: null, traffic: null, police: null, ems: _emptyArr, contractTarget: null };
@@ -861,9 +880,130 @@ import './game/survival_and_photomode.js';
     let _bustedReleaseTimer = 0;
     let _nearGarageBayPrompt = false;
 
-    function escalateHeat(points, reason) {
+    // Who the police are after: the player's car, or the player themself once they are on foot
+    // (the empty car stays where it is; the units come for the person, not the parked car).
+    const _footHeatTarget = { pos: null, vel: null, yaw: 0, spec: { halfWidth: 0.35, halfLength: 0.35 }, onFoot: true, car: null };
+    function heatTarget() {
+      if (onFoot && onFoot.state && onFoot.state.active && onFoot.state.pos && onFoot.state.vel) {
+        _footHeatTarget.pos = onFoot.state.pos;
+        _footHeatTarget.vel = onFoot.state.vel;
+        _footHeatTarget.yaw = onFoot.state.yaw || 0;
+        _footHeatTarget.car = playerSim;
+        return _footHeatTarget;
+      }
+      return playerSim;
+    }
+
+    // Officers on foot: when the player is out of the car and a cruiser has stopped near them, the
+    // officers get out and run after them (two at three stars or more).
+    let _officerDeployed = new WeakSet();
+    const _officers = [];
+    function deployOfficers() {
+      if (!aiFleet || !people || typeof people.spawnOfficer !== 'function') return;
+      const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
+      const wanted = !!(hs && hs.heatLevel > 0);
+      for (let i = _officers.length - 1; i >= 0; i--) {
+        const o = _officers[i];
+        if (!o || o.gone || !o.officer) { _officers.splice(i, 1); continue; }
+        if (!wanted) o.officerT = 0; // the chase is over: they head back
+      }
+      if (!wanted) { _officerDeployed = new WeakSet(); return; }
+      if (!onFoot.state.active || interior || _officers.length >= 4) return;
+      const w = onFoot.state.pos;
+      const sims = aiFleet.getAISims();
+      for (let i = 0; i < sims.length; i++) {
+        const s = sims[i];
+        if (!s || !s.pos || _officerDeployed.has(s) || s.engineSeized) continue;
+        if (hypot2(s.vel.x, s.vel.z) > 2.0 || hypot2(s.pos.x - w.x, s.pos.z - w.z) > 35) continue;
+        _officerDeployed.add(s);
+        const n = hs.heatLevel >= 3 ? 2 : 1;
+        for (let k = 0; k < n && _officers.length < 4; k++) {
+          const o = people.spawnOfficer(s.pos.x, s.pos.z, s.yaw || 0, k === 0 ? 1 : -1);
+          if (o) _officers.push(o);
+        }
+        return; // one cruiser per frame
+      }
+    }
+
+    function escalateHeat(points, reason, where) {
       if (aiFleet && typeof aiFleet.addHeat === 'function' && playerSim) {
-        aiFleet.addHeat(points, reason, playerSim);
+        aiFleet.addHeat(points, reason, heatTarget(), where);
+      }
+    }
+
+    // A crash or a hit person only raises the wanted level on the spot when a police unit sees it or
+    // the player is already wanted; otherwise it is up to a witness calling it in (one star, and the
+    // police start from the scene of the crime).
+    // A police car that drives into the player is not a new crime by the player.
+    function rammedByPolice(p) {
+      if (!aiFleet || !p || !playerSim || !aiFleet.getMode) return false;
+      const onPatrol = typeof aiFleet.isPatrolling === 'function' && aiFleet.isPatrolling();
+      if (aiFleet.getMode() !== 'POLICE' && !onPatrol) return false;
+      const sims = aiFleet.getAISims();
+      const pSpd = hypot2(playerSim.vel.x, playerSim.vel.z);
+      for (let i = 0; i < sims.length; i++) {
+        const s = sims[i];
+        if (!s || !s.pos) continue;
+        if (hypot2(s.pos.x - p.x, s.pos.z - p.z) < 6.5 && hypot2(s.vel.x, s.vel.z) >= pSpd - 1) return true;
+      }
+      return false;
+    }
+
+    // A patrol cruiser in ordinary traffic whose officers can see the player right now, or null.
+    function trafficPatrolWitness() {
+      if (!traffic || typeof traffic.cars !== 'function' || !aiFleet || typeof aiFleet.patrolCanSee !== 'function' || !playerSim) return null;
+      const list = traffic.cars();
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c.police && aiFleet.patrolCanSee(c.x, c.z, c.yaw, heatTarget(), track)) return c;
+      }
+      return null;
+    }
+
+    // The patrol car leaves traffic and becomes a pursuit unit right where it is.
+    function trafficPatrolJoinsChase(id) {
+      if (!traffic || typeof traffic.consumeCarById !== 'function' || !aiFleet || typeof aiFleet.addPoliceUnitAt !== 'function') return false;
+      const got = traffic.consumeCarById(id);
+      if (!got || !got.ok) return false;
+      const y = track && track.sampleHeight ? track.sampleHeight(got.x, got.z) + 0.75 : (got.y || 0) + 0.75;
+      return !!aiFleet.addPoliceUnitAt({ x: got.x, y: y, z: got.z, yaw: got.yaw, speed: got.speed });
+    }
+
+    function escalateIfWitnessedByPolice(points, reason) {
+      if (!aiFleet || !playerSim) return;
+      const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
+      // a crash only counts when a cruiser saw it (or has you in sight right now); smashing into
+      // things while hiding no longer resets the escape timer or adds stars out of nowhere
+      const inSightNow = hs && hs.heatLevel > 0 && hs.seen;
+      const seen = inSightNow || (typeof aiFleet.policeCanSee === 'function' && aiFleet.policeCanSee(heatTarget(), track));
+      if (seen) { escalateHeat(points, reason); return; }
+      // GTA-style: a patrol car driving by saw it. Its officers call it in and come after you.
+      const witness = trafficPatrolWitness();
+      if (witness) {
+        const id = witness.id;
+        escalateHeat(points, reason);
+        trafficPatrolJoinsChase(id);
+      }
+    }
+
+    // After a chase, a unit drives back into ordinary traffic as a patrol car.
+    function _retireToTraffic(sim) {
+      return !!(traffic && traffic.reabsorbPromotedCar(sim, 0xe8edf2, 'sedan', true));
+    }
+
+    // While you are wanted, patrol cars in traffic close by join the chase (one per frame, and not
+    // more than the wanted level calls for plus two).
+    function pullNearbyPatrolsIntoChase() {
+      if (!aiFleet || !traffic || !playerSim || typeof traffic.cars !== 'function') return;
+      const hs = typeof aiFleet.getHeatState === 'function' ? aiFleet.getHeatState() : null;
+      if (!hs || hs.heatLevel <= 0 || aiFleet.getCount() >= hs.heatLevel + 2) return;
+      const list = traffic.cars();
+      const tp = heatTarget().pos;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c.police || hypot2(c.x - tp.x, c.z - tp.z) > 140) continue;
+        trafficPatrolJoinsChase(c.id);
+        return;
       }
     }
 
@@ -883,8 +1023,11 @@ import './game/survival_and_photomode.js';
       else if (baseEv === 'evaded') msg = t('police.escaped') || 'PURSUIT EVADED — HEAT CLEARED';
       else if (baseEv === 'heat_cleared') msg = t('garage.heatCleared') || t('police.escaped') || 'HEAT CLEARED';
       else if (baseEv === 'heat_cooled') msg = t('police.evadingSub') || 'OUT OF SIGHT — STAY LOW TO ESCAPE';
+      else if (baseEv === 'spotted') msg = t('police.spotted') || 'DISPATCH: SUSPECT SPOTTED — ALL UNITS CLOSE IN';
       else if (baseEv === 'busted') {
-        msg = t('police.bustedSub') || 'BUSTED — VEHICLE IMPOUNDED';
+        msg = onFoot.state.active
+          ? (t('police.bustedFootSub') || 'BUSTED — YOU WERE ARRESTED')
+          : (t('police.bustedSub') || 'BUSTED — VEHICLE IMPOUNDED');
         if (aiFleet && typeof aiFleet.clearHeat === 'function') aiFleet.clearHeat();
         _bustedReleaseTimer = 1.4;
       }
@@ -1391,7 +1534,7 @@ import './game/survival_and_photomode.js';
           for (let i = 0; i < candidates.length; i++) {
             const d = candidates[i];
             if (!d || typeof d.x !== 'number' || typeof d.z !== 'number') continue;
-            const dist = Math.hypot(d.x - fx, d.z - fz);
+            const dist = hypot2(d.x - fx, d.z - fz);
             if (dist < 110) continue;
             const err = Math.abs(dist - desiredDist);
             if (err < bestErr) {
@@ -1560,7 +1703,7 @@ import './game/survival_and_photomode.js';
     function promoteTraffic(car) {
       // A21: If player just possessed this ambient traffic car, consume it cleanly without spawning a duplicate
       if (_claimedTrafficPose && simClockSec < _claimedTrafficPose.expires) {
-        if (Math.hypot(car.x - _claimedTrafficPose.x, car.z - _claimedTrafficPose.z) < 4.5) {
+        if (hypot2(car.x - _claimedTrafficPose.x, car.z - _claimedTrafficPose.z) < 4.5) {
           _claimedTrafficPose = null;
           return true;
         }
@@ -1568,12 +1711,19 @@ import './game/survival_and_photomode.js';
       // A13: Reject glancing low-speed distant impacts so STOPPED_HAZARD/FLEE_PANIC/REJOIN_TRAFFIC stay reachable
       const focusX = playerSim && playerSim.pos ? playerSim.pos.x : car.x;
       const focusZ = playerSim && playerSim.pos ? playerSim.pos.z : car.z;
-      const dist = Math.hypot(car.x - focusX, car.z - focusZ);
+      const dist = hypot2(car.x - focusX, car.z - focusZ);
       const impactSpeed = typeof car.impactSeverity === 'number' ? car.impactSeverity * 18.0 : (car.speed || 0);
       if (impactSpeed < 6.5 && dist > 45) return false;
+      // ramming a patrol car is a crime the officers inside saw: they come straight after you
+      if (car.police && dist < 16 && impactSpeed >= 3.0 && aiFleet && typeof aiFleet.addPoliceUnitAt === 'function') {
+        _lastImpactHeatSec = simClockSec;
+        escalateHeat(70, 'assault_officer');
+        const y0 = track.sampleHeight(car.x, car.z) + 0.75;
+        if (aiFleet.addPoliceUnitAt({ x: car.x, y: y0, z: car.z, yaw: car.yaw, speed: car.speed })) return true;
+      }
       if (impactSpeed >= 10.0 && dist < 14 && (simClockSec - _lastImpactHeatSec) > 2.5) {
         _lastImpactHeatSec = simClockSec;
-        escalateHeat(55, 'traffic_impact');
+        escalateIfWitnessedByPolice(55, 'traffic_impact');
       }
       const VM = root.VehicleModels, VP = root.VehiclePhysics;
       const specKey = VM.VEHICLE_SPECS[car.specKey] ? car.specKey : 'sedan90';
@@ -1591,6 +1741,7 @@ import './game/survival_and_photomode.js';
       }
       const vis = VM.buildVehicleVisuals(specKey, texFactory, {});
       if (vis.setPaintColor) vis.setPaintColor(car.color);
+      if (car.police && vis.setPoliceMode) vis.setPoliceMode(true, true);
       if (vis.setXRay) vis.setXRay(xrayEnabled);
       if (vis.setHeadlights) vis.setHeadlights(headlightsOn);
       const isFlirActive = Boolean(thermalVisionEnabled || (crashCamThermal && crashCamThermal.isThermalActive && crashCamThermal.isThermalActive()));
@@ -1610,7 +1761,9 @@ import './game/survival_and_photomode.js';
       sim.vel.z = -Math.cos(car.yaw) * car.speed;
       vis.root.position.set(sim.pos.x, sim.pos.y, sim.pos.z);
       vis.root.rotation.set(sim.pitch, sim.yaw, sim.roll, 'YXZ');
-      promoted.push({ sim: sim, vis: vis, color: car.color, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0 });
+      // A real knock from the player (close by, not a scrape) makes the driver get out once the car stops
+      const hitByPlayer = dist < 16 && impactSpeed >= 3.0;
+      promoted.push({ sim: sim, vis: vis, color: car.color, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0, hitByPlayer: hitByPlayer, impact: impactSpeed, settleSec: 0, driverOut: false });
       return true;
     }
 
@@ -1671,6 +1824,7 @@ import './game/survival_and_photomode.js';
       }
       showLoading(false);
       forceMapRebuild = false;
+      _shaderWarmFrames = 4;
       currentMapId = newMapId;
       const wasThermalActive = Boolean(thermalVisionEnabled || (crashCamThermal && crashCamThermal.isThermalActive && crashCamThermal.isThermalActive()));
       if (crashCamThermal && typeof crashCamThermal.resetSceneTargets === 'function') {
@@ -1884,13 +2038,20 @@ import './game/survival_and_photomode.js';
         hudFull = !hudFull;
         document.body.classList.toggle('psx-hud-full', hudFull);
       },
+      punch: function () {
+        unlockAudio();
+        const w = onFoot.state;
+        if (!w.active || w.seated || w.down > 0 || w.mantling || interior || activeRoofAccess || boardingTarget) return false;
+        melee.press();
+        return true;
+      },
       interact: function () {
         unlockAudio();
         if (!onFoot.state.active) return false;
         const w = onFoot.state;
         // 1. Inside interior: exit door, elevator, or living keeper services (PROP-66/69)
         if (interior) {
-          if (interior.kind !== 'panoramic_office' && Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55) {
+          if (interior.kind !== 'panoramic_office' && hypot2(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55) {
             leaveDoor();
             return true;
           }
@@ -2255,7 +2416,7 @@ import './game/survival_and_photomode.js';
         if (onFoot.state.active) {
           const w = onFoot.state;
           if (interior) {
-            if (interior.kind !== 'panoramic_office' && Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55) { leaveDoor(); return; }
+            if (interior.kind !== 'panoramic_office' && hypot2(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55) { leaveDoor(); return; }
             const el = nearElevator();
             if (el) { useElevator(el); return; }
             if (isNearKeeper() || findNearestInteriorProp()) { actions.interact(); return; }
@@ -2265,8 +2426,8 @@ import './game/survival_and_photomode.js';
           }
           if (isNearRoofReturn()) { actions.interact(); return; }
           if (w.seated) { standUpWalker(); return; }
-          const carD = Math.hypot(playerSim.pos.x - w.pos.x, playerSim.pos.z - w.pos.z);
-          const doorD = nearDoor ? Math.hypot(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
+          const carD = hypot2(playerSim.pos.x - w.pos.x, playerSim.pos.z - w.pos.z);
+          const doorD = nearDoor ? hypot2(nearDoor.x - w.pos.x, nearDoor.z - w.pos.z) : Infinity;
           // A21: Unified search across playerSim, promoted, aiFleet, and ambient traffic.cars()
           _enterCarsScratch.length = 0;
           const aiE = aiFleet ? aiFleet.getAISims() : [];
@@ -2299,7 +2460,7 @@ import './game/survival_and_photomode.js';
             const hw = ((playerSim.spec && playerSim.spec.halfWidth) || 0.9) + 0.5;
             const lx = playerSim.pos.x - co * hw, lz = playerSim.pos.z + sn * hw;
             const rx = playerSim.pos.x + co * hw, rz = playerSim.pos.z - sn * hw;
-            const useL = Math.hypot(w.pos.x - lx, w.pos.z - lz) <= Math.hypot(w.pos.x - rx, w.pos.z - rz);
+            const useL = hypot2(w.pos.x - lx, w.pos.z - lz) <= hypot2(w.pos.x - rx, w.pos.z - rz);
             boardingTarget = { x: useL ? lx : rx, z: useL ? lz : rz, yaw: playerSim.yaw || 0, side: useL ? -1 : 1 };
             boardingStart.x = w.pos.x; boardingStart.z = w.pos.z;
             boardingT = FOOT_CAM_BLEND_DUR;
@@ -2378,7 +2539,7 @@ import './game/survival_and_photomode.js';
           }
           const reach = ((playerSim.spec && playerSim.spec.halfLength) || 2.2) + 1.6;
           if (carD < reach + 2.4) {
-            const carSpd = Math.hypot((playerSim.vel && playerSim.vel.x) || 0, (playerSim.vel && playerSim.vel.z) || 0);
+            const carSpd = hypot2((playerSim.vel && playerSim.vel.x) || 0, (playerSim.vel && playerSim.vel.z) || 0);
             if (w.down > 0) footNoticeText = t('prompts', 'recoveringImpact');
             else if (Math.abs(playerSim.roll || 0) >= 0.9 || Math.abs(playerSim.pitch || 0) >= 0.9) footNoticeText = t('prompts', 'vehicleOverturned');
             else if (carSpd >= 3.5) footNoticeText = t('prompts', 'vehicleTooFast');
@@ -2428,6 +2589,8 @@ import './game/survival_and_photomode.js';
           cameraCtrl.resetExteriorCamera(pipe.camera, false);
           document.body.classList.remove('psx-cockpit');
           document.body.classList.add('on-foot');
+          melee.cancel();
+          if (!punchHintShown) { punchHintShown = true; footNoticeText = t('prompts', 'punchHint'); footNoticeTimer = 3.2; }
         } else {
           footNoticeText = t('prompts', 'doorLocked');
           footNoticeTimer = 2.0;
@@ -2443,7 +2606,7 @@ import './game/survival_and_photomode.js';
         hornTimer = 0.75;
         const yaw = playerSim.yaw || 0;
         const hx = -Math.sin(yaw), hz = -Math.cos(yaw);
-        const spd = playerSim.vel ? Math.hypot(playerSim.vel.x || 0, playerSim.vel.z || 0) : 0;
+        const spd = playerSim.vel ? hypot2(playerSim.vel.x || 0, playerSim.vel.z || 0) : 0;
         if (traffic && typeof traffic.notifyHorn === 'function') {
           traffic.notifyHorn(playerSim.pos.x, playerSim.pos.z, hx, hz);
         }
@@ -2807,10 +2970,19 @@ import './game/survival_and_photomode.js';
       if (!isUiTarget(e.target)) e.preventDefault();
     });
 
+    let clickDownX = 0, clickDownY = 0, clickDownSec = -1;
+    window.addEventListener('pointerup', function (e) {
+      if (e.button !== 0 || clickDownSec < 0 || e.pointerType === 'touch') return;
+      const quick = simClockSec - clickDownSec < 0.35;
+      const still = Math.abs(e.clientX - clickDownX) + Math.abs(e.clientY - clickDownY) < 8;
+      clickDownSec = -1;
+      if (quick && still && onFoot.state.active && !isModalCaptureActive()) actions.punch();
+    }, { passive: true });
     window.addEventListener('pointerdown', function (e) {
       unlockAudio();
       if (isUiTarget(e.target)) return;
       if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 0) { clickDownX = e.clientX; clickDownY = e.clientY; clickDownSec = simClockSec; }
       dragging = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
@@ -2997,7 +3169,15 @@ import './game/survival_and_photomode.js';
 
       const bVal = (btns[1] && btns[1].pressed) ? 1 : 0;
       const rbVal = (btns[5] && btns[5].pressed) ? 1 : 0;
-      gpInput.handbrake = Math.max(bVal, rbVal);
+      if (onFoot.state.active) {
+        // on foot B throws a punch (RB still runs)
+        if (bVal && !gpPrevButtons[1]) actions.punch();
+        gpPrevButtons[1] = bVal;
+        gpInput.handbrake = rbVal;
+      } else {
+        gpPrevButtons[1] = bVal;
+        gpInput.handbrake = Math.max(bVal, rbVal);
+      }
 
       gpInput.camX = axes.length > 2 ? applyDeadzoneQuad(axes[2], 0.14) : 0;
       gpInput.camY = axes.length > 3 ? applyDeadzoneQuad(axes[3], 0.14) : 0;
@@ -3047,7 +3227,7 @@ import './game/survival_and_photomode.js';
           if (x >= zn.minX && x <= zn.maxX && z >= zn.minZ && z <= zn.maxZ) return zn.name;
           continue;
         }
-        const d = Math.hypot(x - zn.x, z - zn.z);
+        const d = hypot2(x - zn.x, z - zn.z);
         if (d < zn.radius && d < bestDist) {
           bestDist = d;
           best = zn.name;
@@ -3151,7 +3331,7 @@ import './game/survival_and_photomode.js';
           triggerRumble(110 + impScale * 240, clamp(impScale * 0.9, 0.25, 1.0), clamp(impScale * 1.05, 0.3, 1.0), true);
           if (ev.isCarToCar && ((ev.speedMs || 0) >= 13.0 || (ev.impulse || 0) >= 11000) && (simClockSec - _lastImpactHeatSec) > 2.5) {
             _lastImpactHeatSec = simClockSec;
-            escalateHeat(55, 'traffic_impact');
+            if (!rammedByPolice(ev.worldPoint || playerSim.pos)) escalateIfWitnessedByPolice(55, 'traffic_impact');
           }
           if (crashCamEnabled && crashCamThermal && (ev.speedMs || 0) >= 16.5) {
             crashCamThermal.triggerCrash(ev.worldPoint || playerSim.pos, 'SEVERE IMPACT', playerSim.yaw);
@@ -3426,7 +3606,7 @@ import './game/survival_and_photomode.js';
       const kbBrake = (keys.KeyS || keys.ArrowDown) ? 1 : 0;
       const steerL = (keys.KeyA || keys.ArrowLeft) ? 1 : 0;
       const steerR = (keys.KeyD || keys.ArrowRight) ? 1 : 0;
-      const curSpdMs = playerSim ? Math.hypot(playerSim.vel.x, playerSim.vel.z) : 0;
+      const curSpdMs = playerSim ? hypot2(playerSim.vel.x, playerSim.vel.z) : 0;
       smoothKbSteer = kbSteerStep(smoothKbSteer, steerR - steerL, curSpdMs, clampedDt);
       const kbHandbrake = keys.Space ? 1 : 0;
 
@@ -3454,7 +3634,7 @@ import './game/survival_and_photomode.js';
         _footMoveScratch.jump = !!(keys.Space || gpInput.jump > 0.5 || (touchInput.jump || 0) > 0.5);
         _frameFootMove = _footMoveScratch;
         if (playerSim && playerSim.parkedHandbrake === false) {
-          const cSpd = Math.hypot((playerSim.vel && playerSim.vel.x) || 0, (playerSim.vel && playerSim.vel.z) || 0);
+          const cSpd = hypot2((playerSim.vel && playerSim.vel.x) || 0, (playerSim.vel && playerSim.vel.z) || 0);
           if (cSpd < 1.5) playerSim.parkedHandbrake = true;
         }
         controls.throttle = 0; controls.brake = 0; controls.steer = 0; controls.handbrake = (playerSim && playerSim.parkedHandbrake === false) ? 0 : 1; controls.nitro = 0;
@@ -3468,18 +3648,25 @@ import './game/survival_and_photomode.js';
       return true;
     }
 
-    function stepFixed(fixedDt) {
+    function stepFixed(fixedDt, lastSubstep) {
       const simDt = fixedDt * (slowMoEnabled ? 0.25 : 1.0) * _frameCcScale;
+      // Heavy world systems (streaming, traffic, pedestrians, EMS) run once per rendered frame, on its
+      // last fixed substep, with the time of all substeps of that frame. Running them on every substep
+      // multiplied their cost exactly when the frame was already late (2-3 substeps), which fed the stutter.
+      _worldDtAcc += simDt;
+      const worldTick = lastSubstep !== false;
+      const worldDt = worldTick ? _worldDtAcc : 0;
+      if (worldTick) _worldDtAcc = 0;
       const footMove = _frameFootMove;
       const focus = proofShotActive ? pipe.camera.position : (interior ? interior.door : onFoot.state.active ? onFoot.state.pos : playerSim.pos);
       const focusYaw = onFoot.state.active ? onFoot.state.yaw : playerSim.yaw;
       const frameWorkMs = Math.max(performance.now() - _frameStartMs, _lastFrameWorkMs);
-      if (track.update) {
+      if (track.update && worldTick) {
         _trackUpdateOptsScratch.gameMinute = gameMinute;
         _trackUpdateOptsScratch.npcBubbles = getNpcBubblesRef();
         _trackUpdateOptsScratch.audio = audio;
         _trackUpdateOptsScratch.lang = getLang();
-        track.update(focus.x, focus.z, focusYaw, simDt, frameWorkMs, _trackUpdateOptsScratch);
+        track.update(focus.x, focus.z, focusYaw, worldDt, frameWorkMs, _trackUpdateOptsScratch);
       }
       const curNightFactor = getExteriorNightFactor();
       if (!interior && track && track.mats) {
@@ -3529,7 +3716,14 @@ import './game/survival_and_photomode.js';
       const aiSims = _aiSimsScratch;
       // A16/C04: Step player & AI without duplicate pair collision pass; resolveVehiclePairs runs once symmetrically below
       playerSim.step(simDt, controls, track, null);
-      if (aiFleet && !interior) aiFleet.stepAll(simDt, playerSim, track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
+      if (aiFleet && !interior) pullNearbyPatrolsIntoChase();
+      if (aiFleet && typeof aiFleet.setRetireHandoff === 'function') {
+        aiFleet.setRetireHandoff(traffic && typeof traffic.reabsorbPromotedCar === 'function' ? _retireToTraffic : null);
+      }
+      // on foot, the parked car is just another car the units steer around
+      if (onFoot.state.active && playerSim) _promotedSimsScratch.push(playerSim);
+      if (aiFleet && !interior) aiFleet.stepAll(simDt, heatTarget(), track, _promotedSimsScratch, roadWalkers, traffic ? traffic.cars() : null, { skipPairResolution: true });
+      if (aiFleet && !interior) deployOfficers();
       if (aiFleet && typeof aiFleet.consumeDispatchEvent === 'function') {
         const dispatchEv = aiFleet.consumeDispatchEvent();
         if (dispatchEv) handlePoliceDispatchEvent(dispatchEv);
@@ -3569,7 +3763,7 @@ import './game/survival_and_photomode.js';
         for (let i = promoted.length - 1; i >= 0; i--) {
           const entry = promoted[i];
           const ps = entry.sim;
-          const spd = Math.hypot(ps.vel.x, ps.vel.z);
+          const spd = hypot2(ps.vel.x, ps.vel.z);
           const isFlipped = Math.abs(ps.roll || 0) > 1.15 || Math.abs(ps.pitch || 0) > 1.15;
           const isDisabled = !!(ps.disabled || ps.engineSeized || ps.exploded || isFlipped);
           if (!isDisabled) {
@@ -3578,6 +3772,25 @@ import './game/survival_and_photomode.js';
           } else {
             entry.recoverMode = false;
           }
+          // GTA-style: after a real crash the driver gets out. A hothead walks up to argue (and shoves
+          // back if the player is on foot); anyone shaken, or facing a wanted player, runs and calls it in.
+          if (entry.hitByPlayer && !entry.driverOut && !ps.exploded) {
+            entry.settleSec = spd < 1.2 ? entry.settleSec + simDt : 0;
+            if (entry.settleSec > 1.3) {
+              entry.driverOut = true;
+              const dFocus = hypot2(ps.pos.x - focus.x, ps.pos.z - focus.z);
+              if (dFocus < 45 && people && typeof people.spawnDriver === 'function') {
+                const heat = (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null;
+                const stars = heat ? (heat.heatLevel || 0) : 0;
+                const temperRoll = ((Math.floor(ps.pos.x * 7.3) ^ Math.floor(ps.pos.z * 3.1)) & 0xff) / 255;
+                const shaken = isDisabled || entry.impact > 15 || stars >= 3;
+                const mood = !shaken && temperRoll < 0.65 ? 'angry' : 'scared';
+                const drv = people.spawnDriver(ps.pos.x, ps.pos.z, ps.yaw || 0, mood);
+                if (drv) entry.abandoned = true;
+              }
+            }
+          }
+          if (entry.abandoned) entry.recoverMode = false;
 
           const inp = _promotedInputScratch;
           inp.nitro = 0;
@@ -3668,7 +3881,15 @@ import './game/survival_and_photomode.js';
 
           // A16: Step promoted sim without duplicate pair collision pass; resolveVehiclePairs runs once below
           ps.step(simDt, inp, track, null);
-          const distToFocus = Math.hypot(ps.pos.x - focus.x, ps.pos.z - focus.z);
+          const distToFocus = hypot2(ps.pos.x - focus.x, ps.pos.z - focus.z);
+          // same detail rules as police units: engine bay, cabin and suspension only up close
+          if (entry.vis) {
+            if (typeof entry.vis.setLodLevel === 'function') {
+              const farR = (entry.vis.getLodLevel && entry.vis.getLodLevel() === 'far') ? 40 : 45;
+              entry.vis.setLodLevel(distToFocus > farR ? 'far' : (distToFocus > 28 ? 'mid' : 'high'));
+            }
+            if (typeof entry.vis.setCastShadow === 'function') entry.vis.setCastShadow(distToFocus <= 55);
+          }
           // A14: Reabsorb recovered promoted car back into ambient kinematic traffic once > 35 m away
           if (entry.recoverMode && !isDisabled && distToFocus > 35 && traffic && typeof traffic.reabsorbPromotedCar === 'function') {
             if (traffic.reabsorbPromotedCar(ps, entry.color)) {
@@ -3717,17 +3938,17 @@ import './game/survival_and_photomode.js';
         for (let i = 0; i < aiFleetSims.length; i++) {
           const ps = aiFleetSims[i];
           if (!ps || ps.engineSeized || !ps.pos) continue;
-          const d = Math.hypot(ps.pos.x - focus.x, ps.pos.z - focus.z);
+          const d = hypot2(ps.pos.x - focus.x, ps.pos.z - focus.z);
           if (d < bestPolD) { bestPolD = d; bestPol = ps; }
+          // every cruiser in earshot clears traffic, not only the closest one (a second unit used
+          // to plough through cars that never heard it)
+          if (d < 140 && traffic && typeof traffic.notifySiren === 'function') traffic.notifySiren(ps.pos.x, ps.pos.z);
         }
         if (bestPol) {
           _sirenEvtScratch.x = bestPol.pos.x;
           _sirenEvtScratch.z = bestPol.pos.z;
           _worldEventsScratch.siren = _sirenEvtScratch;
           _worldEventsScratch.sirens.push(_sirenEvtScratch);
-          if (traffic && typeof traffic.notifySiren === 'function') {
-            traffic.notifySiren(bestPol.pos.x, bestPol.pos.z, bestPol.yaw || 0, Math.hypot((bestPol.vel && bestPol.vel.x) || 0, (bestPol.vel && bestPol.vel.z) || 0), true);
-          }
           if (simClockSec - _lastSirenSeamNotifySec > 2.5) {
             _lastSirenSeamNotifySec = simClockSec;
             notifySeamlessEvent('siren', bestPol.pos.x, bestPol.pos.z);
@@ -3743,7 +3964,7 @@ import './game/survival_and_photomode.js';
         if (!_worldEventsScratch.siren) _worldEventsScratch.siren = _emsSirenEvtScratch;
         _worldEventsScratch.sirens.push(_emsSirenEvtScratch);
         if (traffic && typeof traffic.notifySiren === 'function') {
-          const emsSpd = Math.hypot(emsWorldSiren.vx || 0, emsWorldSiren.vz || 0);
+          const emsSpd = hypot2(emsWorldSiren.vx || 0, emsWorldSiren.vz || 0);
           const emsYaw = emsSpd > 0.1 ? Math.atan2(-(emsWorldSiren.vx || 0), -(emsWorldSiren.vz || 0)) : 0;
           traffic.notifySiren(emsWorldSiren.x, emsWorldSiren.z, emsYaw, emsSpd, true);
         }
@@ -3755,14 +3976,14 @@ import './game/survival_and_photomode.js';
 
       let sharedSigTime = null;
       let trafficHorn = null;
-      if (traffic) {
-        traffic.update(focus.x, focus.z, simDt, playerSim, _trafficOtherSimsScratch, roadWalkers, _viewDirScratch, _worldEventsScratch);
+      if (traffic && worldTick) {
+        traffic.update(focus.x, focus.z, worldDt, playerSim, _trafficOtherSimsScratch, roadWalkers, _viewDirScratch, _worldEventsScratch);
         if (traffic.getSimTime) sharedSigTime = traffic.getSimTime();
         if (traffic.consumeHorn) {
           trafficHorn = traffic.consumeHorn();
           if (trafficHorn && !interior && audio && typeof audio.playTrafficHorn === 'function') {
             const hdx = trafficHorn.x - focus.x, hdz = trafficHorn.z - focus.z;
-            const hDist = Math.hypot(hdx, hdz);
+            const hDist = hypot2(hdx, hdz);
             if (hDist < 85) {
               _camRightScratch.set(1, 0, 0).applyQuaternion(pipe.camera.quaternion);
               const hPan = clamp((hdx * _camRightScratch.x + hdz * _camRightScratch.z) / Math.max(1, hDist), -1, 1);
@@ -3780,7 +4001,7 @@ import './game/survival_and_photomode.js';
       const stepHeatState = (aiFleet && typeof aiFleet.getHeatState === 'function') ? aiFleet.getHeatState() : null;
       _pedEnv.heatLevel = stepHeatState ? (stepHeatState.heatLevel || 0) : 0;
       _pedEnv.policeSirenActive = Boolean(stepHeatState && stepHeatState.heatLevel > 0 && stepHeatState.activeUnits > 0);
-      if (people && !interior) {
+      if (people && !interior && worldTick) {
         // PROP-96: Hoisted zero-allocation wheel pool (no per-frame closure)
         _frameScratch.resetPedWheels();
         const pushWheel = _frameScratch.pushPedWheel;
@@ -3804,20 +4025,21 @@ import './game/survival_and_photomode.js';
         if (emsPedCol) {
           pushWheel(emsPedCol.x, emsPedCol.z, emsPedCol.yaw, emsPedCol.hw, emsPedCol.hl, emsPedCol.vx, emsPedCol.vz, false);
         }
-        hornTimer = Math.max(0, hornTimer - simDt);
-        crashTimer = Math.max(0, crashTimer - simDt);
+        hornTimer = Math.max(0, hornTimer - worldDt);
+        crashTimer = Math.max(0, crashTimer - worldDt);
         if (keys.KeyY && !onFoot.state.active && playerSim && hornTimer <= 0.18) actions.honk();
         const atmoSt = (atmosphereMgr && atmosphereMgr.getState) ? atmosphereMgr.getState() : null;
         const rainInt = (atmoSt && Number.isFinite(atmoSt.rainIntensity)) ? atmoSt.rainIntensity : (currentWeatherId === 'rain' ? 1.0 : 0);
         const isRaining = !!(currentWeatherId === 'rain' || (atmoSt && atmoSt.rainActive) || rainInt > 0.1);
         const pTelNow = (playerSim && playerSim.getTelemetry) ? playerSim.getTelemetry() : null;
-        const pSpd = (playerSim && playerSim.vel) ? Math.hypot(playerSim.vel.x || 0, playerSim.vel.z || 0) : 0;
+        const pSpd = (playerSim && playerSim.vel) ? hypot2(playerSim.vel.x || 0, playerSim.vel.z || 0) : 0;
         const isBurnout = Boolean(!onFoot.state.active && playerSim && controls.throttle > 0.65 && (controls.brake > 0.35 || controls.handbrake > 0.5 || (pTelNow && (pTelNow.slipRatio || 0) > 0.35)) && pSpd < 14);
         const isSmoking = Boolean(playerSim && ((playerSim.fireIntensity || 0) > 0.05 || (playerSim.coolantTemp || 0) > 106 || (playerSim.radiatorHealth != null && playerSim.radiatorHealth < 0.45)));
         _pedEnv.rain = isRaining;
         _pedEnv.rainIntensity = rainInt;
         _pedEnv.horn = hornTimer > 0 ? _hornPos : (trafficHorn || null);
         _pedEnv.crash = crashTimer > 0 ? _crashPos : null;
+        _pedEnv.siren = _worldEventsScratch.siren || null;
         _pedEnv.signalTime = sharedSigTime;
         _pedEnv.openDoors = (track && track.seamlessInteriors && typeof track.seamlessInteriors.getOpenDoorsNear === 'function')
           ? track.seamlessInteriors.getOpenDoorsNear(focus.x, focus.z, 28)
@@ -3828,11 +4050,11 @@ import './game/survival_and_photomode.js';
         _pedEnv.playerSmoking = isSmoking;
         _pedEnv.playerPos = playerSim ? playerSim.pos : null;
         _pedEnv.gameMinute = gameMinute;
-        const pev = people.update(focus.x, focus.z, simDt, gameMinute, _frameScratch.pedWheels, onFoot.state.active ? onFoot.state.pos : null, _viewDirScratch, _pedEnv);
+        const pev = people.update(focus.x, focus.z, worldDt, gameMinute, _frameScratch.pedWheels, onFoot.state.active ? onFoot.state.pos : null, _viewDirScratch, _pedEnv);
         for (let i = 0; i < pev.length; i++) {
           const ev = pev[i];
           if (ev.type === 'bark' && ev.text) {
-            if (onFoot.state.active || Math.hypot((ev.x || 0) - focus.x, (ev.z || 0) - focus.z) < 16) {
+            if (onFoot.state.active || hypot2((ev.x || 0) - focus.x, (ev.z || 0) - focus.z) < 16) {
               showSubtitle((ev.role ? ev.role.toUpperCase() + ': ' : '') + ev.text, 2.4, ev.kind === 'panic');
             }
             continue;
@@ -3844,7 +4066,54 @@ import './game/survival_and_photomode.js';
           }
           if (ev.type === 'wanted_alert') {
             showSubtitle(t('subtitle', 'witnessPolice', 'POLICE DISPATCHED TO YOUR LOCATION'), 3.4, true);
-            escalateHeat(100, 'witness');
+            escalateHeat(100, 'witness', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);
+            continue;
+          }
+          // shoved twice, a scared passer-by calls the police on the player (one star, search starts there)
+          // an officer on foot caught up with the player: arrested
+          if (ev.type === 'officer_grab') {
+            if (onFoot.state.active && aiFleet && typeof aiFleet.arrest === 'function' && aiFleet.arrest()) handlePoliceDispatchEvent('busted');
+            continue;
+          }
+          if (ev.type === 'driver_bang') {
+            if (!onFoot.state.active && playerSim) { camShake = Math.max(camShake, 0.08); if (audio && audio.playBodyImpact) audio.playBodyImpact(0.18); }
+            continue;
+          }
+          if (ev.type === 'assault_call') {
+            showSubtitle(t('subtitle', 'witnessPolice', 'POLICE DISPATCHED TO YOUR LOCATION'), 3.4, true);
+            escalateHeat(40, 'assault', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);
+            continue;
+          }
+          // ...or a hothead shoves the player back
+          // someone fighting the player lands a punch
+          if (ev.type === 'ped_punch') {
+            const w = onFoot.state;
+            if (w.active && w.down <= 0 && hypot2(w.pos.x - ev.x, w.pos.z - ev.z) < 1.6) {
+              w.vel.x += (ev.dx || 0) * 2.2;
+              w.vel.z += (ev.dz || 0) * 2.2;
+              w.staggerT = Math.max(w.staggerT || 0, 0.3);
+              camShake = Math.max(camShake, 0.14);
+              if (audio && audio.playBodyImpact) audio.playBodyImpact(0.3);
+              w.hp = Math.max(0, w.hp - (ev.damage || 8));
+              if (w.hp <= 12) {
+                // beaten: down on the ground for a moment, and they walk off satisfied
+                w.hp = 25;
+                w.down = 3.2;
+                w.downYaw = Math.atan2(ev.dx || 0, ev.dz || 1);
+                melee.cancel();
+                if (people && typeof people.endFightsNear === 'function') people.endFightsNear(w.pos.x, w.pos.z, 18);
+              }
+            }
+            continue;
+          }
+          if (ev.type === 'ped_shove') {
+            if (onFoot.state.active && onFoot.state.down <= 0) {
+              onFoot.state.vel.x += (ev.dx || 0) * 4.2;
+              onFoot.state.vel.z += (ev.dz || 0) * 4.2;
+              onFoot.state.staggerT = Math.max(onFoot.state.staggerT || 0, 0.45);
+              camShake = Math.max(camShake, 0.12);
+              if (audio && audio.playBodyImpact) audio.playBodyImpact(0.25);
+            }
             continue;
           }
           if (ev.type === 'splash') {
@@ -3856,7 +4125,7 @@ import './game/survival_and_photomode.js';
           const isLight = ev.tier === 'light';
           if (ev.heavy && (simClockSec - _lastImpactHeatSec) > 2.0) {
             _lastImpactHeatSec = simClockSec;
-            escalateHeat(55, 'pedestrian_impact');
+            escalateIfWitnessedByPolice(55, 'pedestrian_impact');
           }
           camShake = Math.max(camShake, ev.heavy ? 0.32 : isLight ? 0.10 : 0.22);
           if (audio) {
@@ -3873,8 +4142,8 @@ import './game/survival_and_photomode.js';
           }
         }
       }
-      if (ems && !interior && typeof ems.update === 'function') {
-        const emsEvents = ems.update(simDt, focus.x, focus.z, _pedEnv);
+      if (ems && !interior && worldTick && typeof ems.update === 'function') {
+        const emsEvents = ems.update(worldDt, focus.x, focus.z, _pedEnv);
         if (emsEvents && emsEvents.length) {
           for (let ei = 0; ei < emsEvents.length; ei++) {
             const eEv = emsEvents[ei];
@@ -3937,6 +4206,21 @@ import './game/survival_and_photomode.js';
         }
         const activeFootTrack = interior || (activeRoofAccess ? _roofTrackWrapper : track);
         const fev = boardingTarget ? null : onFoot.step(simDt, footMove, activeFootTrack, _frameScratch.footBumps, (interior || activeRoofAccess) ? null : (propsManager ? propsManager.props : null));
+        if (onFoot.state.down > 0 || onFoot.state.seated) melee.cancel();
+        if (melee.state.justStarted) { melee.state.justStarted = false; if (!interior && !activeRoofAccess) meleeLockOn(); }
+        const swing = melee.step(simDt);
+        if (swing && people && !interior && !activeRoofAccess && typeof people.strikeFromPlayer === 'function') {
+          const w = onFoot.state;
+          const res = people.strikeFromPlayer(w.pos.x, w.pos.y, w.pos.z, w.yaw, MELEE.REACH, swing.damage, swing.heavy);
+          if (res.hit) {
+            camShake = Math.max(camShake, swing.heavy ? 0.16 : 0.08);
+            if (audio && audio.playBodyImpact) audio.playBodyImpact(swing.heavy ? 0.55 : 0.32);
+            const where = { x: res.x, z: res.z };
+            if (res.officer) escalateHeat(140, 'assault_officer', where);
+            else if (res.copSaw) escalateHeat(res.killed ? 240 : res.ko ? 90 : 60, 'assault', where);
+            else escalateIfWitnessedByPolice(res.killed ? 240 : res.ko ? 90 : 45, 'assault');
+          }
+        }
         // PROP-91: Surface-aware footsteps synced to on_foot stride phase
         if (audio && audio.playFootstep && onFoot.state.grounded && !onFoot.state.seated && onFoot.state.down <= 0 && onFoot.state.speed > 0.45) {
           const stepIdx = Math.floor(onFoot.state.phase / Math.PI);
@@ -3982,7 +4266,7 @@ import './game/survival_and_photomode.js';
         if (keeperBody && interior && interior.keeper) {
           const wPos = onFoot.state.pos;
           const kdx = wPos.x - interior.keeper.x, kdz = wPos.z - interior.keeper.z;
-          const kDist = Math.hypot(kdx, kdz);
+          const kDist = hypot2(kdx, kdz);
           let targetHeadYaw = 0;
           if (kDist > 0.2 && kDist < 5.5) {
             const worldAim = Math.atan2(-kdx, -kdz);
@@ -4005,7 +4289,7 @@ import './game/survival_and_photomode.js';
             pb.z = pt.z;
             pb.yaw = pt.yaw;
             pb.seated = !!pt.seated;
-            const moved = Math.hypot(pb.x - prevX, pb.z - prevZ);
+            const moved = hypot2(pb.x - prevX, pb.z - prevZ);
             if (!pb.seated && moved > 1e-4) {
               pb.walkPhase += simDt * 4.2;
               walkAmp = 0.42;
@@ -4088,6 +4372,8 @@ import './game/survival_and_photomode.js';
             _walkerPoseMod.flashlight = (!isIndoorsNow && isNightNow) ? 1 : 0;
             _walkerPoseMod.faceExpr = (w && typeof w.faceExpr === 'number') ? w.faceExpr : 0;
             _walkerPoseMod.sit = (w && w.seated) ? 1 : 0;
+            const mp = melee.pose();
+            _walkerPoseMod.punch = mp.punch; _walkerPoseMod.punchSide = mp.punchSide; _walkerPoseMod.guard = mp.guard;
             walkerBody.pose(w.phase, onFoot.gait(), _walkerPoseMod);
           }
         }
@@ -4160,7 +4446,7 @@ import './game/survival_and_photomode.js';
         activeCtrStep.elapsedSec = (activeCtrStep.elapsedSec || 0) + simDt;
         const cpx = onFoot.state.active ? onFoot.state.pos.x : (playerSim && playerSim.pos ? playerSim.pos.x : focus.x);
         const cpz = onFoot.state.active ? onFoot.state.pos.z : (playerSim && playerSim.pos ? playerSim.pos.z : focus.z);
-        const cDist = Math.hypot(activeCtrStep.targetX - cpx, activeCtrStep.targetZ - cpz);
+        const cDist = hypot2(activeCtrStep.targetX - cpx, activeCtrStep.targetZ - cpz);
         if (cDist <= 9.5) {
           const compRes = playerEconomy.completeActiveContract();
           contractBeaconGroup.visible = false;
@@ -4228,6 +4514,9 @@ import './game/survival_and_photomode.js';
 
     function render(_alpha, rawDt) {
       const clampedDt = Math.min(Math.max(rawDt, 0), 0.05);
+      if (_shaderWarmFrames > 0 && --_shaderWarmFrames === 0 && pipe.renderer.compile) {
+        try { pipe.renderer.compile(pipe.scene, pipe.camera); } catch { /* best effort */ }
+      }
       const focus = proofShotActive ? pipe.camera.position : (interior ? interior.door : onFoot.state.active ? onFoot.state.pos : playerSim.pos);
       const focusYaw = onFoot.state.active ? onFoot.state.yaw : playerSim.yaw;
       const aiSims = _aiSimsScratch;
@@ -4282,7 +4571,7 @@ import './game/survival_and_photomode.js';
         _minimapExtra.doors = _frameDoorsNear;
         _minimapExtra.interior = interior || interiorCtrl.getActiveWorldInterior() || null;
         _minimapExtra.traffic = (traffic && typeof traffic.cars === 'function') ? traffic.cars() : null;
-        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getMode() === 'POLICE' && aiFleet.getAISims) ? aiFleet.getAISims() : null;
+        _minimapExtra.police = (aiFleet && aiFleet.getMode && aiFleet.getAISims && (aiFleet.getMode() === 'POLICE' || (aiFleet.isPatrolling && aiFleet.isPatrolling()))) ? aiFleet.getAISims() : null;
         if (emsCol) { _emsMiniArr[0] = emsCol; _minimapExtra.ems = _emsMiniArr; }
         else { _minimapExtra.ems = _emptyArr; }
         if (activeCtrFrame) {
@@ -4339,7 +4628,7 @@ import './game/survival_and_photomode.js';
         pTel.indoorBlend = curIndoorBlend;
         pTel.roomType = curRoomType;
         pTel.listenerDist = onFoot.state.active && playerSim && playerSim.pos
-          ? Math.hypot(onFoot.state.pos.x - playerSim.pos.x, onFoot.state.pos.z - playerSim.pos.z)
+          ? hypot2(onFoot.state.pos.x - playerSim.pos.x, onFoot.state.pos.z - playerSim.pos.z)
           : 0;
         audio.update(pTel);
         if (audio.updateCityAmbience) {
@@ -4350,7 +4639,7 @@ import './game/survival_and_photomode.js';
           ao.rainIntensity = atmoState ? (atmoState.rainIntensity || 0) : 0;
           ao.nightFactor = getExteriorNightFactor();
           ao.urbanFactor = currentMapId === 'cityCross' ? 0.78 : 0.35;
-          ao.coastalFactor = (currentMapId === 'cityCross' && focus && Math.hypot(focus.x, focus.z) > 2200) ? 0.7 : 0.1;
+          ao.coastalFactor = (currentMapId === 'cityCross' && focus && hypot2(focus.x, focus.z) > 2200) ? 0.7 : 0.1;
           ao.sheltered = !!(isIndoorsAny || (atmoState && atmoState.isSheltered));
           audio.updateCityAmbience(ao);
         }
@@ -4371,7 +4660,7 @@ import './game/survival_and_photomode.js';
           if (isPolice) {
             for (let i = 0; i < aiSims.length; i++) {
               if (aiSims[i].engineSeized) continue;
-              const d = Math.hypot(aiSims[i].pos.x - camPos.x, aiSims[i].pos.z - camPos.z);
+              const d = hypot2(aiSims[i].pos.x - camPos.x, aiSims[i].pos.z - camPos.z);
               if (d < bestSirenDist) {
                 bestSirenDist = d;
                 bestSirenX = aiSims[i].pos.x;
@@ -4386,7 +4675,7 @@ import './game/survival_and_photomode.js';
             ? ems.getActiveSirenSource()
             : null;
           if (emsSiren && emsSiren.active) {
-            const d = Math.hypot(emsSiren.x - camPos.x, emsSiren.z - camPos.z);
+            const d = hypot2(emsSiren.x - camPos.x, emsSiren.z - camPos.z);
             if (d < bestSirenDist) {
               bestSirenDist = d;
               bestSirenX = emsSiren.x;
@@ -4431,7 +4720,7 @@ import './game/survival_and_photomode.js';
         } else if (w.seated) {
           setText(statusBanner, t('prompts', 'sittingHint'));
         } else if (interior) {
-          const atExit = interior.kind !== 'panoramic_office' && Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55;
+          const atExit = interior.kind !== 'panoramic_office' && hypot2(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.55;
           const atElev = nearElevator();
           const atKeeper = isNearKeeper();
           const commonStr = getStrings('common');
@@ -4481,7 +4770,7 @@ import './game/survival_and_photomode.js';
       if (onFoot.state.active && !proofShotActive && onFoot.state.down <= 0 && !onFoot.state.seated) {
         const w = onFoot.state;
         if (interior) {
-          const atExit = interior.kind !== 'panoramic_office' && Math.hypot(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.85;
+          const atExit = interior.kind !== 'panoramic_office' && hypot2(w.pos.x - interior.exit.x, w.pos.z - interior.exit.z) < 1.85;
           const atElev = nearElevator();
           const atKeeper = isNearKeeper();
           const commonStr = getStrings('common');
@@ -4607,7 +4896,7 @@ import './game/survival_and_photomode.js';
           _hudActiveContractScratch.active = true;
           _hudActiveContractScratch.kind = activeCtrFrame.kind || '';
           _hudActiveContractScratch.title = (activeCtrFrame.kind && t('contract.' + activeCtrFrame.kind)) || activeCtrFrame.title || 'CONTRACT';
-          _hudActiveContractScratch.distanceM = Math.hypot(activeCtrFrame.targetX - hpx, activeCtrFrame.targetZ - hpz);
+          _hudActiveContractScratch.distanceM = hypot2(activeCtrFrame.targetX - hpx, activeCtrFrame.targetZ - hpz);
           _hudActiveContractScratch.reward = activeCtrFrame.reward || 0;
           _hudActiveContractScratch.timeLeftSec = Math.max(0, (activeCtrFrame.timeLimitSec || 150) - (activeCtrFrame.elapsedSec || 0));
           _hudUiStateScratch.activeContract = _hudActiveContractScratch;
@@ -4631,6 +4920,12 @@ import './game/survival_and_photomode.js';
         const fy = onFoot.state.active ? onFoot.state.pos.y : (playerSim ? playerSim.pos.y : pipe.camera.position.y);
         const fz = onFoot.state.active ? onFoot.state.pos.z : (playerSim ? playerSim.pos.z : pipe.camera.position.z);
         pipe.updateSunShadow(fx, fy, fz);
+      }
+      // R10: engine bay under a shut hood and underbody seen from above are not drawn
+      if (playerVis && playerVis.cullHiddenInternals) playerVis.cullHiddenInternals(pipe.camera.position);
+      for (let i = 0; i < aiSims.length; i++) {
+        const v = aiSims[i] && aiSims[i].visuals;
+        if (v && v.cullHiddenInternals) v.cullHiddenInternals(pipe.camera.position);
       }
       pipe.renderer.render(pipe.scene, pipe.camera);
       _lastFrameWorkMs = performance.now() - _frameStartMs;
@@ -4657,7 +4952,7 @@ import './game/survival_and_photomode.js';
         }
         pendingProofShot = null;
         const r = track.region;
-        const aveEdge = r.roads.edges.find((e) => e.kind === 'avenue' && e.pts.length >= 2 && Math.hypot(e.pts[0].x, e.pts[0].z) < 350)
+        const aveEdge = r.roads.edges.find((e) => e.kind === 'avenue' && e.pts.length >= 2 && hypot2(e.pts[0].x, e.pts[0].z) < 350)
           || r.roads.edges.find((e) => e.kind === 'avenue') || r.roads.edges[0];
         const cx = 0, cz = 0;
         let cam = [0, 10, 24], look = [0, 2, 0];
@@ -4665,14 +4960,14 @@ import './game/survival_and_photomode.js';
           const idx = Math.max(0, Math.min(aveEdge.pts.length - 2, Math.floor(aveEdge.pts.length * 0.4)));
           const p0 = aveEdge.pts[idx];
           const p1 = aveEdge.pts[idx + 1];
-          const dx = p1.x - p0.x, dz = p1.z - p0.z, dl = Math.hypot(dx, dz) || 1;
+          const dx = p1.x - p0.x, dz = p1.z - p0.z, dl = hypot2(dx, dz) || 1;
           const ux = dx / dl, uz = dz / dl, rx = -uz, rz = ux;
           const camX = p0.x + ux * 2.0 + rx * 2.5, camZ = p0.z + uz * 2.0 + rz * 2.5;
           const gy = Math.max(track.sampleHeight(p0.x, p0.z), track.sampleHeight(camX, camZ));
           cam = [camX, gy + 3.4, camZ];
           look = [p0.x + ux * 32 + rx * 1.0, gy + 2.0, p0.z + uz * 32 + rz * 1.0];
         } else if (id === 'junction') {
-          const n = r.roads.nodes.find((nd) => Math.hypot(nd.x, nd.z) < 260) || r.roads.nodes[0];
+          const n = r.roads.nodes.find((nd) => hypot2(nd.x, nd.z) < 260) || r.roads.nodes[0];
           const gy = track.sampleHeight(n.x, n.z);
           cam = [n.x - 21, gy + 7.2, n.z + 21];
           look = [n.x + 2, gy + 4.0, n.z - 2];
@@ -4743,6 +5038,8 @@ import './game/survival_and_photomode.js';
       get interior() { return interior; },
       get onFoot() { return onFoot; },
       get traffic() { return traffic; },
+      /** Test hook: a crime that counts only if police (a chasing unit or a patrol car) can see it. */
+      reportCrimeIfSeen: function (points, reason) { escalateIfWitnessedByPolice(points, reason); },
       get pedestrians() { return people; },
       get roofAccess() { return activeRoofAccess; },
       getClock: function () { return gameMinute; },
