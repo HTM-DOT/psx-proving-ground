@@ -39,14 +39,13 @@ describe('crowd cost', () => {
     for (const a of people) expect(Object.keys(a).join(',')).toBe(shape);
   });
 
-  it('after a long move the street fills up again within two seconds, though spawning is spread over frames', () => {
+  it('after a long jump the street around the new spot is full again within a second, not trickling in', () => {
     const P = createPedestrians(region, null);
     for (let f = 0; f < 20; f++) P.update(0, 30, DT, 9 * 60, [], null);
     const before = P.people().length;
     expect(before).toBeGreaterThan(10);
     for (let f = 0; f < 30; f++) P.update(400, 30, DT, 9 * 60 + 1, [], null);
-    for (let f = 0; f < 30; f++) P.update(400, 30, DT, 9 * 60 + 1.5, [], null);
     const near = P.people().filter((a) => Math.hypot(a.x - 400, a.z - 30) < 150).length;
-    expect(near).toBeGreaterThan(7);
+    expect(near).toBeGreaterThan(40);
   });
 });

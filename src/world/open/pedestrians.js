@@ -462,6 +462,13 @@ export function createPedestrians(region, scene, opts = {}) {
   const currDrawnSet = new Set();
   const obstacles = obstacleGrid(region);
   let candidates = [], candAt = null, evalTimer = 0, filled = false;
+  // where the last spawn sweep ran: a jump far beyond any car's reach (a respawn, a teleport) refills
+  // the new street in one go, the way the game start does, instead of a few people per second
+  let lastEvalPX = 0, lastEvalPZ = 0;
+  // After a jump (respawn, teleport, a long cut) the street around the new spot is filled again,
+  // spread over a few frames (REFILL_MS each) instead of trickling in from the edges.
+  const REFILL_JUMP = 120, REFILL_MS = 10;
+  let refillT = 0;
   let evalCursor = -1, evalBudget = 0;
   let simTime = 0;
   let extSignalTime = null;
@@ -966,8 +973,8 @@ export function createPedestrians(region, scene, opts = {}) {
       if (d > LIVE) { releaseSeat(a); continue; }
       const justOut = a.mode === 'walk' && a.dist < 1.2 && from && from.kind === 'door';
       const inFront = ((a.x - px) * camFx + (a.z - pz) * camFz) > -10;
-      if (filled && !justOut && (d < MIN_SPAWN_DIST || (d < POP_IN && inFront))) { releaseSeat(a); continue; }
-      if (filled && justOut) {
+      if (filled && refillT <= 0 && !justOut && (d < MIN_SPAWN_DIST || (d < POP_IN && inFront))) { releaseSeat(a); continue; }
+      if (filled && refillT <= 0 && justOut) {
         const door = from.door;
         let nx = 0, nz = 0;
         if (door && Number.isFinite(door.nx) && Number.isFinite(door.nz)) {
@@ -995,6 +1002,7 @@ export function createPedestrians(region, scene, opts = {}) {
 
   function evaluate(px, pz, minute, camFx, camFz) {
     lastCamFx = camFx || 0; lastCamFz = camFz || 0;
+    lastEvalPX = px; lastEvalPZ = pz;
     if (!candAt || hypot2(px - candAt.x, pz - candAt.z) > 60) {
       // Sort by squared distance computed once per resident, not twice per comparison.
       const near = residentsNear(region, px, pz, HOME_RADIUS, homes);
@@ -1012,9 +1020,9 @@ export function createPedestrians(region, scene, opts = {}) {
     lastEvalDay = day;
     // The spawn sweep over every nearby resident used to run in one go every 0.5 s and cost
     // 20-90 ms on that frame; once the street is filled it is spread over the next frames.
-    evalBudget = filled ? 120 : 3000;
+    evalBudget = filled && refillT <= 0 ? 120 : 3000;
     evalCursor = 0;
-    spawnSweep(px, pz, minute, camFx, camFz, filled ? SWEEP_MS : Infinity);
+    spawnSweep(px, pz, minute, camFx, camFz, refillT > 0 ? REFILL_MS : filled ? SWEEP_MS : Infinity);
     for (const [id, a] of live) {
       const dx = a.x - px, dz = a.z - pz;
       const dist = hypot2(dx, dz);
@@ -4814,8 +4822,10 @@ export function createPedestrians(region, scene, opts = {}) {
       }
       events.length = 0;
       evalTimer -= dt;
+      if (refillT > 0) refillT -= dt;
+      if (filled && hypot2(px - lastEvalPX, pz - lastEvalPZ) > REFILL_JUMP) { filled = false; refillT = 1; }
       if (evalTimer <= 0 || !filled) { evaluate(px, pz, minute, view ? view.x : 0, view ? view.z : 0); evalTimer = 0.5; }
-      else if (evalCursor >= 0) spawnSweep(px, pz, minute, view ? view.x : 0, view ? view.z : 0, SWEEP_MS);
+      else if (evalCursor >= 0) spawnSweep(px, pz, minute, view ? view.x : 0, view ? view.z : 0, refillT > 0 ? REFILL_MS : SWEEP_MS);
       footCopCd = Math.max(0, footCopCd - dt);
       crimeT -= dt;
       if (crimeT <= 0 && filled) {
