@@ -29,6 +29,7 @@ const POP_IN = 70;
 const MIN_SPAWN_DIST = 28;
 const INCAP_RECYCLE = 95;
 const DRAW = 118, MAX_DRAWN = 120, MAX_LIVE = 300;
+const SWEEP_MS = 1.5; // spawn-sweep time per frame once the street is filled
 const DRAW_HYSTERESIS = 8;
 const LOD0_DIST = 32; // PROP-025: Full 15-part rig + castShadow
 const LOD1_DIST = 65; // PROP-025: 5-part rigid rig + shadow blob, no castShadow
@@ -441,6 +442,8 @@ function stepVerletBody(vb, a, dt, ground, cars, obstacles, track) {
  */
 export function createPedestrians(region, scene, opts = {}) {
   const ground = opts.ground || region.ground;
+  // Height/surface-only probe (no normal): several times cheaper for whiskers, escape rays and shore checks.
+  const giLite = ground.groundLite ? ground.groundLite : ground.getGroundInfo;
   const track = opts.track || (opts.ground && typeof opts.ground.collidersNear === 'function' ? opts.ground : null);
   const S = streetscape(region);
   const signalNodes = S.signalNodes || new Set();
@@ -455,6 +458,7 @@ export function createPedestrians(region, scene, opts = {}) {
   const currDrawnSet = new Set();
   const obstacles = obstacleGrid(region);
   let candidates = [], candAt = null, evalTimer = 0, filled = false;
+  let evalCursor = -1, evalBudget = 0;
   let simTime = 0;
   let extSignalTime = null;
   let lastRain = false;
@@ -872,6 +876,12 @@ export function createPedestrians(region, scene, opts = {}) {
       _localMats: null,
       _fkFrame: -1,
       _verletPose: null,
+      // Fields set later in the agent's life. Declaring them here keeps every agent on one hidden
+      // class: adding them on the fly pushed about a third of the crowd into slow dictionary mode,
+      // where every number written allocated memory.
+      escT: 0, escX: 0, escZ: 0, escSrcX: NaN, escSrcZ: NaN,
+      restLeft: false, gone: false, isDriver: false, jacked: false, carless: false, dazedT: 0,
+      driverBangs: 0, punchCount: 0,
     };
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
@@ -897,16 +907,15 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   /** Every so often: who should be out near the player now, and who is gone. */
-  function evaluate(px, pz, minute, camFx, camFz) {
-    lastCamFx = camFx || 0; lastCamFz = camFz || 0;
-    if (!candAt || hypot2(px - candAt.x, pz - candAt.z) > 60) {
-      candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => hypot2(p.home.x - px, p.home.z - pz) - hypot2(q.home.x - px, q.home.z - pz));
-      candAt = { x: px, z: pz };
-    }
+  function spawnSweep(px, pz, minute, camFx, camFz, maxMs) {
+    if (evalCursor < 0) return;
     const day = Math.floor(minute / DAY), m = minute - day * DAY;
-    lastEvalDay = day;
-    let budget = filled ? 120 : 3000;
-    for (const res of candidates) {
+    let budget = evalBudget;
+    const t0 = maxMs === Infinity ? 0 : performance.now();
+    let n = 0;
+    for (; evalCursor < candidates.length; evalCursor++) {
+      if (maxMs !== Infinity && ++n > 24 && (n & 7) === 0 && performance.now() - t0 > maxMs) { evalBudget = budget; return; }
+      const res = candidates[evalCursor];
       if (live.has(res.id)) continue;
       // PROP-007: Check persistent residentHealth ledger
       let rec = residentHealth.get(res.id) || null;
@@ -968,6 +977,32 @@ export function createPedestrians(region, scene, opts = {}) {
       }
       live.set(res.id, a);
     }
+    evalCursor = -1;
+    evalBudget = budget;
+  }
+
+  function evaluate(px, pz, minute, camFx, camFz) {
+    lastCamFx = camFx || 0; lastCamFz = camFz || 0;
+    if (!candAt || hypot2(px - candAt.x, pz - candAt.z) > 60) {
+      // Sort by squared distance computed once per resident, not twice per comparison.
+      const near = residentsNear(region, px, pz, HOME_RADIUS, homes);
+      const keyed = new Array(near.length);
+      for (let i = 0; i < near.length; i++) {
+        const dx = near[i].home.x - px, dz = near[i].home.z - pz;
+        keyed[i] = { d: dx * dx + dz * dz, r: near[i] };
+      }
+      keyed.sort((p, q) => p.d - q.d);
+      for (let i = 0; i < keyed.length; i++) near[i] = keyed[i].r;
+      candidates = near;
+      candAt = { x: px, z: pz };
+    }
+    const day = Math.floor(minute / DAY);
+    lastEvalDay = day;
+    // The spawn sweep over every nearby resident used to run in one go every 0.5 s and cost
+    // 20-90 ms on that frame; once the street is filled it is spread over the next frames.
+    evalBudget = filled ? 120 : 3000;
+    evalCursor = 0;
+    spawnSweep(px, pz, minute, camFx, camFz, filled ? SWEEP_MS : Infinity);
     for (const [id, a] of live) {
       const dx = a.x - px, dz = a.z - pz;
       const dist = hypot2(dx, dz);
@@ -1174,17 +1209,17 @@ export function createPedestrians(region, scene, opts = {}) {
 
   const _shoreOut = { x: 0, z: 0, blocked: false, tangX: 0, tangZ: 0 };
   function constrainShoreline(a, prevX, prevZ, candX, candZ, dirX, dirZ, stepDist) {
-    const giCand = ground.getGroundInfo(candX, candZ);
+    const giCand = giLite(candX, candZ);
     if (!isWater(giCand) && giCand.height >= WATER_DRY_FLOOR) {
       _shoreOut.x = candX;
       _shoreOut.z = candZ;
       _shoreOut.blocked = false;
       return _shoreOut;
     }
-    const hxP = ground.getGroundInfo(prevX + WATER_GRAD_EPS, prevZ).height;
-    const hxM = ground.getGroundInfo(prevX - WATER_GRAD_EPS, prevZ).height;
-    const hzP = ground.getGroundInfo(prevX, prevZ + WATER_GRAD_EPS).height;
-    const hzM = ground.getGroundInfo(prevX, prevZ - WATER_GRAD_EPS).height;
+    const hxP = giLite(prevX + WATER_GRAD_EPS, prevZ).height;
+    const hxM = giLite(prevX - WATER_GRAD_EPS, prevZ).height;
+    const hzP = giLite(prevX, prevZ + WATER_GRAD_EPS).height;
+    const hzM = giLite(prevX, prevZ - WATER_GRAD_EPS).height;
     let nx = hxP - hxM;
     let nz = hzP - hzM;
     let nl = hypot2(nx, nz);
@@ -1202,16 +1237,16 @@ export function createPedestrians(region, scene, opts = {}) {
     const dist = Math.max(0.05, stepDist || hypot2(candX - prevX, candZ - prevZ));
     let outX = prevX + tangX * dist;
     let outZ = prevZ + tangZ * dist;
-    const giTang = ground.getGroundInfo(outX, outZ);
+    const giTang = giLite(outX, outZ);
     if (isWater(giTang) || giTang.height < WATER_DRY_FLOOR) {
       const push = Math.max(dist, 0.35);
       const inX = prevX + nx * push;
       const inZ = prevZ + nz * push;
-      const giIn = ground.getGroundInfo(inX, inZ);
+      const giIn = giLite(inX, inZ);
       if (!isWater(giIn) && giIn.height >= WATER_DRY_FLOOR) {
         outX = inX; outZ = inZ;
       } else {
-        const giPrev = ground.getGroundInfo(prevX, prevZ);
+        const giPrev = giLite(prevX, prevZ);
         if (!isWater(giPrev) && giPrev.height >= WATER_DRY_FLOOR) {
           outX = prevX; outZ = prevZ;
         } else {
@@ -1231,13 +1266,13 @@ export function createPedestrians(region, scene, opts = {}) {
   function updateFallenSlope(a) {
     const eps = 0.45;
     const sy = Math.sin(a.downYaw), cy = Math.cos(a.downYaw);
-    const hMid = ground.getGroundInfo(a.x, a.z).height;
-    const hHead = ground.getGroundInfo(a.x + sy * 0.75, a.z + cy * 0.75).height;
-    const hFoot = ground.getGroundInfo(a.x - sy * 0.75, a.z - cy * 0.75).height;
-    const hxM = ground.getGroundInfo(a.x - eps, a.z).height;
-    const hxP = ground.getGroundInfo(a.x + eps, a.z).height;
-    const hzM = ground.getGroundInfo(a.x, a.z - eps).height;
-    const hzP = ground.getGroundInfo(a.x, a.z + eps).height;
+    const hMid = giLite(a.x, a.z).height;
+    const hHead = giLite(a.x + sy * 0.75, a.z + cy * 0.75).height;
+    const hFoot = giLite(a.x - sy * 0.75, a.z - cy * 0.75).height;
+    const hxM = giLite(a.x - eps, a.z).height;
+    const hxP = giLite(a.x + eps, a.z).height;
+    const hzM = giLite(a.x, a.z - eps).height;
+    const hzP = giLite(a.x, a.z + eps).height;
     const nx = hxM - hxP;
     const ny = 2 * eps;
     const nz = hzM - hzP;
@@ -1855,13 +1890,13 @@ export function createPedestrians(region, scene, opts = {}) {
       let score = ca * 1.5;
 
       const x1 = a.x + dx * 2.5, z1 = a.z + dz * 2.5;
-      const gi1 = ground.getGroundInfo(x1, z1);
+      const gi1 = giLite(x1, z1);
       if (isWater(gi1) || gi1.height < WATER_DRY_FLOOR) score -= 12.0;
       else if (gi1.surface === 'sidewalk') score += 3.0;
       else if (gi1.surface === 'asphalt') score -= roadBusy(x1, z1, cars) ? 5.0 : 1.5;
 
       const x2 = a.x + dx * 5.0, z2 = a.z + dz * 5.0;
-      const gi2 = ground.getGroundInfo(x2, z2);
+      const gi2 = giLite(x2, z2);
       if (isWater(gi2) || gi2.height < WATER_DRY_FLOOR) score -= 8.0;
       else if (gi2.surface === 'sidewalk') score += 2.0;
       else if (gi2.surface === 'asphalt') score -= roadBusy(x2, z2, cars) ? 4.0 : 1.0;
@@ -2029,7 +2064,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const px = a.x + wx * WHISKER_LEN;
       const pz = a.z + wz * WHISKER_LEN;
       let score = w === 0 ? 1.2 : 0.65;
-      const gi = ground.getGroundInfo(px, pz);
+      const gi = giLite(px, pz);
       if (isWater(gi) || gi.height < WATER_DRY_FLOOR) score -= 10.0;
       const obs = obstacles.near(px, pz);
       if (obs) {
@@ -3181,7 +3216,7 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     if (!segCross) a.wait = 0;
     if (a.fleeT > 0 || a.state === 'crawling') {
-      a.onRoad = ground.getGroundInfo(a.x, a.z).surface === 'asphalt';
+      a.onRoad = giLite(a.x, a.z).surface === 'asphalt';
     } else {
       a.onRoad = segCross;
     }
@@ -3207,8 +3242,14 @@ export function createPedestrians(region, scene, opts = {}) {
       tx = _swGoal[0]; tz = _swGoal[1]; tl = foundSw ? 1 : 0.5;
     } else if (a.fleeT > 0) {
       // PROP-001: 5-ray sidewalk-biased escape fan
-      const esc = computeEscapeDir(a, cars, _escOut);
-      tx = esc[0]; tz = esc[1]; tl = 1;
+      // The 10-probe fan is re-aimed about 7 times a second, not every frame.
+      a.escT -= dt;
+      if (a.escT <= 0 || a.escSrcX !== a.fleeX || a.escSrcZ !== a.fleeZ) {
+        const esc = computeEscapeDir(a, cars, _escOut);
+        a.escX = esc[0]; a.escZ = esc[1]; a.escSrcX = a.fleeX; a.escSrcZ = a.fleeZ;
+        a.escT = 0.12 + (a.res.id % 5) * 0.01;
+      }
+      tx = a.escX; tz = a.escZ; tl = 1;
       if (a.fleeSlideT > 0) {
         const w = Math.min(1, a.fleeSlideT * 2.5);
         tx = tx * (1 - w * 0.85) + a.fleeSlideX * (w * 0.85);
@@ -3281,7 +3322,7 @@ export function createPedestrians(region, scene, opts = {}) {
         a.x = gRes.x; a.z = gRes.z;
         settle(a);
       }
-      a.onRoad = ground.getGroundInfo(a.x, a.z).surface === 'asphalt';
+      a.onRoad = giLite(a.x, a.z).surface === 'asphalt';
     }
     if (walker) {
       const dx = a.x - walker.x, dz = a.z - walker.z, d = hypot2(dx, dz);
@@ -4528,6 +4569,7 @@ export function createPedestrians(region, scene, opts = {}) {
       events.length = 0;
       evalTimer -= dt;
       if (evalTimer <= 0 || !filled) { evaluate(px, pz, minute, view ? view.x : 0, view ? view.z : 0); evalTimer = 0.5; }
+      else if (evalCursor >= 0) spawnSweep(px, pz, minute, view ? view.x : 0, view ? view.z : 0, SWEEP_MS);
       activeList.length = 0;
       for (const a of live.values()) activeList.push(a);
       for (let i = 0; i < activeList.length; i++) {
@@ -4556,7 +4598,7 @@ export function createPedestrians(region, scene, opts = {}) {
         if (a.gone || (a.mode === 'rest' && a.down <= 0 && !isLowProfile(a.state) && a.gyT > 0)) continue;
         const near = Math.abs(a.x - px) < 45 && Math.abs(a.z - pz) < 45 && hypot2(a.x - px, a.z - pz) < 45;
         if (near || (a.res.id + frame) % 3 === 0 || a.down > 0 || isLowProfile(a.state)) {
-          const giU = ground.getGroundInfo(a.x, a.z);
+          const giU = giLite(a.x, a.z);
           if (a.down <= 0 && !isProneImmobile(a.state) && (isWater(giU) || giU.height < WATER_DRY_FLOOR)) {
             a.gy = Math.max(WATER_DRY_FLOOR, giU.height);
           } else {

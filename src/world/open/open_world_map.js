@@ -656,6 +656,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     mapId: 'cityCross',
     mapBounds: { minX: -BOUND, maxX: BOUND, minZ: -BOUND, maxZ: BOUND },
     getGroundInfo: ground.getGroundInfo,
+    groundLite: ground.groundLite,
     sampleHeight: ground.sampleHeight,
     sampleSurface: ground.sampleSurface,
     colliders: streamer.colliders,

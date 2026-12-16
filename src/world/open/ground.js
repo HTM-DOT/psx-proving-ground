@@ -321,25 +321,9 @@ export function makeGround(terrain, roads, lots) {
   let _giCachePtr = 0;
   let _giPadVersion = _interiorPadVersion;
 
-  function getGroundInfo(x, z, out) {
-    if (_giPadVersion !== _interiorPadVersion) {
-      _giPadVersion = _interiorPadVersion;
-      for (let i = 0; i < 4; i++) _giCache[i].x = NaN;
-    }
-    for (let i = 0; i < 4; i++) {
-      const c = _giCache[i];
-      if (Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
-        const res = out || _groundScratch;
-        res.height = c.height;
-        res.normal.x = c.nx;
-        res.normal.y = c.ny;
-        res.normal.z = c.nz;
-        res.surface = c.surface;
-        res.grip = c.grip;
-        res.inRoad = c.inRoad;
-        return res;
-      }
-    }
+  // Height, surface and road flag exactly as getGroundInfo computes them, without the 4-sample normal.
+  let _hsHeight = 0, _hsSurface = 'dirt', _hsOnRoad = false, _hsNear = false;
+  function heightSurfaceAt(x, z) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
     const onRoad = !!(rSeg && _rq[2] <= rSeg.hw);
@@ -384,6 +368,50 @@ export function makeGround(terrain, roads, lots) {
         nearRoadOrCurb = true;
       }
     }
+    _hsHeight = height; _hsSurface = surface; _hsOnRoad = onRoad; _hsNear = nearRoadOrCurb;
+  }
+
+  const _liteScratch = { height: 0, normal: { x: 0, y: 1, z: 0 }, surface: 'dirt', grip: GRIP.dirt, inRoad: false };
+  /** Cheap ground lookup for AI probes: same height/surface/grip/inRoad as getGroundInfo; normal is left pointing up. */
+  function groundLite(x, z, out) {
+    const res = out || _liteScratch;
+    for (let i = 0; i < 4; i++) {
+      const c = _giCache[i];
+      if (_giPadVersion === _interiorPadVersion && Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
+        res.height = c.height; res.surface = c.surface; res.grip = c.grip; res.inRoad = c.inRoad;
+        return res;
+      }
+    }
+    heightSurfaceAt(x, z);
+    res.height = _hsHeight;
+    res.normal.x = 0; res.normal.y = 1; res.normal.z = 0;
+    res.surface = _hsSurface;
+    res.grip = GRIP[_hsSurface];
+    res.inRoad = _hsOnRoad;
+    return res;
+  }
+
+  function getGroundInfo(x, z, out) {
+    if (_giPadVersion !== _interiorPadVersion) {
+      _giPadVersion = _interiorPadVersion;
+      for (let i = 0; i < 4; i++) _giCache[i].x = NaN;
+    }
+    for (let i = 0; i < 4; i++) {
+      const c = _giCache[i];
+      if (Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
+        const res = out || _groundScratch;
+        res.height = c.height;
+        res.normal.x = c.nx;
+        res.normal.y = c.ny;
+        res.normal.z = c.nz;
+        res.surface = c.surface;
+        res.grip = c.grip;
+        res.inRoad = c.inRoad;
+        return res;
+      }
+    }
+    heightSurfaceAt(x, z);
+    const height = _hsHeight, surface = _hsSurface, onRoad = _hsOnRoad, nearRoadOrCurb = _hsNear;
     // Use tighter 0.30 m stencil near curbs/shoulders/porches so the slope reflects in the normal
     const e = nearRoadOrCurb ? 0.30 : 0.5;
     const sampleFn = nearRoadOrCurb ? sampleSurfaceHeight : sampleHeight;
@@ -430,6 +458,7 @@ export function makeGround(terrain, roads, lots) {
     sampleSurface,
     sampleSurfaceNormal: (x, z, out) => sampleSurfaceNormal(sampleHeight, x, z, out),
     getGroundInfo,
+    groundLite,
     nearestRoadPoint,
     curbAt,
     porchLiftAt,
