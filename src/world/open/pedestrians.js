@@ -644,7 +644,7 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'driver_scared') { pool = BARKS.driver_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
     else if (kind === 'jacked_angry') { pool = BARKS.jacked_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'jacked_scared') { pool = BARKS.jacked_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
-    else if (kind === 'officer') { pool = BARKS.officer; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'officer') { pool = BARKS.officer; bubbleCat = 'arrest'; bubbleMood = 'panic'; } // "FREEZE! POLICE!", not a near-miss "LOOK OUT!!"
     else if (kind === 'robbed') { pool = BARKS.robbed; bubbleCat = 'robbed'; bubbleMood = 'panic'; }
     else if (kind === 'thief') { pool = BARKS.thief; bubbleCat = 'thief'; bubbleMood = 'panic'; }
     else if (kind === 'arrest') { pool = BARKS.arrest; bubbleCat = 'arrest'; bubbleMood = 'panic'; }
@@ -2392,7 +2392,11 @@ export function createPedestrians(region, scene, opts = {}) {
       // chasing a street thief instead of the player
       const ct = a.chaseTarget;
       if (ct && (ct.gone || ct.fadeDir < 0)) a.chaseTarget = null;
-      const tgt = a.chaseTarget || walker;
+      // a suspect still in the car: walk up to the driver's door; one who drives off is let go, and
+      // the officer heads back to the cruiser
+      const door = !walker && env ? env.suspectDoor : null;
+      if (door && !a.chaseTarget && env.suspectCarSpeed > 4) a.officerT = Math.min(a.officerT, 0.8);
+      const tgt = a.chaseTarget || walker || door;
       a.officerLostT = tgt ? 0 : a.officerLostT + dt;
       const odx = tgt ? tgt.x - a.x : 0, odz = tgt ? tgt.z - a.z : 0, od = hypot2(odx, odz);
       if (ct && !a.chaseTarget) { a.officerT = 0; a.carless = false; } // the thief got away: the officer leaves
@@ -2420,7 +2424,7 @@ export function createPedestrians(region, scene, opts = {}) {
         a.speed = OFFICER_RUN; a.phase += dt * 9;
         if (a.barkCooldown <= 0 && od < 15) emitBark(a, 'arrest');
         if (od <= 1.3) { thiefStopped(a.chaseTarget, false); a.grabCd = 0; }
-      } else if (walker && od > 1e-3) {
+      } else if (tgt && od > 1e-3) {
         let dy = Math.atan2(-odx, -odz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
         a.yaw += dy * Math.min(1, dt * 10);
         a.headTargetYaw = 0; a.headHoldT = 0.3;
