@@ -19,6 +19,7 @@ import { createPedestrians, CLOCK_RATE } from './world/open/pedestrians.js';
 import { createMinimap } from './ui/minimap.js';
 import { createTitleScreen } from './ui/title.js';
 import { createOnFoot } from './game/on_foot.js';
+import { createMelee, MELEE } from './game/melee.js';
 import { createCharacterMesh, lookFor } from './game/character.js';
 import {
   buildInterior, buildRoofAccessBox, doorNear, getDoorScheduleInfo, getKeeperLine, isDoorOpen,
@@ -181,6 +182,18 @@ import './game/survival_and_photomode.js';
 
     // on foot: F gets out of a stopped car and back in beside it
     const onFoot = createOnFoot();
+    const melee = createMelee();
+    let punchHintShown = false;
+    // like GTA: each punch turns to whoever is right in front and steps in if they are just out of reach
+    function meleeLockOn() {
+      const w = onFoot.state;
+      if (!people || typeof people.meleeTargetNear !== 'function') return;
+      const tg = people.meleeTargetNear(w.pos.x, w.pos.z, w.yaw, 2.4);
+      if (!tg) return;
+      w.yaw = Math.atan2(-(tg.x - w.pos.x), -(tg.z - w.pos.z));
+      const tdx = tg.x - w.pos.x, tdz = tg.z - w.pos.z, td = hypot2(tdx, tdz);
+      if (td > 1.0) { const lunge = Math.min(4, (td - 0.8) * 4); w.vel.x += tdx / td * lunge; w.vel.z += tdz / td * lunge; }
+    }
     let walkerBody = null;
     let footCamYaw = 0, footCamPitch = 0.2;
     let footCamDist = 3.6;
@@ -739,7 +752,7 @@ import './game/survival_and_photomode.js';
       playerSmoking: false, playerPos: null,
       heatLevel: 0, policeSirenActive: false, gameMinute: 465
     };
-    const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0 };
+    const _walkerPoseMod = { airborne: false, idleTime: 0, rainPose: 0, stagger: 0, tired: 0, lookYaw: 0, umbrella: 0, flashlight: 0, faceExpr: 0, sit: 0, punch: 0, punchSide: -1, guard: 0 };
     const _walkerRagdollMod = { ragdoll: 0, ragdollTime: 0, airborne: false, idleTime: 0, faceExpr: 2 };
     const _patronPoseMod = { counterIdle: true, sit: 0, idleTime: 0, headYaw: 0 };
     const _minimapExtra = { onFoot: false, hasCar: false, carX: 0, carZ: 0, doors: null, interior: null, traffic: null, police: null, ems: _emptyArr, contractTarget: null };
@@ -2025,6 +2038,13 @@ import './game/survival_and_photomode.js';
         hudFull = !hudFull;
         document.body.classList.toggle('psx-hud-full', hudFull);
       },
+      punch: function () {
+        unlockAudio();
+        const w = onFoot.state;
+        if (!w.active || w.seated || w.down > 0 || w.mantling || interior || activeRoofAccess || boardingTarget) return false;
+        melee.press();
+        return true;
+      },
       interact: function () {
         unlockAudio();
         if (!onFoot.state.active) return false;
@@ -2569,6 +2589,8 @@ import './game/survival_and_photomode.js';
           cameraCtrl.resetExteriorCamera(pipe.camera, false);
           document.body.classList.remove('psx-cockpit');
           document.body.classList.add('on-foot');
+          melee.cancel();
+          if (!punchHintShown) { punchHintShown = true; footNoticeText = t('prompts', 'punchHint'); footNoticeTimer = 3.2; }
         } else {
           footNoticeText = t('prompts', 'doorLocked');
           footNoticeTimer = 2.0;
@@ -2948,10 +2970,19 @@ import './game/survival_and_photomode.js';
       if (!isUiTarget(e.target)) e.preventDefault();
     });
 
+    let clickDownX = 0, clickDownY = 0, clickDownSec = -1;
+    window.addEventListener('pointerup', function (e) {
+      if (e.button !== 0 || clickDownSec < 0 || e.pointerType === 'touch') return;
+      const quick = simClockSec - clickDownSec < 0.35;
+      const still = Math.abs(e.clientX - clickDownX) + Math.abs(e.clientY - clickDownY) < 8;
+      clickDownSec = -1;
+      if (quick && still && onFoot.state.active && !isModalCaptureActive()) actions.punch();
+    }, { passive: true });
     window.addEventListener('pointerdown', function (e) {
       unlockAudio();
       if (isUiTarget(e.target)) return;
       if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 0) { clickDownX = e.clientX; clickDownY = e.clientY; clickDownSec = simClockSec; }
       dragging = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
@@ -3138,7 +3169,15 @@ import './game/survival_and_photomode.js';
 
       const bVal = (btns[1] && btns[1].pressed) ? 1 : 0;
       const rbVal = (btns[5] && btns[5].pressed) ? 1 : 0;
-      gpInput.handbrake = Math.max(bVal, rbVal);
+      if (onFoot.state.active) {
+        // on foot B throws a punch (RB still runs)
+        if (bVal && !gpPrevButtons[1]) actions.punch();
+        gpPrevButtons[1] = bVal;
+        gpInput.handbrake = rbVal;
+      } else {
+        gpPrevButtons[1] = bVal;
+        gpInput.handbrake = Math.max(bVal, rbVal);
+      }
 
       gpInput.camX = axes.length > 2 ? applyDeadzoneQuad(axes[2], 0.14) : 0;
       gpInput.camY = axes.length > 3 ? applyDeadzoneQuad(axes[3], 0.14) : 0;
@@ -4046,6 +4085,27 @@ import './game/survival_and_photomode.js';
             continue;
           }
           // ...or a hothead shoves the player back
+          // someone fighting the player lands a punch
+          if (ev.type === 'ped_punch') {
+            const w = onFoot.state;
+            if (w.active && w.down <= 0 && hypot2(w.pos.x - ev.x, w.pos.z - ev.z) < 1.6) {
+              w.vel.x += (ev.dx || 0) * 2.2;
+              w.vel.z += (ev.dz || 0) * 2.2;
+              w.staggerT = Math.max(w.staggerT || 0, 0.3);
+              camShake = Math.max(camShake, 0.14);
+              if (audio && audio.playBodyImpact) audio.playBodyImpact(0.3);
+              w.hp = Math.max(0, w.hp - (ev.damage || 8));
+              if (w.hp <= 12) {
+                // beaten: down on the ground for a moment, and they walk off satisfied
+                w.hp = 25;
+                w.down = 3.2;
+                w.downYaw = Math.atan2(ev.dx || 0, ev.dz || 1);
+                melee.cancel();
+                if (people && typeof people.endFightsNear === 'function') people.endFightsNear(w.pos.x, w.pos.z, 18);
+              }
+            }
+            continue;
+          }
           if (ev.type === 'ped_shove') {
             if (onFoot.state.active && onFoot.state.down <= 0) {
               onFoot.state.vel.x += (ev.dx || 0) * 4.2;
@@ -4146,6 +4206,21 @@ import './game/survival_and_photomode.js';
         }
         const activeFootTrack = interior || (activeRoofAccess ? _roofTrackWrapper : track);
         const fev = boardingTarget ? null : onFoot.step(simDt, footMove, activeFootTrack, _frameScratch.footBumps, (interior || activeRoofAccess) ? null : (propsManager ? propsManager.props : null));
+        if (onFoot.state.down > 0 || onFoot.state.seated) melee.cancel();
+        if (melee.state.justStarted) { melee.state.justStarted = false; if (!interior && !activeRoofAccess) meleeLockOn(); }
+        const swing = melee.step(simDt);
+        if (swing && people && !interior && !activeRoofAccess && typeof people.strikeFromPlayer === 'function') {
+          const w = onFoot.state;
+          const res = people.strikeFromPlayer(w.pos.x, w.pos.y, w.pos.z, w.yaw, MELEE.REACH, swing.damage, swing.heavy);
+          if (res.hit) {
+            camShake = Math.max(camShake, swing.heavy ? 0.16 : 0.08);
+            if (audio && audio.playBodyImpact) audio.playBodyImpact(swing.heavy ? 0.55 : 0.32);
+            const where = { x: res.x, z: res.z };
+            if (res.officer) escalateHeat(140, 'assault_officer', where);
+            else if (res.copSaw) escalateHeat(res.killed ? 240 : res.ko ? 90 : 60, 'assault', where);
+            else escalateIfWitnessedByPolice(res.killed ? 240 : res.ko ? 90 : 45, 'assault');
+          }
+        }
         // PROP-91: Surface-aware footsteps synced to on_foot stride phase
         if (audio && audio.playFootstep && onFoot.state.grounded && !onFoot.state.seated && onFoot.state.down <= 0 && onFoot.state.speed > 0.45) {
           const stepIdx = Math.floor(onFoot.state.phase / Math.PI);
@@ -4297,6 +4372,8 @@ import './game/survival_and_photomode.js';
             _walkerPoseMod.flashlight = (!isIndoorsNow && isNightNow) ? 1 : 0;
             _walkerPoseMod.faceExpr = (w && typeof w.faceExpr === 'number') ? w.faceExpr : 0;
             _walkerPoseMod.sit = (w && w.seated) ? 1 : 0;
+            const mp = melee.pose();
+            _walkerPoseMod.punch = mp.punch; _walkerPoseMod.punchSide = mp.punchSide; _walkerPoseMod.guard = mp.guard;
             walkerBody.pose(w.phase, onFoot.gait(), _walkerPoseMod);
           }
         }

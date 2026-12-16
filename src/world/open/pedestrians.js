@@ -562,6 +562,7 @@ export function createPedestrians(region, scene, opts = {}) {
     sit: 0, headYaw: 0, rain: 0, limp: 0, stagger: 0, startle: 0, crouch: 0, crawl: 0, tired: 0, alertness: 0,
     talk: 0, talkPhase: 0, phone: 0, umbrella: 0, coffee: 0, bag: 0,
     ragdoll: 0, ragdollSeed: 0, ragdollTime: 0, ragdollPitch: -Math.PI / 2, ragdollRoll: 0, verlet: null, idleTime: 0, look: null,
+    punch: 0, punchSide: -1, guard: 0,
   };
 
   function schedule(res, day) {
@@ -833,6 +834,7 @@ export function createPedestrians(region, scene, opts = {}) {
       _threat: { active: false, type: '', x: 0, z: 0, dodgeVx: 0, dodgeVz: 0, panicDur: 0, fleeDur: 0, isDodge: false, urgent: false, witnessAction: '', witnessTarget: null, witnessDur: 0, drawPhone: false },
       startleT: 0, evadeT: 0, evadeVx: 0, evadeVz: 0,
       shoveCount: 0, shoveDecay: 0, shoveX: 0, shoveZ: 0, confrontT: 0, shoveBackCd: 0, copCallT: 0, officer: false, officerT: 0, officerLostT: 0, grabCd: 0,
+      fightT: 0, punchT: 0, punchSide: -1, beatAfterKo: 0, grudgeT: 0, sideStepT: 0,
       panic: 0, dodge: 0, wait: 0, rainPose: 0, umbrellaBlend: 0,
       witnessState: '', witnessTarget: null, witnessT: 0, witnessCooldown: 0,
       witnessCallElapsed: 0, witnessCallSent: false,
@@ -1337,6 +1339,98 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
   /** PROP-011: Apply 3-tier speed-proportional vehicle impact + impact-vector prone/supine/lateral pose. */
+  let meleeCallCd = 0;
+  /** A punch from the player lands on a. Returns what happened, for the wanted level. */
+  function applyMeleeHit(a, fx, fz, dmg, heavy, px, pz) {
+    breakSocial(a);
+    releaseSeat(a);
+    a._threat.active = false;
+    a.pendingThreat = null;
+    a.witnessState = ''; a.witnessTarget = null;
+    a.startleT = 0; a.evadeT = 0; a.dodge = 0;
+    a.restLeft = true;
+    a.hitCooldown = 0.2;
+    a.hitStamp = (a.hitStamp || 0) + 1;
+    a.lastHitByPlayer = true;
+    a.phoneT = 0;
+    const wasOut = isProneImmobile(a.state);
+    const wasDown = wasOut || a.down > 0;
+    const faceDot = -Math.sin(a.yaw) * fx - Math.cos(a.yaw) * fz; // > 0: hit from behind
+    a.downYaw = Math.atan2(fx, fz);
+    a.targetPitch = faceDot > 0 ? Math.PI / 2 : -Math.PI / 2;
+    a.targetRoll = 0;
+    if (wasOut) {
+      // kicking someone who is already out cold: a few of these and they do not get up again
+      a.beatAfterKo = (a.beatAfterKo || 0) + 1;
+      if (a.beatAfterKo >= 4 && a.state !== 'deceased' && a.state !== 'dead') {
+        a.state = 'deceased';
+        saveResidentHealth(a, true);
+        emitPanicPulse(a.x, a.z, 1.0, 0, 5.5);
+        return { ko: true, killed: true };
+      }
+      return { ko: true, killed: false };
+    }
+    a.hp = Math.max(0, a.hp - dmg * (wasDown ? 1.3 : 1));
+    if (a.hp <= 0) {
+      a.state = 'unconscious';
+      saveResidentHealth(a, false);
+      a.down = Infinity;
+      a.staggerT = 0; a.fallTime = 0; a.incapTime = 0;
+      a.vx = fx * 2.0; a.vz = fz * 2.0; a.vy = 1.6;
+      a.y = Math.max(a.y, a.gy + 0.08);
+      a.airborne = true;
+      a.spinVel = 0; a.tumblePitchVel = (faceDot > 0 ? 1 : -1) * 4.5; a.tumbleRollVel = 0;
+      a.panic = 0; a.fightT = 0; a.confrontT = 0; a.fleeT = 0; a.grudgeT = 0;
+      emitBark(a, 'hurt', false);
+      return { ko: true, killed: false };
+    }
+    if (heavy || a.hp < 30 || wasDown) {
+      // knocked off their feet, back up in a couple of seconds
+      a.state = 'stagger';
+      a.staggerT = 0;
+      a.fallTime = 0;
+      a.down = 2.2 + (heavy ? 0.6 : 0);
+      a.vx = fx * 2.6; a.vz = fz * 2.6; a.vy = 1.5;
+      a.y = Math.max(a.y, a.gy + 0.06);
+      a.airborne = true;
+      a.spinVel = (a.res.id % 2 ? 1 : -1) * 1.2;
+      a.tumblePitchVel = (faceDot > 0 ? 1 : -1) * 3.4;
+      a.tumbleRollVel = 0;
+    } else {
+      a.state = 'stagger';
+      a.staggerT = 0.45;
+      a.vx = fx * 2.0; a.vz = fz * 2.0;
+    }
+    emitBark(a, 'hurt', false);
+    if (a.officer) {
+      // an officer who is hit keeps after the player and makes the arrest
+      a.officerT = Math.max(a.officerT, 40);
+      a.officerLostT = 0;
+      return { ko: false, killed: false };
+    }
+    const temper = a.res.personality ? a.res.personality.temper : 0.5;
+    const courage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
+    if (a.fightT > 0 || (temper > 0.55 && courage > 0.5 && a.hp > 45)) {
+      // a hothead fights back
+      a.fightT = Math.max(a.fightT, 10);
+      a.confrontT = Math.max(a.confrontT, 10);
+      a.grudgeT = 25;
+      a.shoveBackCd = Math.max(a.shoveBackCd, a.down > 0 ? a.down + 0.4 : 0.6);
+      a.panic = 0; a.fleeT = 0;
+      if (a.down <= 0) emitBark(a, 'confront', true);
+    } else {
+      // anyone else runs, and calls the police once out of reach
+      a.fightT = 0; a.confrontT = 0;
+      a.panic = Math.max(a.panic, 6);
+      a.fleeX = px; a.fleeZ = pz;
+      a.fleeT = Math.max(a.fleeT, 6);
+      a.shoveX = px; a.shoveZ = pz;
+      if (a.copCallT <= 0 && meleeCallCd <= 0) { a.copCallT = 4 + (a.res.id % 5) * 0.4; meleeCallCd = 12; }
+      emitBark(a, 'flee', true);
+    }
+    return { ko: false, killed: false };
+  }
+
   function applyCarImpact(a, c, dx, dz, v) {
     const dl = hypot2(dx, dz) || 1;
     const sideSign = a.res.id % 2 ? 1 : -1;
@@ -1631,7 +1725,8 @@ export function createPedestrians(region, scene, opts = {}) {
         const ang = Math.atan2(-wdx, -wdz) - a.yaw;
         const rel = Math.atan2(Math.sin(ang), Math.cos(ang));
         if (Math.abs(rel) < 1.25 && !urgentHead) wantHead = Math.max(-0.85, Math.min(0.85, rel * 0.85));
-        if (wd < 1.45 && a.mode === 'walk' && !a.chatPartner) {
+        if (wd < 1.45 && a.mode === 'walk' && !a.chatPartner && a.confrontT <= 0) {
+          // personal space (not for someone squaring up to the player, who means to get close)
           const inv = 1 / wd;
           a.x -= wdx * inv * 0.04;
           a.z -= wdz * inv * 0.04;
@@ -1991,6 +2086,25 @@ export function createPedestrians(region, scene, opts = {}) {
     // pushed around on foot: the grudge fades after a while, and a scared victim finishes the call
     a.shoveDecay = Math.max(0, a.shoveDecay - dt);
     if (a.shoveDecay <= 0) a.shoveCount = 0;
+    a.punchT = Math.max(0, a.punchT - dt);
+    if (a.fightT > 0) { a.fightT -= dt; if (a.confrontT <= 0 || a.down > 0 || a.panic > 0) a.fightT = 0; }
+    if (a.grudgeT > 0) {
+      // knocked down mid-fight: back on their feet, they come at the player again, or give up if hurt
+      a.grudgeT -= dt;
+      if (a.fightT <= 0 && a.down <= 0 && a.staggerT <= 0 && !isProneImmobile(a.state) && a.panic <= 0 && walker) {
+        const gd = hypot2(walker.x - a.x, walker.z - a.z);
+        if (a.hp > 50 && a.state === 'normal' && gd < 10) {
+          a.fightT = 8; a.confrontT = 8; a.shoveBackCd = 0.5;
+          emitBark(a, 'confront', true);
+        } else if (a.hp <= 50 || a.state !== 'normal') {
+          a.grudgeT = 0;
+          a.panic = Math.max(a.panic, 4); a.fleeX = walker.x; a.fleeZ = walker.z; a.fleeT = Math.max(a.fleeT, 5);
+          a.shoveX = walker.x; a.shoveZ = walker.z;
+          if (a.copCallT <= 0) a.copCallT = 4;
+        }
+        if (gd >= 10) a.grudgeT = 0;
+      }
+    }
     if (a.copCallT > 0) {
       a.copCallT -= dt;
       a.phoneT = Math.max(a.phoneT || 0, 0.5);
@@ -2521,11 +2635,22 @@ export function createPedestrians(region, scene, opts = {}) {
         a.headTargetYaw = 0; a.headHoldT = 0.3;
         if (cd > reach) {
           const step = Math.min(cd - (reach - 0.1), 2.4 * dt);
-          const ux = cdx / cd, uz = cdz / cd;
+          let ux = cdx / cd, uz = cdz / cd;
+          // a post or a bin in the way: go round it instead of walking into it on the spot
+          if (a.sideStepT > 0) {
+            a.sideStepT -= dt;
+            const sg = a.res.id % 2 ? 1 : -1;
+            ux += -uz * sg * 0.9; uz += (cdx / cd) * sg * 0.9;
+            const ul = hypot2(ux, uz) || 1; ux /= ul; uz /= ul;
+          }
+          const sx0 = a.x, sz0 = a.z;
           const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
           a.x = cRes.x; a.z = cRes.z;
           a.speed = 2.4;
           a.phase += dt * 7;
+          settle(a);
+          const gained = ((a.x - sx0) * cdx + (a.z - sz0) * cdz) / cd;
+          if (gained < step * 0.25 && !(a.sideStepT > 0)) a.sideStepT = 0.8;
         } else {
           a.speed = 0;
           if (a.shoveBackCd <= 0 && carTgt) {
@@ -2535,6 +2660,15 @@ export function createPedestrians(region, scene, opts = {}) {
             emitBark(a, 'driver_angry', true);
             a.driverBangs = (a.driverBangs || 0) + 1;
             if (a.driverBangs === 3 && a.copCallT <= 0) { a.shoveX = a.x; a.shoveZ = a.z; a.copCallT = 2.5; }
+          } else if (a.shoveBackCd <= 0 && a.fightT > 0 && walker) {
+            // in a real fight they throw punches, not shoves: left, right, a pause to circle
+            a.punchSide = -a.punchSide;
+            a.punchT = 0.32;
+            a.punchCount = (a.punchCount || 0) + 1;
+            a.shoveBackCd = a.punchCount % 3 === 0 ? 1.4 : 0.55;
+            const temper = a.res.personality ? a.res.personality.temper : 0.5;
+            events.push({ type: 'ped_punch', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id, damage: Math.round(6 + temper * 6) });
+            if (a.punchCount % 3 === 1) emitBark(a, 'confront', true);
           } else if (a.shoveBackCd <= 0) {
             a.shoveBackCd = 1.8;
             events.push({ type: 'ped_shove', x: a.x, z: a.z, dx: cdx / cd, dz: cdz / cd, attackerId: a.res.id });
@@ -3911,6 +4045,9 @@ export function createPedestrians(region, scene, opts = {}) {
           poseMod.umbrella = hasUmbrella ? a.umbrellaBlend : 0;
           poseMod.coffee = hasCoffee ? 1 : 0;
           poseMod.bag = hasBag ? 1 : 0;
+          poseMod.guard = a.fightT > 0 && a.confrontT > 0 ? 1 : 0;
+          poseMod.punch = a.punchT > 0 ? (a.punchT > 0.24 ? -0.25 : Math.min(1, a.punchT / 0.12)) : 0;
+          poseMod.punchSide = a.punchSide;
           poseMod.ragdoll = 0;
           poseMod.ragdollSeed = 0;
           poseMod.ragdollTime = 0;
@@ -4195,11 +4332,100 @@ export function createPedestrians(region, scene, opts = {}) {
     return null;
   }
 
+  const _strikeOut = { hit: false, id: -1, x: 0, z: 0, officer: false, ko: false, killed: false, copSaw: false, witnesses: 0, fightsBack: false };
+  /**
+   * The player throws a punch from (px, py, pz) facing yaw. Hits the closest person in front within
+   * reach (or someone lying at their feet), and the people around react: most run, a passer-by
+   * calls the police, an officer who sees it comes for the player. Returns the shared result.
+   */
+  function strikeFromPlayer(px, py, pz, yaw, reach, damage, heavy) {
+    const o = _strikeOut;
+    o.hit = false; o.id = -1; o.officer = false; o.ko = false; o.killed = false; o.copSaw = false; o.witnesses = 0; o.fightsBack = false;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let best = null, bestScore = Infinity;
+    for (const a of live.values()) {
+      if (a.gone || a.fade < 0.5 || a.state === 'dead' || a.state === 'deceased') continue;
+      if (Number.isFinite(py) && Math.abs((a.gy || 0) - py) > 1.3) continue;
+      const dx = a.x - px, dz = a.z - pz, d = hypot2(dx, dz);
+      const lying = a.down > 0 || isProneImmobile(a.state);
+      if (d > reach + (lying ? 0.35 : 0) || d < 1e-3) continue;
+      const dot = (dx * fx + dz * fz) / d;
+      if (dot < (d < 0.6 ? -0.2 : 0.35)) continue;
+      const score = d - dot * 0.5 + (lying ? 0.4 : 0);
+      if (score < bestScore) { bestScore = score; best = a; }
+    }
+    if (!best) return o;
+    const r = applyMeleeHit(best, fx, fz, damage, heavy, px, pz);
+    o.hit = true; o.id = best.res.id; o.x = best.x; o.z = best.z;
+    o.officer = !!best.officer; o.ko = r.ko; o.killed = r.killed; o.fightsBack = best.fightT > 0;
+    // the street around it: an officer in view acts on it, most others back off or run
+    for (const b of live.values()) {
+      if (b === best || b.gone || b.down > 0 || isProneImmobile(b.state)) continue;
+      const d = hypot2(b.x - best.x, b.z - best.z);
+      if (b.officer && d < 32) { o.copSaw = true; b.officerT = Math.max(b.officerT, 40); b.officerLostT = 0; continue; }
+      if (d > 20) continue;
+      o.witnesses++;
+      if (b.fightT > 0) continue;
+      const courage = b.res.personality ? b.res.personality.courage : (b.res.bravery != null ? b.res.bravery : 0.5);
+      if (courage > 0.75 && d > 4 && !r.ko) {
+        // the brave ones stay and shout
+        b.witnessState = 'heckle'; b.witnessT = 2.5; b.witnessCooldown = 4;
+        b.headTargetYaw = 0; b.headHoldT = 2;
+      } else if (d < 14) {
+        b.panic = Math.max(b.panic, r.ko ? 5 : 3.5);
+        b.fleeX = px; b.fleeZ = pz;
+        b.fleeT = Math.max(b.fleeT, r.ko ? 5 : 3);
+      }
+      if (meleeCallCd <= 0 && b.copCallT <= 0 && d > 5) {
+        b.copCallT = 5 + (b.res.id % 7) * 0.5;
+        b.shoveX = px; b.shoveZ = pz;
+        meleeCallCd = 12;
+      }
+    }
+    emitPanicPulse(best.x, best.z, r.ko ? 0.9 : 0.55, 0, 4, r.ko ? 16 : 11);
+    return o;
+  }
+
+  const _targetOut = { x: 0, z: 0 };
+  /** Whoever stands right in front of the player, to turn to before a punch (or null). */
+  function meleeTargetNear(px, pz, yaw, maxD) {
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    let best = null, bestScore = Infinity;
+    for (const a of live.values()) {
+      if (a.gone || a.fade < 0.5 || a.state === 'dead' || a.state === 'deceased') continue;
+      const dx = a.x - px, dz = a.z - pz, d = hypot2(dx, dz);
+      if (d > maxD || d < 1e-3) continue;
+      const dot = (dx * fx + dz * fz) / d;
+      if (dot < 0.2) continue; // within about 80 degrees either side
+      const score = d * (1.6 - dot);
+      if (score < bestScore) { bestScore = score; best = a; }
+    }
+    if (!best) return null;
+    _targetOut.x = best.x; _targetOut.z = best.z;
+    return _targetOut;
+  }
+
+  /** The player went down: whoever was fighting them has made their point and walks off. */
+  function endFightsNear(x, z, r) {
+    for (const a of live.values()) {
+      if (a.fightT <= 0 && a.confrontT <= 0) continue;
+      if (hypot2(a.x - x, a.z - z) > r) continue;
+      a.fightT = 0; a.confrontT = 0; a.punchT = 0; a.grudgeT = 0;
+      a.shoveCount = 0;
+      emitBark(a, 'annoyed', true);
+      if (a.route) reprojectOnRoute(a);
+    }
+  }
+
   return {
+    strikeFromPlayer,
+    meleeTargetNear,
+    endFightsNear,
     spawnOfficer,
     spawnDriver,
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
+      meleeCallCd = Math.max(0, meleeCallCd - dt);
       lastFocusX = px;
       lastFocusZ = pz;
       lastCars = cars || null;
@@ -4410,7 +4636,7 @@ export function createPedestrians(region, scene, opts = {}) {
           // debug view of the routine: what they are doing and where they are headed
           mode: a.mode, role: a.res && a.res.role, k: a.k, speed: a.speed, dist: a.dist, routeLen: a.route ? a.route.len : 0,
           stay: act ? act.stay : '', place: pl ? (pl.kind === 'door' ? 'door:' + ((pl.door && (pl.door.use === 'shop' ? (pl.door.shop && pl.door.shop.type) : pl.door.use)) || '?') : (pl.spot || pl.kind)) : '',
-          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state,
+          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state, hp: a.hp, down: a.down, fightT: a.fightT, confrontT: a.confrontT, shoveBackCd: a.shoveBackCd, staggerT: a.staggerT, copCallT: a.copCallT, personality: a.res.personality || null,
         });
       }
       return out;
