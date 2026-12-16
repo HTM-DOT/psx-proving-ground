@@ -24,6 +24,7 @@ import { createRouter } from './route.js';
 import { ROAD_LAYER_LIFT } from './ground.js';
 import { dirtRoadWeightAt } from './roads.js';
 import { createSeamlessInteriorManager } from './seamless_interiors.js';
+import { hypot2 } from '../../shared/math.js';
 
 // The procedural open world as a map for the engine (replaces the old City Crossing map id).
 // Same interface as the other maps, plus update / respawnPoint / isOutOfBounds / getStreamStats.
@@ -438,7 +439,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     const rng = makeRng((region.seed + ((seedOffset || 0) * 7919)) >>> 0);
     let node = null, nd = Infinity;
     for (const n of region.roads.nodes) {
-      const d = Math.hypot(n.x - px, n.z - pz);
+      const d = hypot2(n.x - px, n.z - pz);
       if (d < nd && (adj.get(n.id) || []).some((e) => paved(e.kind))) { nd = d; node = n; }
     }
     const out = [];
@@ -451,7 +452,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
       const pts = e.a === node.id ? e.pts : e.pts.slice().reverse();
       for (let i = out.length ? 1 : 0; i < pts.length; i++) {
         const last = out[out.length - 1];
-        if (last) len += Math.hypot(pts[i].x - last.x, pts[i].z - last.z);
+        if (last) len += hypot2(pts[i].x - last.x, pts[i].z - last.z);
         out.push({ x: pts[i].x, z: pts[i].z });
       }
       prevEdge = e;
@@ -516,7 +517,7 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
   const allSites = [];
   for (const k of region.lots.keys()) {
     for (const s of region.lots.get(...k.split(',').map(Number)).sites) {
-      allSites.push({ s, d: Math.hypot(s.x - metro.x, s.z - metro.z) });
+      allSites.push({ s, d: hypot2(s.x - metro.x, s.z - metro.z) });
     }
   }
   allSites.sort((a, b) => a.d - b.d);
@@ -648,13 +649,14 @@ export function buildOpenWorldMap(scene, texFactory, opts) {
     }
 
     syncAtmosphere(null);
-    if (!lastRefresh || Math.hypot(px - lastRefresh.x, pz - lastRefresh.z) > SPAWN_REFRESH) refreshSpawns(px, pz);
+    if (!lastRefresh || hypot2(px - lastRefresh.x, pz - lastRefresh.z) > SPAWN_REFRESH) refreshSpawns(px, pz);
   }
 
   return {
     mapId: 'cityCross',
     mapBounds: { minX: -BOUND, maxX: BOUND, minZ: -BOUND, maxZ: BOUND },
     getGroundInfo: ground.getGroundInfo,
+    groundLite: ground.groundLite,
     sampleHeight: ground.sampleHeight,
     sampleSurface: ground.sampleSurface,
     colliders: streamer.colliders,
