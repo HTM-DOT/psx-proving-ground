@@ -891,7 +891,7 @@ export function createPedestrians(region, scene, opts = {}) {
       // where every number written allocated memory.
       escT: 0, escX: 0, escZ: 0, escSrcX: NaN, escSrcZ: NaN,
       restLeft: false, gone: false, isDriver: false, jacked: false, carless: false, dazedT: 0,
-      driverBangs: 0, punchCount: 0,
+      driverBangs: 0, punchCount: 0, stuckT: 0, stuckAX: 0.5, stuckAZ: 0.5, unstickN: 0,
       // street crime: 1 going for the victim, 2 running off with the bag, 3 stopped (caught or knocked down)
       thiefPhase: 0, thiefT: 0, thiefVictim: null, thiefDirX: 0, thiefDirZ: 0, arrestT: 0, robbedBy: null, chaseTarget: null,
     };
@@ -2120,6 +2120,39 @@ export function createPedestrians(region, scene, opts = {}) {
   }
 
 
+  // ---- Walkers that stay pressed against something --------------------------------------------
+  // A walker who wants to move but has barely moved for a while is caught on a wall, a bench or a
+  // parked car. First they pick their route back up from where they really are; if that does not
+  // free them, they hop onto the route (only out of the player's close view) or get a fresh route.
+  function unstickWalker(a, dt, r) {
+    if (a.fleeT > 0 || a.state === 'crawling' || a.wait > 0.05 || a.speed < 0.35 || a.staggerT > 0) { a.stuckT = 0; return; }
+    // measured against where they stood 1.5 s ago, not frame to frame: a walker who steps forward and
+    // is pushed back by the crowd or a wall every frame still "moves" each frame
+    if (a.stuckT === 0) { a.stuckAX = a.x; a.stuckAZ = a.z; }
+    a.stuckT += dt;
+    if (hypot2(a.x - a.stuckAX, a.z - a.stuckAZ) > 0.6) { a.stuckT = 0; return; }
+    if (a.stuckT < 1.5) return;
+    a.stuckT = 0;
+    a.unstickN++;
+    if (a.unstickN % 3 === 1) { reprojectOnRoute(a); return; }
+    const far = hypot2(a.x - lastFocusX, a.z - lastFocusZ) > 28;
+    const ahead = routeAt(r, Math.min(r.len, a.dist + 2.5), _aheadPt);
+    if (far && hypot2(ahead.x - a.x, ahead.z - a.z) < 8) {
+      a.x = ahead.x; a.z = ahead.z; a.dist = Math.min(r.len, a.dist + 2.5);
+      settle(a);
+      return;
+    }
+    // close to the player: no hopping in view; walk a fresh route from the nearest pavement spot
+    const act = a.s && a.s.acts ? a.s.acts[a.k] : null;
+    if (act && act.place) {
+      const nearPlace = nearestSidewalkPlace(region, a.x, a.z, 90);
+      if (nearPlace) {
+        const fresh = walkRoute(region, nearPlace, act.place, a.res.off);
+        if (fresh && fresh.pts && fresh.pts.length >= 2) { a.route = fresh; a.dist = 0; }
+      }
+    }
+  }
+
   // ---- Street crime: a bag snatch on the pavement, GTA style --------------------------------------
   const THIEF_RUN = 5.3; // a little faster than an officer at first: the player can still catch them
   const THIEF_TIRED = 4.1; // after a few seconds the thief tires and a running officer closes in
@@ -3318,6 +3351,8 @@ export function createPedestrians(region, scene, opts = {}) {
 
     const here = routeAt(activeR, a.dist, _herePt);
     const segCross = !!(activeR.pts[here.i] && activeR.pts[here.i].cross);
+    // how far the walker trails the point their route progress says they are at
+    const lag = hypot2(here.x - a.x, here.z - a.z);
 
     // Continuous curb-zone scan with explicit crosswalk nodeId + clearance margin (PROP-023 & PROP-024)
     if (!a.onRoad && a.panic <= 0 && a.fleeT <= 0 && !segCross && a.state !== 'crawling') {
@@ -3487,7 +3522,9 @@ export function createPedestrians(region, scene, opts = {}) {
         a.fleeSlideT = Math.max(a.fleeSlideT, 0.85);
       }
     }
-    if (a.fleeT <= 0 && a.state !== 'crawling') a.dist = Math.min(activeR.len, a.dist + a.speed * dt * (tl > 3 ? 0.6 : 1));
+    // route progress only runs ahead while the walker keeps up: a walker held back by a wall or a
+    // bench used to keep "walking" on the spot while their progress ran off to the end of the route
+    if (a.fleeT <= 0 && a.state !== 'crawling' && lag < 2.5) a.dist = Math.min(activeR.len, a.dist + a.speed * dt * (tl > 3 ? 0.6 : 1));
     if (tl > 0.01) {
       const yaw = Math.atan2(-tx, -tz);
       let d = yaw - a.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -3516,6 +3553,7 @@ export function createPedestrians(region, scene, opts = {}) {
       }
       a.onRoad = giLite(a.x, a.z).surface === 'asphalt';
     }
+    unstickWalker(a, dt, activeR);
     if (walker) {
       const dx = a.x - walker.x, dz = a.z - walker.z, d = hypot2(dx, dz);
       if (d < R + 0.35 && d > 1e-4) {
@@ -4948,7 +4986,7 @@ export function createPedestrians(region, scene, opts = {}) {
           // debug view of the routine: what they are doing and where they are headed
           mode: a.mode, role: a.res && a.res.role, k: a.k, speed: a.speed, dist: a.dist, routeLen: a.route ? a.route.len : 0,
           stay: act ? act.stay : '', place: pl ? (pl.kind === 'door' ? 'door:' + ((pl.door && (pl.door.use === 'shop' ? (pl.door.shop && pl.door.shop.type) : pl.door.use)) || '?') : (pl.spot || pl.kind)) : '',
-          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state, hp: a.hp, down: a.down, fightT: a.fightT, confrontT: a.confrontT, shoveBackCd: a.shoveBackCd, staggerT: a.staggerT, copCallT: a.copCallT, thief: a.thiefPhase, chasing: a.chaseTarget ? a.chaseTarget.res.id : -1, robbed: !!a.robbedBy, personality: a.res.personality || null,
+          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state, hp: a.hp, down: a.down, fightT: a.fightT, confrontT: a.confrontT, shoveBackCd: a.shoveBackCd, staggerT: a.staggerT, copCallT: a.copCallT, stuckT: a.stuckT, unstickN: a.unstickN, thief: a.thiefPhase, chasing: a.chaseTarget ? a.chaseTarget.res.id : -1, robbed: !!a.robbedBy, personality: a.res.personality || null,
         });
       }
       return out;
