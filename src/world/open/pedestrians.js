@@ -829,8 +829,43 @@ export function createPedestrians(region, scene, opts = {}) {
     }
   }
 
-  function spawn(res, s, k, walked, healthRec = null) {
+  // gx/gz/gfx/gfz (the player and the camera's forward) let the spawn sweep turn a resident down
+  // before the agent is built: most candidates it looks at once the street is full land too close
+  // or out of the radius, and building and dropping a full agent for each was the second biggest
+  // source of garbage while driving.
+  function spawn(res, s, k, walked, healthRec = null, gx = NaN, gz = 0, gfx = 0, gfz = 0) {
+    if (k === 0 || walked === Infinity) return null;
     const acts = s.acts, act = acts[k];
+    const r = route(res, s, k);
+    const d = walked * res.speed;
+    const onRoute = !!(r && r.pts && r.pts.length >= 2 && r.len > 0.01 && d < r.len);
+    let sx, sz, syaw, seat = null;
+    if (onRoute) {
+      const p = routeAt(r, d, _herePt);
+      sx = p.x; sz = p.z;
+      const q = r.pts[Math.min(p.i, r.pts.length - 1)] || p;
+      syaw = Math.atan2(-(q.x - p.x), -(q.z - p.z)) || 0;
+    } else {
+      if (act.stay === 'inside') return null;
+      seat = claimSeat(res, act.place);
+      sx = seat.x; sz = seat.z; syaw = seat.yaw;
+    }
+    if (gx === gx) {
+      const from = acts[k - 1].place;
+      const justOut = onRoute && d < 1.2 && from && from.kind === 'door';
+      const pd = hypot2(sx - gx, sz - gz);
+      const inFront = ((sx - gx) * gfx + (sz - gz) * gfz) > -10;
+      if (pd > LIVE || (filled && refillT <= 0 && !justOut && (pd < MIN_SPAWN_DIST || (pd < POP_IN && inFront)))) {
+        if (seat && occupiedSeats.get(seat.key) === res.id) occupiedSeats.delete(seat.key);
+        return null;
+      }
+    }
+    const spawnGi = ground.getGroundInfo(sx, sz);
+    if (isWater(spawnGi)) {
+      if (seat && occupiedSeats.get(seat.key) === res.id) occupiedSeats.delete(seat.key);
+      return null;
+    }
+    const spawnGy = spawnGi.height;
     const repGen = healthRec ? (healthRec.replacementGen || 0) : 0;
     const lookSeed = repGen > 0 ? (res.look + repGen * 9973) : res.look;
     // PROP-020: Couple lookFor to res.role
@@ -902,25 +937,17 @@ export function createPedestrians(region, scene, opts = {}) {
       // street crime: 1 going for the victim, 2 running off with the bag, 3 stopped (caught or knocked down)
       thiefPhase: 0, thiefT: 0, thiefVictim: null, thiefDirX: 0, thiefDirZ: 0, arrestT: 0, robbedBy: null, chaseTarget: null,
     };
-    if (k === 0 || walked === Infinity) return null;
-    const r = route(res, s, k);
-    const d = walked * res.speed;
-    if (r && r.pts && r.pts.length >= 2 && r.len > 0.01 && d < r.len) {
-      const p = routeAt(r, d, _herePt);
-      a.route = r; a.dist = d; a.x = p.x; a.z = p.z;
-      const q = r.pts[Math.min(p.i, r.pts.length - 1)] || p;
-      a.yaw = Math.atan2(-(q.x - p.x), -(q.z - p.z)) || 0;
+    a.x = sx; a.z = sz; a.yaw = syaw;
+    if (onRoute) {
+      a.route = r; a.dist = d;
     } else {
-      if (act.stay === 'inside') return null;
       a.mode = 'rest';
-      a.seat = claimSeat(res, act.place);
-      a.seatKey = a.seat.key;
-      a.x = a.seat.x; a.z = a.seat.z; a.yaw = a.seat.yaw; a.sit = a.seat.sit;
+      a.seat = seat;
+      a.seatKey = seat.key;
+      a.sit = seat.sit;
       assignEncounterRole(a, act.place);
     }
-    const spawnGi = ground.getGroundInfo(a.x, a.z);
-    if (isWater(spawnGi)) { releaseSeat(a); return null; }
-    a.gy = spawnGi.height;
+    a.gy = spawnGy;
     a.y = a.gy;
     return a;
   }
@@ -967,7 +994,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const from = s.acts[st.k - 1].place, to = s.acts[st.k].place;
       if (distToSeg(px, pz, from.x, from.z, to.x, to.z) > LIVE + 60) continue;
       if (s.routes[st.k] === undefined) budget -= 2;
-      const a = spawn(res, s, st.k, st.walked, rec);
+      const a = spawn(res, s, st.k, st.walked, rec, px, pz, camFx, camFz);
       if (!a) continue;
       const d = hypot2(a.x - px, a.z - pz);
       if (d > LIVE) { releaseSeat(a); continue; }

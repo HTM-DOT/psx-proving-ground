@@ -459,31 +459,44 @@ function city(region) {
     byChunk.set(k, c);
     return c;
   }
-  const out = { chunk, size, S, near: new Map() };
+  const out = { chunk, size, S, nearBy: new Map() };
   cities.set(region, out);
   return out;
 }
 
 /** Choose a place of a kind near (x, z), within maxD metres (widening once if none). */
 function pick(C, kind, x, z, maxD, rng, notThis) {
-  for (const R of [maxD, maxD * 1.8]) {
-    const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size), key = kind + ':' + R + ':' + cx + ',' + cz;
-    let pool = C.near.get(key);
-    if (pool) {
-      C.near.delete(key);
-      C.near.set(key, pool);
-    } else {
+  // pools are cached per kind, radius and chunk under number keys, and the pick counts the matches
+  // and walks to the chosen one instead of collecting them: this runs for every resident whose day
+  // is planned, and the string keys and lists it built were a steady source of garbage
+  let byR = C.nearBy.get(kind);
+  if (!byR) { byR = new Map(); C.nearBy.set(kind, byR); }
+  for (let pass = 0; pass < 2; pass++) {
+    const R = pass === 0 ? maxD : maxD * 1.8;
+    const cx = Math.floor(x / C.size), cz = Math.floor(z / C.size), ck = (cx + 4096) * 8192 + (cz + 4096);
+    let cells = byR.get(R);
+    if (!cells) { cells = new Map(); byR.set(R, cells); }
+    let pool = cells.get(ck);
+    if (!pool) {
       pool = [];
       const n = Math.ceil(R / C.size) + 1, mx = (cx + 0.5) * C.size, mz = (cz + 0.5) * C.size, reach = R + C.size * 0.75;
       for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
         for (const p of C.chunk(cx + i, cz + j)[kind]) if (Math.abs(p.x - mx) < reach && Math.abs(p.z - mz) < reach) pool.push(p);
       }
-      if (C.near.size >= 96) C.near.delete(C.near.keys().next().value);
-      C.near.set(key, pool);
+      if (cells.size >= 48) cells.delete(cells.keys().next().value);
+      cells.set(ck, pool);
     }
-    const list = [];
-    for (const p of pool) if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && hypot2(p.x - x, p.z - z) < R) list.push(p);
-    if (list.length) return list[Math.floor(rng() * list.length)];
+    let count = 0;
+    for (let i = 0; i < pool.length; i++) {
+      const p = pool[i];
+      if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && hypot2(p.x - x, p.z - z) < R) count++;
+    }
+    if (!count) continue;
+    let want = Math.floor(rng() * count);
+    for (let i = 0; i < pool.length; i++) {
+      const p = pool[i];
+      if (p !== notThis && Math.abs(p.x - x) < R && Math.abs(p.z - z) < R && hypot2(p.x - x, p.z - z) < R && want-- === 0) return p;
+    }
   }
   return null;
 }
@@ -860,11 +873,18 @@ export function obstacleGrid(region) {
     const gz0 = Math.floor((z - az) / 8), gz1 = Math.floor((z + az) / 8);
     for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) putCell(gx, gz, obj);
   };
+  // Least recently used chunk goes first. The last use is a stamp kept beside the chunk, not the
+  // Map's order: moving a key to the end (delete + set) on every query made the Map reallocate its
+  // table thousands of times a frame, and near() is the hottest query the crowd makes.
+  const lastUse = new Map();
+  let useClock = 0;
   function evictOldestChunk() {
-    const oldest = loadedChunks.entries().next();
-    if (oldest.done) return;
-    const [oldK, touchedCells] = oldest.value;
+    let oldK = -1, oldT = Infinity;
+    for (const [k, t] of lastUse) if (t < oldT) { oldT = t; oldK = k; }
+    const touchedCells = loadedChunks.get(oldK);
+    if (!touchedCells) return;
     loadedChunks.delete(oldK);
+    lastUse.delete(oldK);
     for (const ck of touchedCells) {
       const arr = cells.get(ck);
       if (!arr) continue;
@@ -878,16 +898,13 @@ export function obstacleGrid(region) {
   }
   function load(cx, cz) {
     const k = (cx + 4096) * 8192 + (cz + 4096);
-    const existing = loadedChunks.get(k);
-    if (existing) {
-      loadedChunks.delete(k);
-      loadedChunks.set(k, existing);
-      return;
-    }
+    useClock = (useClock + 1) & 0x3fffffff; // stays a small integer, so it never allocates
+    if (loadedChunks.has(k)) { lastUse.set(k, useClock); return; }
     if (loadedChunks.size >= MAX_OBSTACLE_CHUNKS) evictOldestChunk();
     activeChunkK = k;
     activeChunkCells = new Set();
     loadedChunks.set(k, activeChunkCells);
+    lastUse.set(k, useClock);
     const ch = S.chunk(cx, cz);
     for (const p of ch.props) {
       if (p.kind === 'manhole' || p.kind === 'ac') continue;
