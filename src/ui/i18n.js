@@ -235,6 +235,8 @@ export const I18N = {
     subtitle: {
       witness911: 'WITNESS CALLING 911...',
       witnessPolice: 'POLICE DISPATCHED TO YOUR LOCATION',
+      carjack: 'CAR JACKED',
+      carjackPolice: 'POLICE CAR STOLEN',
       emsArrived: 'AMBULANCE ARRIVED ON SCENE',
       emsTreated: 'EMS TREATED YOUR INJURIES',
       emsAborted: 'EMS RESPONSE ABORTED',
@@ -576,6 +578,8 @@ export const I18N = {
     subtitle: {
       witness911: 'TESTEMUNHA LIGANDO 190...',
       witnessPolice: 'POLICIA ACIONADA PARA SUA LOCALIZACAO',
+      carjack: 'CARRO ROUBADO',
+      carjackPolice: 'VIATURA ROUBADA',
       emsArrived: 'AMBULANCIA CHEGOU AO LOCAL',
       emsTreated: 'RESGATE TRATOU SEUS FERIMENTOS',
       emsAborted: 'CHAMADO DE RESGATE CANCELADO',

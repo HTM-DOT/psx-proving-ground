@@ -715,6 +715,43 @@ import './game/survival_and_photomode.js';
       footNoticeTimer = 3.2;
       return true;
     }
+    // R11: carjacking. The stolen car is already the player's car (parked where the victim stopped);
+    // the player walks to the nearer front door, the occupant is thrown out of it, then the
+    // player gets in. A cop pulled out of a cruiser goes after the player on foot and the theft
+    // is reported at once; anyone else either fights back or runs off and reports the car.
+    let lastCarjack = null;
+    function carjack(cx, cz, yaw, police) {
+      lastCarjack = { x: cx, z: cz, police: !!police };
+      const w = onFoot.state;
+      const co = Math.cos(yaw), sn = Math.sin(yaw);
+      const hw = ((playerSim.spec && playerSim.spec.halfWidth) || 0.9) + 0.5;
+      const lx = cx - co * hw, lz = cz + sn * hw;
+      const rx = cx + co * hw, rz = cz - sn * hw;
+      const useL = hypot2(w.pos.x - lx, w.pos.z - lz) <= hypot2(w.pos.x - rx, w.pos.z - rz);
+      boardingTarget = { x: useL ? lx : rx, z: useL ? lz : rz, yaw, side: useL ? -1 : 1, jack: true };
+      boardingStart.x = w.pos.x; boardingStart.z = w.pos.z;
+      boardingT = FOOT_CAM_BLEND_DUR;
+      _doorAnimSide = useL ? -1 : 1;
+      _doorAnimTimer = 0.6;
+      playerSim.parkedHandbrake = true;
+      if (audio && audio.playDoorFoley) audio.playDoorFoley('car_open');
+      if (audio && audio.playBodyImpact) audio.playBodyImpact(0.25);
+      const side = useL ? -1 : 1;
+      if (people) {
+        if (police && typeof people.spawnOfficer === 'function') {
+          const o = people.spawnOfficer(cx, cz, yaw, -side, { yanked: true }); // spawnOfficer's side 1 is the left door
+          if (o) _officers.push(o);
+        } else if (typeof people.spawnDriver === 'function') {
+          people.spawnDriver(cx, cz, yaw, 'jacked', { side, yanked: true });
+        }
+      }
+      carjackCount++;
+      const where = { x: cx, z: cz };
+      if (police) escalateHeat(140, 'carjack', where);
+      else escalateIfWitnessedByPolice(45, 'carjack');
+      showSubtitle(t('subtitle', police ? 'carjackPolice' : 'carjack', police ? 'POLICE CAR STOLEN' : 'CAR JACKED'), 2.4, false);
+    }
+    let carjackCount = 0;
     function leaveOnFoot() {
       boardingTarget = null;
       boardingT = 0;
@@ -2481,8 +2518,12 @@ import './game/survival_and_photomode.js';
             let nextColor = ac.color != null ? ac.color : (ac._trafficCar && ac._trafficCar.color != null ? ac._trafficCar.color : null);
             let srcLabel = 'VEHICLE';
             let handled = false;
+            // R11: somebody is still behind the wheel of a traffic or AI car (not one whose driver
+            // already got out after a crash): the player pulls them out, GTA-style
+            let hadDriver = false, jackedPolice = false;
             for (let i = 0; i < promoted.length; i++) {
               if (promoted[i] && promoted[i].sim === ac) {
+                hadDriver = !promoted[i].driverOut && !promoted[i].abandoned;
                 nextColor = promoted[i].color != null ? promoted[i].color : null;
                 releasePromoted(promoted.splice(i, 1)[0]);
                 srcLabel = 'TRAFFIC VEHICLE';
@@ -2492,9 +2533,12 @@ import './game/survival_and_photomode.js';
             }
             if (!handled && ac._src === 'traffic') {
               const tcId = ac.id != null ? ac.id : (ac._trafficCar ? ac._trafficCar.id : null);
+              hadDriver = true;
+              if (ac._trafficCar && ac._trafficCar.police) jackedPolice = true;
               if (tcId != null && traffic && typeof traffic.consumeCarById === 'function') {
                 const consumed = traffic.consumeCarById(tcId);
                 if (consumed && consumed.ok) {
+                  if (consumed.police) jackedPolice = true;
                   if (consumed.specKey) nextSpecKey = consumed.specKey;
                   if (consumed.color != null) nextColor = consumed.color;
                   if (Number.isFinite(consumed.x)) acx = consumed.x;
@@ -2516,6 +2560,8 @@ import './game/survival_and_photomode.js';
                     ? track.respawnPoint(acx + 120, acz + 120)
                     : { x: acx + 90, y: acy + 0.5, z: acz + 90, yaw: acYaw };
                   ac.reset({ x: away.x, y: away.y || (acy + 0.5), z: away.z, yaw: away.yaw || 0 });
+                  hadDriver = true;
+                  jackedPolice = !!(aiFleet.getMode && aiFleet.getMode() === 'POLICE');
                   srcLabel = 'AI VEHICLE';
                   handled = true;
                   break;
@@ -2530,6 +2576,10 @@ import './game/survival_and_photomode.js';
               if (playerVis && playerVis.setPaintColor) playerVis.setPaintColor(nextColor);
             }
             playerSim.reset({ x: acx, y: acy, z: acz, yaw: acYaw });
+            if (hadDriver) {
+              carjack(acx, acz, acYaw, jackedPolice);
+              return;
+            }
             if (audio && audio.playDoorFoley) audio.playDoorFoley('car_close');
             leaveOnFoot();
             flashFade();
@@ -4082,7 +4132,7 @@ import './game/survival_and_photomode.js';
           }
           if (ev.type === 'assault_call') {
             showSubtitle(t('subtitle', 'witnessPolice', 'POLICE DISPATCHED TO YOUR LOCATION'), 3.4, true);
-            escalateHeat(40, 'assault', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);
+            escalateHeat(40, ev.kind || 'assault', Number.isFinite(ev.x) ? { x: ev.x, z: ev.z } : null);
             continue;
           }
           // ...or a hothead shoves the player back
@@ -5056,6 +5106,7 @@ import './game/survival_and_photomode.js';
       actions: actions,
       getPropsManager: function () { return propsManager; },
       getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
+      getCarjacks: function () { return { count: carjackCount, last: lastCarjack }; },
       switchMap: switchMap,
       applyWeather: applyWeather,
       openGarageMenu: openGarageMenu,

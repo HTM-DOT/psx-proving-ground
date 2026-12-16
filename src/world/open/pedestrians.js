@@ -84,6 +84,8 @@ const BARKS = {
   cops: ['Police? Some lunatic attacked me!', 'Yes, officer, he is still here!', 'I need the police, now!'],
   driver_angry: ['Are you blind?! Look at my car!', 'Get out here, you maniac!', 'You are paying for that!', 'Learn to drive!'],
   driver_scared: ['Somebody help!', 'He hit me on purpose!', 'I am calling the cops!'],
+  jacked_angry: ['Hey! That is my car!', 'Get out of my car, thief!', 'You picked the wrong car, pal!'],
+  jacked_scared: ['My car! He took my car!', 'Police! Car thief!', 'Somebody stop him!'],
   officer: ['Police! Stop right there!', 'Freeze!', 'On the ground, now!', 'Hands where I can see them!'],
 };
 
@@ -623,6 +625,8 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'cops') { pool = BARKS.cops; bubbleCat = 'call'; bubbleMood = 'call'; }
     else if (kind === 'driver_angry') { pool = BARKS.driver_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'driver_scared') { pool = BARKS.driver_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
+    else if (kind === 'jacked_angry') { pool = BARKS.jacked_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'jacked_scared') { pool = BARKS.jacked_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
     else if (kind === 'officer') { pool = BARKS.officer; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
@@ -2109,7 +2113,7 @@ export function createPedestrians(region, scene, opts = {}) {
       a.copCallT -= dt;
       a.phoneT = Math.max(a.phoneT || 0, 0.5);
       if (a.copCallT <= 0 && a.down <= 0 && !isProneImmobile(a.state)) {
-        events.push({ type: 'assault_call', x: a.shoveX, z: a.shoveZ, callerId: a.res.id });
+        events.push({ type: 'assault_call', x: a.shoveX, z: a.shoveZ, callerId: a.res.id, kind: a.jacked ? 'carjack' : 'assault' });
         emitBark(a, 'cops', true);
       }
     }
@@ -2140,11 +2144,14 @@ export function createPedestrians(region, scene, opts = {}) {
       a.officerLostT = walker ? 0 : a.officerLostT + dt;
       const odx = walker ? walker.x - a.x : 0, odz = walker ? walker.z - a.z : 0, od = hypot2(odx, odz);
       if (a.officerT <= 0 || a.officerLostT > 3 || (walker && od > 70)) {
-        // gives up and goes back to the car
-        a.officer = false; a.fadeDir = -1; a.fadeDur = 0.6;
+        // gives up and goes back to the car (one whose cruiser was stolen stays on foot)
+        a.officer = false;
+        if (a.carless) return;
+        a.fadeDir = -1; a.fadeDur = 0.6;
         return;
       }
       a.grabCd = Math.max(0, a.grabCd - dt);
+      a.dazedT = Math.max(0, (a.dazedT || 0) - dt);
       if (walker && od > 1e-3) {
         let dy = Math.atan2(-odx, -odz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
         a.yaw += dy * Math.min(1, dt * 10);
@@ -2160,7 +2167,7 @@ export function createPedestrians(region, scene, opts = {}) {
         }
         if (od <= 1.3) {
           if (od <= 0.95) a.speed = 0;
-          if (a.grabCd <= 0 || a.grabCd > 0.5) {
+          if (a.dazedT <= 0 && (a.grabCd <= 0 || a.grabCd > 0.5)) {
             a.grabCd = 0.5;
             events.push({ type: 'officer_grab', x: a.x, z: a.z, attackerId: a.res.id });
           }
@@ -4270,7 +4277,9 @@ export function createPedestrians(region, scene, opts = {}) {
    * (on foot: shoves; still in the car: bangs on it and yells), 'scared' runs off and calls the police.
    * Borrows a resident who is out and about but not on screen, so the crowd stays the same people.
    */
-  function spawnDriver(x, z, yaw, mood) {
+  function spawnDriver(x, z, yaw, mood, opts) {
+    const side = opts && opts.side === 1 ? 1 : -1; // -1: driver side (left), 1: passenger side
+    const yanked = !!(opts && opts.yanked);
     if (live.size >= MAX_LIVE + 4) return null;
     let pool = candidates;
     if (!pool || pool.length === 0) pool = residentsNear(region, x, z, HOME_RADIUS, homes);
@@ -4285,8 +4294,9 @@ export function createPedestrians(region, scene, opts = {}) {
       const a = spawn(res, s, st.k, st.walked, null);
       if (!a) continue;
       if (a.mode !== 'walk') { releaseSeat(a); continue; }
-      const sx = -Math.cos(yaw), sz = Math.sin(yaw); // driver side of the car
-      a.x = x + sx * 1.3; a.z = z + sz * 1.3;
+      const sx = Math.cos(yaw) * side, sz = -Math.sin(yaw) * side; // the door they come out of
+      const out = yanked ? 2.0 : 1.3;
+      a.x = x + sx * out; a.z = z + sz * out;
       const gi = ground.getGroundInfo(a.x, a.z);
       if (isWater(gi)) continue;
       a.gy = gi.height; a.y = a.gy;
@@ -4295,7 +4305,28 @@ export function createPedestrians(region, scene, opts = {}) {
       reprojectOnRoute(a);
       a.fade = 0.25; a.fadeDir = 1; a.fadeDur = 0.35;
       a.shoveX = x; a.shoveZ = z;
-      if (mood === 'angry') {
+      if (mood === 'jacked') {
+        // carjacked: thrown out onto the road, then a hothead comes back swinging and anyone else
+        // runs off and reports the stolen car
+        a.state = 'stagger';
+        a.staggerT = 0.9;
+        a.vx = sx * 2.6; a.vz = sz * 2.6;
+        a.fade = 1; a.fadeDir = 0;
+        a.jacked = true;
+        const temper = a.res.personality ? a.res.personality.temper : 0.5;
+        const courage = a.res.personality ? a.res.personality.courage : (a.res.bravery != null ? a.res.bravery : 0.5);
+        if (temper > 0.55 && courage > 0.5) {
+          a.fightT = 10; a.confrontT = 10; a.grudgeT = 25;
+          a.shoveBackCd = 1.2;
+          emitBark(a, 'jacked_angry', true);
+        } else {
+          a.panic = Math.max(a.panic, 6);
+          a.fleeX = x; a.fleeZ = z;
+          a.fleeT = Math.max(a.fleeT, 6);
+          a.copCallT = 2.5;
+          emitBark(a, 'jacked_scared', true);
+        }
+      } else if (mood === 'angry') {
         a.confrontT = 9; a.shoveBackCd = 1.0;
         emitBark(a, 'driver_angry', true);
       } else {
@@ -4315,7 +4346,8 @@ export function createPedestrians(region, scene, opts = {}) {
    * An officer gets out of a stopped cruiser at (x, z) to chase the player on foot. Borrows a
    * resident who is out of view (as spawnDriver does) and puts them in uniform.
    */
-  function spawnOfficer(x, z, yaw, side) {
+  function spawnOfficer(x, z, yaw, side, opts) {
+    const yanked = !!(opts && opts.yanked);
     if (live.size >= MAX_LIVE + 6) return null;
     let pool = candidates;
     if (!pool || pool.length === 0) pool = residentsNear(region, x, z, HOME_RADIUS, homes);
@@ -4332,7 +4364,8 @@ export function createPedestrians(region, scene, opts = {}) {
       if (!a) continue;
       if (a.mode !== 'walk') { releaseSeat(a); continue; }
       const sx = -Math.cos(yaw) * sd, sz = Math.sin(yaw) * sd; // the side the officer gets out on
-      a.x = x + sx * 1.4; a.z = z + sz * 1.4;
+      const out = yanked ? 2.0 : 1.4;
+      a.x = x + sx * out; a.z = z + sz * out;
       const gi = ground.getGroundInfo(a.x, a.z);
       if (isWater(gi)) continue;
       a.gy = gi.height; a.y = a.gy;
@@ -4342,6 +4375,13 @@ export function createPedestrians(region, scene, opts = {}) {
       a.officerT = 40; a.officerLostT = 0; a.grabCd = 0;
       a.look = Object.assign({}, a.look, OFFICER_LOOK);
       a.fade = 0.25; a.fadeDir = 1; a.fadeDur = 0.35;
+      if (yanked) {
+        // pulled out of their own cruiser: dazed for a moment, so the thief has time to drive off
+        a.dazedT = 2.5;
+        a.carless = true;
+        a.fade = 1; a.fadeDir = 0;
+        emitBark(a, 'officer', true);
+      }
       live.set(res.id, a);
       return a;
     }
