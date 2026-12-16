@@ -64,3 +64,20 @@ describe('what a patrol officer sees', () => {
     expect(AIFleet.patrolViewCovers(0, 0, -Math.PI / 2, -40, 0)).toBe(false);
   });
 });
+
+describe('where a unit can pull up beside a stopped suspect', () => {
+  // a building wall running along x at z = 10..14, as track.collidersNear would return it
+  const wall = { cx: 0, cz: 12, hx: 20, hz: 2, yaw: 0, solid: true };
+  const track = { collidersNear: () => [wall, { cx: 0, cz: -30, hx: 2, hz: 2, solid: false }] };
+  it('rejects a spot inside the building next to the player', () => {
+    expect(AIFleet.spotBlocked(track, 0, 11, 1.2)).toBe(true);
+    expect(AIFleet.spotBlocked(track, 0, 9.2, 1.2)).toBe(true); // too close for a car's width
+  });
+  it('accepts the open side of the street and ignores colliders that are not solid', () => {
+    expect(AIFleet.spotBlocked(track, 0, 4, 1.2)).toBe(false);
+    expect(AIFleet.spotBlocked(track, 0, -30, 1.2)).toBe(false);
+  });
+  it('treats a map without colliders as open', () => {
+    expect(AIFleet.spotBlocked(null, 0, 0, 1.2)).toBe(false);
+  });
+});

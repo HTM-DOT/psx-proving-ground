@@ -222,6 +222,22 @@ import { getLaneOffset } from '../world/open/roads.js';
 
   const AI_MODES = ['IDLE', 'TRAFFIC', 'CHASE', 'POLICE', 'DERBY'];
 
+  /** Is a car-sized spot at (x, z) inside a wall, a building or another solid collider? */
+  function spotBlocked(track, x, z, hw) {
+    if (!track || typeof track.collidersNear !== 'function') return false;
+    const cols = track.collidersNear(x, z);
+    if (!cols || !cols.length) return false;
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i];
+      if (!col || !col.solid) continue;
+      const dx = x - col.cx, dz = z - col.cz;
+      const cy = Math.cos(col.yaw || 0), sy = Math.sin(col.yaw || 0);
+      const lx = dx * cy - dz * sy, lz = dx * sy + dz * cy;
+      if (Math.abs(lx) < (col.hx || 0.5) + hw && Math.abs(lz) < (col.hz || 0.5) + hw) return true;
+    }
+    return false;
+  }
+
   /**
    * Distance along a ray (origin ox,oz; unit direction dx,dz) to a collider's rotated box grown by
    * `margin`, or -1 when it misses within maxT or the origin is already inside. Same local frame as
@@ -802,6 +818,8 @@ import { getLaneOffset } from '../world/open/roads.js';
         searchT: 0,
         searchSet: false,
         _firstSearchDone: false,
+        slotSide: 0,  // where this unit stops next to a stopped player: 1/-1 beside, 0 behind
+        slotT: 0,     // seconds until that choice is checked again
       };
 
       let rawPath = null;
@@ -2049,7 +2067,9 @@ import { getLaneOffset } from '../world/open/roads.js';
         );
       }
 
-      if (spd < 1.0 && !sim.engineSeized) {
+      // only a unit that is trying to drive counts as stuck: one parked beside a stopped suspect on
+      // purpose used to back away from the arrest every 2 s
+      if (spd < 1.0 && !sim.engineSeized && (entry.lastThrottle || 0) > 0.15) {
         entry.stuckTimer += dt;
         if (entry.stuckTimer > 2.2) {
           const fxCar = -Math.sin(sim.yaw || 0);
@@ -2152,12 +2172,35 @@ import { getLaneOffset } from '../world/open/roads.js';
           // the closest unit pulls up right beside the player; the others park behind it
           const rank = uIdx === heat._nearestIdx ? 0 : 1 + (uIdx % 3);
           const back = 1.0 + rank * 5.0;
-          const sx = playerSim.pos.x + pRightX * sideSign * 3.4 - pFwdX * back;
-          const sz = playerSim.pos.z + pRightZ * sideSign * 3.4 - pFwdZ * back;
+          // A player pressed against a wall has no room on that side: a unit aiming for a spot inside
+          // the building circles at 15-20 m and never gets close enough to make the arrest. Take the
+          // other side, or pull up right behind, whichever is clear (re-checked every second).
+          entry.slotT -= dt;
+          if (entry.slotT <= 0) {
+            entry.slotT = 1.0;
+            entry.slotSide = 0;
+            for (let k = 0; k < 2; k++) {
+              const side = k === 0 ? sideSign : -sideSign;
+              const cx = playerSim.pos.x + pRightX * side * 3.4 - pFwdX * back;
+              const cz = playerSim.pos.z + pRightZ * side * 3.4 - pFwdZ * back;
+              if (!spotBlocked(track, cx, cz, 1.2)) { entry.slotSide = side; break; }
+            }
+          }
+          const slotLat = entry.slotSide * 3.4;
+          const slotBack = entry.slotSide === 0 ? 6.0 + rank * 5.5 : back;
+          const sx = playerSim.pos.x + pRightX * slotLat - pFwdX * slotBack;
+          const sz = playerSim.pos.z + pRightZ * slotLat - pFwdZ * slotBack;
           const navA = computeSteerToward(sim, sx, sz, _navScratch);
           const dStop = hypot2(sx - sim.pos.x, sz - sim.pos.z);
           if (distP < BUSTED_PROX_DIST - 1.0 || dStop < 2.5) {
             return setInput(0, 1, navA.steer, spd < 1 ? 1 : 0);
+          }
+          // A unit that overshot and has its spot right behind it backs up to it, as a driver would,
+          // instead of a U-turn on full lock that wedges it against the kerb or a wall 15-20 m away.
+          if (Math.abs(navA.err) > 2.1 && dStop < 26 && !playerSim.onFoot) {
+            const rearOff = Math.PI - Math.abs(navA.err);
+            const rs = -Math.sign(navA.err) * clamp(rearOff * 1.6, 0, 1);
+            return setInput(0, spd < 4.5 ? 0.8 : 0, rs, 0);
           }
           let wantSpd = playerSim.onFoot ? clamp(dStop * 0.4, 2.5, 13) : clamp(dStop * 0.55, 2.5, 13);
           const avoidA = computePursuitAvoidance(sim, playerSim, track, allSims, ambientTraffic, _pursuitAvoidScratch);
@@ -2174,9 +2217,13 @@ import { getLaneOffset } from '../world/open/roads.js';
               wantSpd = Math.min(wantSpd, clamp(along * 0.5, 2.5, 7));
             }
           }
+          // Creeping up to a stopped suspect, a whisker touching the wall or kerb next to them must not
+          // hold the car at a standstill (throttle and brake fighting, then backing off): below walking
+          // pace a bump is harmless, so the avoidance only brakes once the unit is really moving.
+          const avoidBrake = spd > 5 ? avoidA.brakeFactor : avoidA.brakeFactor * clamp((spd - 1.5) / 3.5, 0, 1);
           return setInput(
             spd < wantSpd ? clamp((wantSpd - spd) * 0.15 + 0.2, 0.2, 0.75) : 0,
-            Math.max(avoidA.brakeFactor, spd > wantSpd + 1 ? clamp((spd - wantSpd) * 0.12, 0.2, 1) : 0),
+            Math.max(avoidBrake, spd > wantSpd + 1 ? clamp((spd - wantSpd) * 0.12, 0.2, 1) : 0),
             clamp(navA.steer + avoidA.steerDelta * 0.6 + carSteer, -1, 1),
             0
           );
@@ -2502,6 +2549,7 @@ import { getLaneOffset } from '../world/open/roads.js';
     searchRadiusForStars: searchRadiusForStars,
     HEAT_PER_STAR: HEAT_PER_STAR,
     rayHitsCollider: rayHitsCollider,
+    spotBlocked: spotBlocked,
     patrolViewCovers: patrolViewCovers
   };
 })();
