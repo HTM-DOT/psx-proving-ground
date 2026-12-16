@@ -1,5 +1,6 @@
 import { makeCurbQuery, CURB } from './streetscape.js';
 import { ROAD_LIFT } from './bucket.js';
+import { hypot2 } from '../../shared/math.js';
 
 /** A26 / P47: Single authoritative road & streetscape layer lift hierarchy (CROSSWALK 0.088 < SIDEWALK 0.200). */
 export const ROAD_LAYER_LIFT = Object.freeze({
@@ -60,7 +61,7 @@ export function registerInteriorFloorPad(box) {
   const sin = Math.sin(yaw);
   const pad = {
     cx, cz, hx, hz, yFloor, yaw, cos, sin, ramp,
-    boundR: Math.hypot(hx + ramp, hz + ramp),
+    boundR: hypot2(hx + ramp, hz + ramp),
   };
   _interiorFloorPads.push(pad);
   _interiorPadVersion++;
@@ -176,9 +177,12 @@ export function makeGround(terrain, roads, lots) {
   const paved = (roads.settlements || []).filter((s) => s.kind === 'metro' || s.kind === 'port' || s.kind === 'industry');
 
   // nearest road influence at (x, z): reused by height and surface
-  let rW = 0, rY = 0, rD = Infinity, rSeg = null;
+  // The road weight, height and distance live in a typed array: doubles stored in closure variables are boxed by V8, which made
+  // every ground query allocate (roadAt was the top allocator while driving).
+  const _rq = new Float64Array(3); // [weight, roadY, distance]
+  let rSeg = null;
   function roadAt(x, z, base) {
-    rW = 0; rY = 0; rD = Infinity; rSeg = null;
+    _rq[0] = 0; _rq[1] = 0; _rq[2] = Infinity; rSeg = null;
     const list = cells.get(key(Math.floor(x / CELL), Math.floor(z / CELL)));
     if (!list) return;
     let sumW = 0, sumY = 0;
@@ -196,23 +200,23 @@ export function makeGround(terrain, roads, lots) {
       if (w > 0) {
         const w2 = w * w, wt = w2 * w2;
         sumW += wt; sumY += y * wt;
-        if (w > rW || (w === rW && d < rD)) { rW = w; rD = d; rSeg = s; }
+        if (w > _rq[0] || (w === _rq[0] && d < _rq[2])) { _rq[0] = w; _rq[2] = d; rSeg = s; }
       }
     }
-    if (sumW > 0) rY = sumY / sumW;
+    if (sumW > 0) _rq[1] = sumY / sumW;
   }
 
   function sampleHeight(x, z) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
-    return rW > 0 ? base + (rY - base) * rW : base;
+    return _rq[0] > 0 ? base + (_rq[1] - base) * _rq[0] : base;
   }
 
   /** PROP-72: Road blend weight at (x, z) (0..1) for LOD1/LOD2 terrain depression under paved roads. */
   function roadWeightAt(x, z) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
-    return (rSeg && PAVED[rSeg.kind]) ? rW : 0;
+    return (rSeg && PAVED[rSeg.kind]) ? _rq[0] : 0;
   }
 
   /** PROP-80: Absolute elevation H(b.x, b.z) + (0.35 or 0.17) for residential house front porches & steps, matching visual deck 1:1 on slopes. */
@@ -259,11 +263,11 @@ export function makeGround(terrain, roads, lots) {
   }
 
   function surfaceAfterRoad(x, z, base) {
-    if (rSeg && rD <= rSeg.hw) return PAVED[rSeg.kind] ? 'asphalt' : 'dirt';
+    if (rSeg && _rq[2] <= rSeg.hw) return PAVED[rSeg.kind] ? 'asphalt' : 'dirt';
     if (base < 0) return 'water';
-    if (rSeg && rD <= rSeg.hw + 2.5 && (rSeg.kind === 'street' || rSeg.kind === 'avenue')) return 'concrete';
+    if (rSeg && _rq[2] <= rSeg.hw + 2.5 && (rSeg.kind === 'street' || rSeg.kind === 'avenue')) return 'concrete';
     if (base < 3) return 'sand';
-    for (const s of paved) if (Math.hypot(x - s.x, z - s.z) < s.radius) return 'concrete';
+    for (const s of paved) if (hypot2(x - s.x, z - s.z) < s.radius) return 'concrete';
     return 'dirt'; // grass, fields, and meadow drive like dirt
   }
 
@@ -283,9 +287,9 @@ export function makeGround(terrain, roads, lots) {
   function sampleSurfaceHeight(x, z) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
-    const h = rW > 0 ? base + (rY - base) * rW : base;
+    const h = _rq[0] > 0 ? base + (_rq[1] - base) * _rq[0] : base;
     let outY = h;
-    if (rSeg && rD <= rSeg.hw) {
+    if (rSeg && _rq[2] <= rSeg.hw) {
       outY = h + roadLiftFor(rSeg.kind);
     } else {
       const porchY = porchAbsHeightAt(x, z);
@@ -293,8 +297,8 @@ export function makeGround(terrain, roads, lots) {
         outY = porchY;
       } else if (rSeg) {
         const roadLift = roadLiftFor(rSeg.kind);
-        const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
-        const shoulder = rD - rSeg.hw;
+        const curb = _rq[2] <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
+        const shoulder = _rq[2] - rSeg.hw;
         if (curb > 0) outY = h + chamferedCurbLift(roadLift, curb, shoulder);
         else if (shoulder < 0.35) outY = h + roadLift * (1 - smooth(shoulder / 0.35));
       }
@@ -317,30 +321,14 @@ export function makeGround(terrain, roads, lots) {
   let _giCachePtr = 0;
   let _giPadVersion = _interiorPadVersion;
 
-  function getGroundInfo(x, z, out) {
-    if (_giPadVersion !== _interiorPadVersion) {
-      _giPadVersion = _interiorPadVersion;
-      for (let i = 0; i < 4; i++) _giCache[i].x = NaN;
-    }
-    for (let i = 0; i < 4; i++) {
-      const c = _giCache[i];
-      if (Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
-        const res = out || _groundScratch;
-        res.height = c.height;
-        res.normal.x = c.nx;
-        res.normal.y = c.ny;
-        res.normal.z = c.nz;
-        res.surface = c.surface;
-        res.grip = c.grip;
-        res.inRoad = c.inRoad;
-        return res;
-      }
-    }
+  // Height, surface and road flag exactly as getGroundInfo computes them, without the 4-sample normal.
+  let _hsHeight = 0, _hsSurface = 'dirt', _hsOnRoad = false, _hsNear = false;
+  function heightSurfaceAt(x, z) {
     const base = terrain.sample(x, z);
     roadAt(x, z, base);
-    const onRoad = !!(rSeg && rD <= rSeg.hw);
+    const onRoad = !!(rSeg && _rq[2] <= rSeg.hw);
     let surface = surfaceAfterRoad(x, z, base);
-    const hBase = rW > 0 ? base + (rY - base) * rW : base;
+    const hBase = _rq[0] > 0 ? base + (_rq[1] - base) * _rq[0] : base;
     let lift = 0;
     let nearRoadOrCurb = false;
     const porchY = onRoad ? NaN : porchAbsHeightAt(x, z);
@@ -353,10 +341,10 @@ export function makeGround(terrain, roads, lots) {
       const roadLift = roadLiftFor(rSeg.kind);
       if (onRoad) {
         lift = roadLift;
-        nearRoadOrCurb = (rSeg.hw - rD) < 0.8;
+        nearRoadOrCurb = (rSeg.hw - _rq[2]) < 0.8;
       } else {
-        const curb = rD <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
-        const shoulder = rD - rSeg.hw;
+        const curb = _rq[2] <= rSeg.hw + 8.5 ? curbAt(x, z, false) : 0;
+        const shoulder = _rq[2] - rSeg.hw;
         if (curb > 0) {
           lift = chamferedCurbLift(roadLift, curb, shoulder);
           surface = 'concrete';
@@ -380,6 +368,50 @@ export function makeGround(terrain, roads, lots) {
         nearRoadOrCurb = true;
       }
     }
+    _hsHeight = height; _hsSurface = surface; _hsOnRoad = onRoad; _hsNear = nearRoadOrCurb;
+  }
+
+  const _liteScratch = { height: 0, normal: { x: 0, y: 1, z: 0 }, surface: 'dirt', grip: GRIP.dirt, inRoad: false };
+  /** Cheap ground lookup for AI probes: same height/surface/grip/inRoad as getGroundInfo; normal is left pointing up. */
+  function groundLite(x, z, out) {
+    const res = out || _liteScratch;
+    for (let i = 0; i < 4; i++) {
+      const c = _giCache[i];
+      if (_giPadVersion === _interiorPadVersion && Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
+        res.height = c.height; res.surface = c.surface; res.grip = c.grip; res.inRoad = c.inRoad;
+        return res;
+      }
+    }
+    heightSurfaceAt(x, z);
+    res.height = _hsHeight;
+    res.normal.x = 0; res.normal.y = 1; res.normal.z = 0;
+    res.surface = _hsSurface;
+    res.grip = GRIP[_hsSurface];
+    res.inRoad = _hsOnRoad;
+    return res;
+  }
+
+  function getGroundInfo(x, z, out) {
+    if (_giPadVersion !== _interiorPadVersion) {
+      _giPadVersion = _interiorPadVersion;
+      for (let i = 0; i < 4; i++) _giCache[i].x = NaN;
+    }
+    for (let i = 0; i < 4; i++) {
+      const c = _giCache[i];
+      if (Math.abs(c.x - x) < 1e-4 && Math.abs(c.z - z) < 1e-4) {
+        const res = out || _groundScratch;
+        res.height = c.height;
+        res.normal.x = c.nx;
+        res.normal.y = c.ny;
+        res.normal.z = c.nz;
+        res.surface = c.surface;
+        res.grip = c.grip;
+        res.inRoad = c.inRoad;
+        return res;
+      }
+    }
+    heightSurfaceAt(x, z);
+    const height = _hsHeight, surface = _hsSurface, onRoad = _hsOnRoad, nearRoadOrCurb = _hsNear;
     // Use tighter 0.30 m stencil near curbs/shoulders/porches so the slope reflects in the normal
     const e = nearRoadOrCurb ? 0.30 : 0.5;
     const sampleFn = nearRoadOrCurb ? sampleSurfaceHeight : sampleHeight;
@@ -413,7 +445,7 @@ export function makeGround(terrain, roads, lots) {
       let t = ((x - s.ax) * s.dx + (z - s.az) * s.dz) / s.L2;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const px = s.ax + s.dx * t, pz = s.az + s.dz * t;
-      const d = Math.hypot(px - x, pz - z);
+      const d = hypot2(px - x, pz - z);
       if (d < bd && terrain.sample(px, pz) > 0.5) { bd = d; best = { x: px, z: pz, yaw: Math.atan2(-s.dx, -s.dz), edgeId: s.edgeId }; }
     }
     return best;
@@ -426,6 +458,7 @@ export function makeGround(terrain, roads, lots) {
     sampleSurface,
     sampleSurfaceNormal: (x, z, out) => sampleSurfaceNormal(sampleHeight, x, z, out),
     getGroundInfo,
+    groundLite,
     nearestRoadPoint,
     curbAt,
     porchLiftAt,

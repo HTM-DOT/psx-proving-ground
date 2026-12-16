@@ -1,12 +1,31 @@
 // Runs the ORIGINAL modules from reference/grouder.html in Node and records their outputs
 // as golden values. tests/golden.test.js replays the same scenarios against the split modules.
 // Usage: node tools/capture-golden.mjs
+//        node tools/capture-golden.mjs --retuned   (pins the cases retuned after the split,
+//        tests/golden/retuned.json, from the CURRENT split modules)
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { scenarios } from '../tests/golden-scenarios.js';
 
 const require = createRequire(import.meta.url);
+
+if (process.argv.includes('--retuned')) {
+  const { default: ProvingGround } = await import('../src/world/proving_ground.js');
+  const { default: PSXMapsRegistry } = await import('../src/world/maps_registry.js');
+  await import('../src/vehicle/vehicle_models.js');
+  const { default: VehiclePhysics } = await import('../src/vehicle/vehicle_physics.js');
+  const real = Math.random;
+  const cur = scenarios({ ProvingGround, PSXMapsRegistry, VehiclePhysics }, () => {}, (fn) => { Math.random = fn; });
+  Math.random = real;
+  const pinned = {
+    maps: cur.maps.filter((c) => c.input[0] === 'touge'),
+    physics: cur.physics.filter((c) => c.input[0] === 'drive'),
+  };
+  fs.writeFileSync(new URL('../tests/golden/retuned.json', import.meta.url), JSON.stringify(pinned));
+  console.log(`tests/golden/retuned.json: ${pinned.maps.length} touge + ${pinned.physics.length} drive cases`);
+  process.exit(0);
+}
 const src = fs.readFileSync(new URL('../reference/grouder.html', import.meta.url), 'utf8');
 const parts = src.split(/\/\/ --- MODULE: (\S+) ---\n/);
 const modules = {};

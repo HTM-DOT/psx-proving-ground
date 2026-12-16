@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, wrapAngle } from '../shared/math.js';
+import { clamp, wrapAngle, hypot2 } from '../shared/math.js';
 import {
   SEATS,
   clipCameraToWorld as rigClipCameraToWorld,
@@ -281,7 +281,7 @@ export function createCameraController(deps) {
 
     let resolvedCamYaw = yaw;
     if (state.camIndex === 0) {
-      const horizSpeed = Math.hypot(playerSim.vel.x, playerSim.vel.z);
+      const horizSpeed = hypot2(playerSim.vel.x, playerSim.vel.z);
       const fwdSpeed = playerSim.vel.x * fwdX + playerSim.vel.z * fwdZ;
       if (!state.dragging && fwdSpeed > 1.8 && (state.simClockSec - state.lastCamInputSec) > 2.5) {
         const recenterAlpha = 1.0 - Math.exp(-2.2 * dt);
@@ -393,7 +393,7 @@ export function createCameraController(deps) {
       camera.up.set(0, 1, 0);
     }
     if (camera.fov !== undefined && typeof camera.updateProjectionMatrix === 'function') {
-      const horizSpd = Math.hypot(playerSim.vel.x, playerSim.vel.z);
+      const horizSpd = hypot2(playerSim.vel.x, playerSim.vel.z);
       const targetFov = state.camIndex === 2
         ? clamp(72 + horizSpd * 0.22 + (playerSim.nitroActive ? 4.5 : 0), 72, 82)
         : (state.camIndex === 1 ? clamp(62 + horizSpd * 0.16, 62, 70) : BASE_FOV);
