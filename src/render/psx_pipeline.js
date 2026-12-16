@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
+import { clamp255, hash2, tileNoise2D, hypot2 } from '../shared/math.js';
 
 /**
  * PSX Visual Pipeline (T3 Retro 3D)
@@ -226,6 +226,9 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
     sunLightFar.shadow.camera.top = CSM_FAR_HALF;
     sunLightFar.shadow.camera.bottom = -CSM_FAR_HALF;
     sunLightFar.shadow.camera.updateProjectionMatrix();
+    sunLightFar.shadow.autoUpdate = false;
+    sunLightFar.shadow.needsUpdate = true;
+    let farCascadeTick = 0;
     scene.add(sunLightFar);
     scene.add(sunLightFar.target);
     scene.userData.shadowFocus = { x: 0, z: 0, radius: CSM_FAR_HALF, maxShadowThrow: 60 };
@@ -283,7 +286,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       // A38 / P71: Keep visual sun direction at true unclamped preset elevation (e.g. 12.8 deg at sunset)
       const rawLen = Math.hypot(rawOx, rawOy, rawOz) || 1.0;
       sharedSunDir.set(rawOx / rawLen, rawOy / rawLen, rawOz / rawLen);
-      const rawHoriz = Math.hypot(rawOx, rawOz);
+      const rawHoriz = hypot2(rawOx, rawOz);
       const rawElev = Math.atan2(rawOy, Math.max(1e-4, rawHoriz));
       scene.userData.visualSunDir = sharedSunDir;
       scene.userData.sunVisualElevDeg = (rawElev * 180.0) / Math.PI;
@@ -318,7 +321,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
         dirX = _snapCamFwd.x;
         dirZ = _snapCamFwd.z;
       }
-      const dl = Math.hypot(dirX, dirZ);
+      const dl = hypot2(dirX, dirZ);
       if (dl > 1e-4) { dirX /= dl; dirZ /= dl; }
       else { dirX = 0; dirZ = -1; }
 
@@ -327,10 +330,17 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
       snapCascade(sunLight, fx + dirX * bias0, fy, fz + dirZ * bias0, ox, oy, oz);
 
       // Cascade 1 (far: 45-240 m, buildings/trees/overpasses)
+      // The far map covers 280 m with 1024 texels, so redrawing it every other frame is invisible but
+      // saves a whole extra pass over every shadow caster. The light only moves on frames where its map
+      // is redrawn, so the map and the matrix used to sample it always match.
       const bias1 = CSM_FWD_BIAS * CSM_FAR_HALF;
       const c1x = fx + dirX * bias1;
       const c1z = fz + dirZ * bias1;
-      snapCascade(sunLightFar, c1x, fy, c1z, ox * 1.45, oy * 1.45, oz * 1.45);
+      farCascadeTick++;
+      if ((farCascadeTick & 1) === 0 || farCascadeTick < 4) {
+        snapCascade(sunLightFar, c1x, fy, c1z, ox * 1.45, oy * 1.45, oz * 1.45);
+        sunLightFar.shadow.needsUpdate = true;
+      }
 
       const sf = scene.userData.shadowFocus;
       if (sf) {
@@ -338,7 +348,7 @@ import { clamp255, hash2, tileNoise2D } from '../shared/math.js';
         sf.z = c1z;
         sf.radius = CSM_FAR_HALF;
         const sunH = Math.max(20, Math.abs(oy));
-        const sunHoriz = Math.hypot(ox, oz);
+        const sunHoriz = hypot2(ox, oz);
         sf.maxShadowThrow = Math.min(96, Math.max(40, (sunHoriz / sunH) * 45 + 24));
       }
     }

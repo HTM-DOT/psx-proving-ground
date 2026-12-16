@@ -4,6 +4,11 @@ import { makeRng } from './rng.js';
 import { Bucket, ROAD_LIFT } from './chunk_mesh.js';
 import { isSignalizedNode, signalPhase, streetscape } from './streetscape.js';
 import { getLaneOffset, isMultiLaneRoad, ROAD_SPEED_LIMIT } from './roads.js';
+import { hypot2 } from '../../shared/math.js';
+
+// R7: beyond 45 m a detailed car switches to its baked 2-draw far proxy; back under 40 m
+const FAR_LOD_IN = 45;
+const FAR_LOD_OUT = 40;
 
 // Ambient traffic for the open world: cheap kinematic cars that follow the road graph near
 // the player and hand themselves to the physics engine (onPromote) when something touches them.
@@ -21,6 +26,10 @@ const SHAPES = [
 const HIT_DAMAGE_COOLDOWN = 0.35;
 const SHAPE_WEIGHTS = [0.42, 0.26, 0.16, 0.16];
 const DEADLOCK_TIMEOUT = 6.0;
+// GTA-style patrol: a few police cruisers drive around in ordinary traffic. They stop at lights like
+// everyone else, and main.js hands one to the police fleet when its officers see a crime.
+const MAX_PATROL_CARS = 2;
+const POLICE_PAINT = 0xe8edf2;
 const COLORS = [0xb03a2e, 0x2e5fa8, 0xd8d4c8, 0x2a2c30, 0x3f7f4a, 0xd0a33a, 0x8a8f96, 0x6b2d5c];
 // Cars appear at least SPAWN_MIN m away in front of the camera, but as close as SPAWN_BEHIND
 // behind it (out of view), and SPAWN_FILL out of view while the pool is refilling after a
@@ -206,7 +215,7 @@ export function queryForwardHazards(x, z, yaw, speed, ctx) {
 /** Point on segment i (pts[i-1] -> pts[i]) at fraction t, shifted to the right-hand lane. */
 export function laneOffsetPoint(edge, i, t, dir, customOff) {
   const a = edge.pts[i - 1], b = edge.pts[i];
-  const dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1;
+  const dx = b.x - a.x, dz = b.z - a.z, L = hypot2(dx, dz) || 1;
   // travel direction; with +Y up and forward f, the right side is (-fz, fx)
   const fx = (dx / L) * dir, fz = (dz / L) * dir;
   const off = customOff != null ? customOff : laneOffset(edge, 0);
@@ -1016,6 +1025,8 @@ function attachSculptedVan92Body(vis) {
   const shell = new THREE.Mesh(geo, shellMat);
   shell.name = 'van92SculptedBody';
   shell.position.set(0, 0.06, 0);
+  // its paint lives in a shader uniform the far-LOD bake cannot read, so it stays as is
+  shell.userData.farLodKeep = true;
   vis.root.add(shell);
   const prevSetPaint = vis.setPaintColor;
   vis.setPaintColor = function (hex, finish) {
@@ -1076,7 +1087,7 @@ export function createTraffic(region, scene, opts) {
   const H = region.ground.sampleHeight;
   const lengths = edges.map((e) => {
     const cum = [0];
-    for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z));
+    for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + hypot2(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z));
     return cum;
   });
   const adj = new Map();
@@ -1289,7 +1300,7 @@ export function createTraffic(region, scene, opts) {
 
   function notifyHorn(x, z, dirX = 0, dirZ = 0) {
     const ev = hornEvents[hornEventIdx++ % MAX_EVENTS];
-    const l = Math.hypot(dirX, dirZ);
+    const l = hypot2(dirX, dirZ);
     ev.x = x; ev.z = z;
     ev.dx = l > 1e-4 ? dirX / l : 0;
     ev.dz = l > 1e-4 ? dirZ / l : 0;
@@ -1316,7 +1327,7 @@ export function createTraffic(region, scene, opts) {
     const seg = cum[i] - cum[i - 1] || 1;
     const t = Math.max(0, Math.min(1, (u - cum[i - 1]) / seg));
     const a = e.pts[i - 1], b = e.pts[i];
-    const dx = b.x - a.x, dz = b.z - a.z, dL = Math.hypot(dx, dz) || 1;
+    const dx = b.x - a.x, dz = b.z - a.z, dL = hypot2(dx, dz) || 1;
     const fx = (dx / dL) * dir, fz = (dz / dL) * dir;
     out.x = a.x + dx * t - fz * latOff;
     out.z = a.z + dz * t + fx * latOff;
@@ -1361,7 +1372,7 @@ export function createTraffic(region, scene, opts) {
     const p = edge.pts;
     const a = dir > 0 ? p[0] : p[p.length - 1];
     const b = dir > 0 ? p[1] : p[p.length - 2];
-    const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+    const dx = b.x - a.x, dz = b.z - a.z, l = hypot2(dx, dz) || 1;
     const r = out || _departScratch;
     r.x = dx / l;
     r.z = dz / l;
@@ -1391,7 +1402,7 @@ export function createTraffic(region, scene, opts) {
   // edges with a point near the player, refreshed as they move; spawning picks from these
   let cand = [], candNear = [], candLen = 0, candX = Infinity, candZ = Infinity, lastX = Infinity, lastZ = Infinity, fillLeft = 0;
   function refreshCandidates(px, pz) {
-    if (Math.hypot(px - candX, pz - candZ) < CAND_REFRESH) return;
+    if (hypot2(px - candX, pz - candZ) < CAND_REFRESH) return;
     candX = px; candZ = pz; cand = []; candNear = []; candLen = 0;
     const r2 = CAND_RADIUS * CAND_RADIUS;
     const midR2 = 280 * 280;
@@ -1401,7 +1412,7 @@ export function createTraffic(region, scene, opts) {
       if (e.kind === 'dirt' || !e.pts.some(inR)) continue;
       cand.push(e.id);
       if (e.pts.some(inMid)) candNear.push(e.id);
-      for (let i = 1; i < e.pts.length; i++) if (inR(e.pts[i]) || inR(e.pts[i - 1])) candLen += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
+      for (let i = 1; i < e.pts.length; i++) if (inR(e.pts[i]) || inR(e.pts[i - 1])) candLen += hypot2(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
     }
   }
 
@@ -1448,7 +1459,7 @@ export function createTraffic(region, scene, opts) {
       sampleEdgeLane(id, dir, s, lOff, _ptScratch);
       const sx = _ptScratch.x;
       const sz = _ptScratch.z;
-      const dd = Math.hypot(sx - px, sz - pz);
+      const dd = hypot2(sx - px, sz - pz);
       if (dd > SPAWN_MAX) continue;
 
       const ahead = hasView ? ((sx - px) * vx + (sz - pz) * vz) / (dd || 1) : 1;
@@ -1495,6 +1506,13 @@ export function createTraffic(region, scene, opts) {
         plannedNextEdgeId: -1, plannedNextDir: 1, plannedNextLane: 0,
         _cellKey: -1, _laneKey: -1, _prevLaneKey: -1,
       };
+      // about one new car in four becomes a patrol cruiser while fewer than two are about
+      // (a hash of the id, so the traffic random sequence stays the same)
+      if (e.kind !== 'dirt' && ((Math.imul(nextId, 2654435761) >>> 0) % 4) === 1) {
+        let nPol = 0;
+        for (let i = 0; i < cars.length; i++) if (cars[i].police) nPol++;
+        if (nPol < MAX_PATROL_CARS) { c.police = true; c.shape = 0; c.color = POLICE_PAINT; }
+      }
       sampleSlope(c, _slopeRes);
       c.gy = _slopeRes.gy;
       c.pitch = _slopeRes.pitch;
@@ -1659,7 +1677,7 @@ export function createTraffic(region, scene, opts) {
     const np = nodes[nodeId];
     if (!np) return false;
     const ad = approachDir(c, _approachScratch);
-    const al = Math.hypot(ad.x, ad.z) || 1;
+    const al = hypot2(ad.x, ad.z) || 1;
     const cFx = ad.x / al, cFz = ad.z / al;
     const cRx = -cFz, cRz = cFx; // right-hand vector of c
     const myPrio = ROAD_PRIORITY[edges[c.edgeId].kind] ?? 1;
@@ -1678,7 +1696,7 @@ export function createTraffic(region, scene, opts) {
           if (o.turning && o.turnNode === nodeId) return true;
           if (!o.turning && (o.stuckTimer || 0) > 2.5) continue;
           if (!o.turning && o.edgeId === c.edgeId) continue;
-          const d = Math.hypot(o.x - np.x, o.z - np.z);
+          const d = hypot2(o.x - np.x, o.z - np.z);
           if (d > 38.0) continue;
           const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
           const opposing = (cFx * oFx + cFz * oFz) < -0.82;
@@ -1719,9 +1737,9 @@ export function createTraffic(region, scene, opts) {
     for (let i = 0; i < obstacles.length; i++) {
       const o = obstacles[i];
       if (o.isWalker) continue;
-      const d = Math.hypot(o.x - np.x, o.z - np.z);
+      const d = hypot2(o.x - np.x, o.z - np.z);
       if (d > 24.0) continue;
-      const oSpd = Math.hypot(o.vx, o.vz);
+      const oSpd = hypot2(o.vx, o.vz);
       const oTtc = d / Math.max(0.5, oSpd);
       if (d < 8.5 || (oSpd > 1.5 && oTtc < ttcReq)) return true;
     }
@@ -1773,7 +1791,7 @@ export function createTraffic(region, scene, opts) {
     }
     if (np) {
       const dx1 = p1x - np.x, dz1 = p1z - np.z;
-      const d1 = Math.hypot(dx1, dz1);
+      const d1 = hypot2(dx1, dz1);
       const maxRad = maxHalfW * 0.85;
       if (d1 > maxRad) {
         const k = maxRad / d1;
@@ -1781,8 +1799,8 @@ export function createTraffic(region, scene, opts) {
         p1z = np.z + dz1 * k;
       }
     }
-    const chord = Math.hypot(p2x - p0x, p2z - p0z);
-    const poly = Math.hypot(p1x - p0x, p1z - p0z) + Math.hypot(p2x - p1x, p2z - p1z);
+    const chord = hypot2(p2x - p0x, p2z - p0z);
+    const poly = hypot2(p1x - p0x, p1z - p0z) + hypot2(p2x - p1x, p2z - p1z);
     out.p0x = p0x; out.p0z = p0z;
     out.p1x = p1x; out.p1z = p1z;
     out.p2x = p2x; out.p2z = p2z;
@@ -1834,7 +1852,7 @@ export function createTraffic(region, scene, opts) {
 
     // 4. Left-turn oncoming yield check (without disabling collision)
     const ad = approachDir(c, _approachScratch);
-    const al = Math.hypot(ad.x, ad.z) || 1;
+    const al = hypot2(ad.x, ad.z) || 1;
     const dd = departDir(next, nextDir, _departScratch);
     const turnCross = (ad.x / al) * dd.z - (ad.z / al) * dd.x;
     const isLeftTurn = turnCross < -0.35;
@@ -1854,7 +1872,7 @@ export function createTraffic(region, scene, opts) {
               if (endNode(o) !== node) continue;
               const oFx = -Math.sin(o.yaw), oFz = -Math.cos(o.yaw);
               if (cFx * oFx + cFz * oFz < -0.82) {
-                const d = Math.hypot(o.x - np.x, o.z - np.z);
+                const d = hypot2(o.x - np.x, o.z - np.z);
                 if (d < 15.0 && (o.speed > 0.8 || o.id < c.id)) return false;
               }
             }
@@ -2179,7 +2197,7 @@ export function createTraffic(region, scene, opts) {
       const pNext = edges[c.plannedNextEdgeId];
       if (pNext) {
         const adS = approachDir(c, _approachScratch);
-        const alS = Math.hypot(adS.x, adS.z) || 1;
+        const alS = hypot2(adS.x, adS.z) || 1;
         const ddS = departDir(pNext, c.plannedNextDir, _departScratch);
         const crossS = (adS.x / alS) * ddS.z - (adS.z / alS) * ddS.x;
         if (crossS < -0.35) c.turnSignal = -1;
@@ -2505,7 +2523,7 @@ export function createTraffic(region, scene, opts) {
                     const o = cell[i];
                     if (o === c || o.turning || o.speed > 0.6) continue;
                     if (((o.stuckTimer || 0) > DEADLOCK_TIMEOUT || o.waitTimer > DEADLOCK_TIMEOUT) &&
-                        Math.hypot(o.x - np.x, o.z - np.z) < 16.0 && o.id < c.id) {
+                        hypot2(o.x - np.x, o.z - np.z) < 16.0 && o.id < c.id) {
                       lowestWaiting = false;
                       break outerTie;
                     }
@@ -2710,7 +2728,7 @@ export function createTraffic(region, scene, opts) {
   }
 
   function pickNear(px, pz) {
-    if (Math.hypot(px - prevNearPx, pz - prevNearPz) > NEAR_HYSTERESIS) {
+    if (hypot2(px - prevNearPx, pz - prevNearPz) > NEAR_HYSTERESIS) {
       prevNearSet.clear();
     } else {
       prevNearSet.clear();
@@ -2725,7 +2743,7 @@ export function createTraffic(region, scene, opts) {
     const exitR = enterR + NEAR_HYSTERESIS;
     let candCount = 0;
     for (let i = 0; i < cars.length; i++) {
-      const c = cars[i], d = Math.hypot(c.x - px, c.z - pz);
+      const c = cars[i], d = hypot2(c.x - px, c.z - pz);
       const wasNear = prevNearSet.has(c);
       if (d <= (wasNear ? exitR : enterR)) {
         let slot = candPool[candCount];
@@ -2744,6 +2762,9 @@ export function createTraffic(region, scene, opts) {
       nearSet.add(candPool[i].c);
     }
     for (const list of pool) for (const p of list) if (p.car && !nearSet.has(p.car)) p.car = null;
+    // building a detailed car model costs tens of milliseconds, so at most one new one per frame;
+    // a car still waiting keeps its far model for a frame or two (it is at the edge of the near ring)
+    let builtNear = 0;
     for (const c of nearSet) {
       const list = pool[c.shape];
       let p = null;
@@ -2755,10 +2776,13 @@ export function createTraffic(region, scene, opts) {
             nearSet.delete(c);
             continue;
           }
+          if (builtNear >= 1) { nearSet.delete(c); continue; }
+          builtNear++;
           p = buildNearSlot(c.shape);
         }
         p.car = c;
         if (p.vis.setPaintColor) p.vis.setPaintColor(c.color);
+        if (p.vis.setPoliceMode) p.vis.setPoliceMode(!!c.police, true);
         if (p.vis.setHeadlights) p.vis.setHeadlights(headlightsOn);
         if (typeof p.vis.setThermalVision === 'function') p.vis.setThermalVision(_thermalOn);
       }
@@ -2776,15 +2800,18 @@ export function createTraffic(region, scene, opts) {
           if (typeof p.vis.setCastShadow === 'function') p.vis.setCastShadow(false);
           continue;
         }
-        const dNear = Math.hypot(c.x - px, c.z - pz);
+        const dNear = hypot2(c.x - px, c.z - pz);
         const isMidLod = dNear > 14;
+        const isFarLod = dNear > (p.vis.getLodLevel && p.vis.getLodLevel() === 'far' ? FAR_LOD_OUT : FAR_LOD_IN);
         if (typeof p.vis.setCastShadow === 'function') {
           p.vis.setCastShadow(dNear <= 55);
         }
         // A19 / A14 / P24: Switch detailed interior/engine to mid-LOD > 14 m, while keeping midLodCabin + driver visible 14-55 m
         if (typeof p.vis.setLodLevel === 'function') {
-          p.vis.setLodLevel(isMidLod ? 'mid' : 'high');
+          p.vis.setLodLevel(isFarLod ? 'far' : (isMidLod ? 'mid' : 'high'));
         }
+        // the far proxy already carries a frozen driver silhouette
+        if (p.driver && isFarLod && p.vis.getLodLevel && p.vis.getLodLevel() === 'far') p.driver.visible = false;
         if (p.midCabin) {
           const showMidCabin = isMidLod && dNear <= 55;
           p.midCabin.visible = showMidCabin;
@@ -3024,7 +3051,7 @@ export function createTraffic(region, scene, opts) {
 
     let vx = 0, vz = 0;
     if (viewDir && (viewDir.x || viewDir.z)) {
-      const vl = Math.hypot(viewDir.x, viewDir.z) || 1;
+      const vl = hypot2(viewDir.x, viewDir.z) || 1;
       vx = viewDir.x / vl;
       vz = viewDir.z / vl;
     } else if (playerSim) {
@@ -3070,7 +3097,7 @@ export function createTraffic(region, scene, opts) {
     }
 
     refreshCandidates(px, pz);
-    if (!(Math.hypot(px - lastX, pz - lastZ) < 150)) fillLeft = 20;
+    if (!(hypot2(px - lastX, pz - lastZ) < 150)) fillLeft = 20;
     lastX = px; lastZ = pz;
     const filling = fillLeft > 0;
     if (filling) fillLeft--;
@@ -3168,7 +3195,7 @@ export function createTraffic(region, scene, opts) {
 
     for (let i = cars.length - 1; i >= 0; i--) {
       const c = cars[i];
-      if (Math.hypot(c.x - px, c.z - pz) > DESPAWN) {
+      if (hypot2(c.x - px, c.z - pz) > DESPAWN) {
         releaseNodeQuadrants(c);
         removeCarFromSpatial(c);
         cars.splice(i, 1);
@@ -3179,7 +3206,7 @@ export function createTraffic(region, scene, opts) {
         const cFx = -Math.sin(c.yaw), cFz = -Math.cos(c.yaw);
         const hvx = hitter.vel ? hitter.vel.x : 0;
         const hvz = hitter.vel ? hitter.vel.z : 0;
-        const relSpd = Math.hypot(hvx - cFx * c.speed, hvz - cFz * c.speed);
+        const relSpd = hypot2(hvx - cFx * c.speed, hvz - cFz * c.speed);
         const impactSeverity = clamp(relSpd / 18.0, 0.1, 1.0);
         const suggestedPostState = impactSeverity > 0.45 ? 'STOPPED_HAZARD' : (impactSeverity > 0.2 ? 'REJOIN_TRAFFIC' : 'FLEE_PANIC');
         // A13 + A15: Low-severity glancing impacts (< 3.96 m/s) always separate via MTV and gate damage by 0.35s cooldown
@@ -3188,7 +3215,7 @@ export function createTraffic(region, scene, opts) {
           x: c.x, z: c.z, yaw: c.yaw, pitch: c.pitch, roll: c.roll,
           speed: c.speed, specKey: resolveNearSpecKey(c.shape), color: c.color,
           shape: c.shape, archetype: SHAPES[c.shape].name,
-          postCrashState: suggestedPostState, impactSeverity,
+          postCrashState: suggestedPostState, impactSeverity, police: !!c.police,
         });
         if (ok) {
           notifyCrash(c.x, c.z);
@@ -3295,8 +3322,22 @@ export function createTraffic(region, scene, opts) {
   }
 
   // A14 / A18: Clean demotion of a recovered promoted physics car back into ambient kinematic traffic (preserving archetype)
-  function reabsorbPromotedCar(sim, colorHex, archetypeHint) {
-    if (!sim || !sim.pos || cars.length >= opts.count) return false;
+  function reabsorbPromotedCar(sim, colorHex, archetypeHint, asPolice) {
+    if (!sim || !sim.pos) return false;
+    let evict = null;
+    if (cars.length >= opts.count) {
+      // a police car going back on patrol takes the place of the civilian car furthest from the player
+      if (!asPolice) return false;
+      let far = -1, farD2 = -1;
+      for (let i = 0; i < cars.length; i++) {
+        if (cars[i].police) continue;
+        const dx = cars[i].x - _lastFocusX, dz = cars[i].z - _lastFocusZ;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > farD2) { farD2 = d2; far = i; }
+      }
+      if (far < 0 || farD2 < 120 * 120) return false;
+      evict = cars[far];
+    }
     const sx = sim.pos.x, sz = sim.pos.z;
     const sFx = -Math.sin(sim.yaw || 0), sFz = -Math.cos(sim.yaw || 0);
 
@@ -3329,9 +3370,9 @@ export function createTraffic(region, scene, opts) {
     if (hasLaneCarNear(bestEdge.id, bestDir, lIdx, bestS, GAP)) return false;
 
     const specKey = (sim.spec && sim.spec.key) || sim.specKey || 'sedan90';
-    const shapeIdx = resolveArchetypeShapeIndex(specKey, archetypeHint, sim);
+    const shapeIdx = asPolice ? 0 : resolveArchetypeShapeIndex(specKey, archetypeHint, sim);
     const lOff = laneOffset(bestEdge, lIdx);
-    const spd = sim.vel ? Math.hypot(sim.vel.x, sim.vel.z) : 4.0;
+    const spd = sim.vel ? hypot2(sim.vel.x, sim.vel.z) : 4.0;
     const c = {
       id: nextId++, edgeId: bestEdge.id, dir: bestDir,
       laneIndex: lIdx, prevLaneIndex: lIdx, laneBlend: 1, laneOffsetCur: lOff,
@@ -3357,6 +3398,11 @@ export function createTraffic(region, scene, opts) {
     c.gy = _slopeRes.gy;
     c.pitch = _slopeRes.pitch;
     c.roll = _slopeRes.roll;
+    if (asPolice) { c.police = true; c.color = POLICE_PAINT; }
+    if (evict) {
+      const ei = cars.indexOf(evict);
+      if (ei >= 0) { releaseNodeQuadrants(evict); removeCarFromSpatial(evict); cars.splice(ei, 1); }
+    }
     cars.push(c);
     updateCarSpatialCell(c);
     return true;
@@ -3397,6 +3443,7 @@ export function createTraffic(region, scene, opts) {
       archetype: SHAPES[c.shape].name,
       shape: c.shape,
       color: c.color,
+      police: !!c.police,
       x: c.x,
       y: Number.isFinite(c.gy) ? c.gy : 0,
       z: c.z,
@@ -3449,14 +3496,15 @@ export function createTraffic(region, scene, opts) {
         const sh = SHAPES[c.shape];
         let o = carsOutPool[i];
         if (!o) {
-          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL' };
+          o = { id: 0, x: 0, z: 0, yaw: 0, pitch: 0, roll: 0, speed: 0, edgeId: 0, dir: 0, laneIndex: 0, s: 0, hx: 0, hz: 0, specKey: 'sedan90', archetype: 'sedan', color: 0xffffff, hazardOn: false, postCrashState: 'NORMAL', turning: false, police: false };
           carsOutPool[i] = o;
         }
         o.id = c.id; o.x = c.x; o.z = c.z; o.yaw = c.yaw; o.pitch = c.pitch; o.roll = c.roll;
         o.speed = c.speed; o.edgeId = c.edgeId; o.dir = c.dir; o.laneIndex = c.laneIndex;
         o.s = c.s; o.hx = sh.hx; o.hz = sh.hz;
-        o.specKey = resolveNearSpecKey(c.shape); o.archetype = sh.name; o.color = c.color;
+        o.specKey = resolveNearSpecKey(c.shape); o.archetype = sh.name; o.color = c.color; o.police = !!c.police;
         o.hazardOn = !!c.hazardOn; o.postCrashState = c.postCrashState;
+        o.turning = !!c.turning;
         carsOutScratch[i] = o;
       }
       return carsOutScratch;

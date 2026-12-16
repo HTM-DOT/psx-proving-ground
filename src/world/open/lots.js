@@ -1,4 +1,5 @@
 import { makeRng } from './rng.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Buildings, farms, vegetation and street props for the open world, bucketed per 256 m chunk.
 // Lots line the roads (facing them); nothing may overlap a road corridor or another building.
@@ -27,7 +28,7 @@ export function roadIndex(roads) {
 
 /** True if an oriented box (plus margin) stays clear of every road corridor. */
 export function clearOfRoads(idx, b, margin) {
-  const r = Math.hypot(b.hx, b.hz) + margin;
+  const r = hypot2(b.hx, b.hz) + margin;
   const x0 = Math.floor((b.x - r - 14) / CELL), x1 = Math.floor((b.x + r + 14) / CELL);
   const z0 = Math.floor((b.z - r - 14) / CELL), z1 = Math.floor((b.z + r + 14) / CELL);
   const c = Math.cos(-(b.yaw || 0)), s = Math.sin(-(b.yaw || 0));
@@ -36,12 +37,12 @@ export function clearOfRoads(idx, b, margin) {
     if (!list) continue;
     for (const g of list) {
       // sample the segment in the box frame: point-to-box distance must exceed the half width
-      const len = Math.hypot(g.bx - g.ax, g.bz - g.az);
+      const len = hypot2(g.bx - g.ax, g.bz - g.az);
       const n = Math.max(1, Math.ceil(len / 2));
       for (let i = 0; i <= n; i++) {
         const px = g.ax + (g.bx - g.ax) * i / n - b.x, pz = g.az + (g.bz - g.az) * i / n - b.z;
         const lx = Math.abs(c * px - s * pz) - b.hx, lz = Math.abs(s * px + c * pz) - b.hz;
-        const d = Math.hypot(Math.max(lx, 0), Math.max(lz, 0));
+        const d = hypot2(Math.max(lx, 0), Math.max(lz, 0));
         if (d < g.hw + margin) return false;
       }
     }
@@ -100,9 +101,9 @@ export function generateLots(terrain, roads, seed, detail) {
   const villages = roads.settlements.filter((s) => s.kind === 'village');
   const sites = [];
 
-  function blockedBySite(x, z) { return sites.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius); }
+  function blockedBySite(x, z) { return sites.some((s) => hypot2(s.x - x, s.z - z) < s.radius); }
   function nearBuildings(b, pad) {
-    const r = Math.hypot(b.hx, b.hz) + pad + 44;
+    const r = hypot2(b.hx, b.hz) + pad + 44;
     for (let cx = Math.floor((b.x - r) / CELL); cx <= Math.floor((b.x + r) / CELL); cx++) {
       for (let cz = Math.floor((b.z - r) / CELL); cz <= Math.floor((b.z + r) / CELL); cz++) {
         const list = placed.get(cx + ',' + cz);
@@ -130,7 +131,7 @@ export function generateLots(terrain, roads, seed, detail) {
         const x = tx + Math.cos(a) * ring, z = tz + Math.sin(a) * ring;
         if (!land(x, z)) continue;
         if (!clearOfRoads(ridx, { x, z, hx: radius, hz: radius, yaw: 0 }, 2.5)) continue;
-        if (sites.some((s) => Math.hypot(s.x - x, s.z - z) < s.radius + radius + 10)) continue;
+        if (sites.some((s) => hypot2(s.x - x, s.z - z) < s.radius + radius + 10)) continue;
         bestX = x; bestZ = z; found = true; break;
       }
     }
@@ -164,13 +165,13 @@ export function generateLots(terrain, roads, seed, detail) {
       if (e.kind !== 'street') continue;
       for (let i = 1; i < e.pts.length; i++) {
         const a = e.pts[i - 1], p = e.pts[i];
-        const len = Math.hypot(p.x - a.x, p.z - a.z);
+        const len = hypot2(p.x - a.x, p.z - a.z);
         if (len < 12) continue;
         const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len, yaw = Math.atan2(tz, tx);
         for (const side of [-1, 1]) {
           for (let t = 4 + rng() * 3; t < len - 4; t += 2.5) {
             const mx = a.x + tx * t, mz = a.z + tz * t;
-            const dc = Math.hypot(mx - v.x, mz - v.z);
+            const dc = hypot2(mx - v.x, mz - v.z);
             if (dc > 150 || dc < 22) continue; // leave the crossroads itself open
             const hx = 4.6 + rng() * 2.4, hz = 6 + rng() * 2;
             const off = e.width / 2 + 3 + hz;
@@ -188,17 +189,17 @@ export function generateLots(terrain, roads, seed, detail) {
     const isMetroRoad = e.kind === 'street' || e.kind === 'avenue';
     for (let i = 1; i < e.pts.length; i++) {
       const a = e.pts[i - 1], p = e.pts[i];
-      const len = Math.hypot(p.x - a.x, p.z - a.z);
+      const len = hypot2(p.x - a.x, p.z - a.z);
       if (len < 1) continue;
       const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len;
       const yaw = Math.atan2(tz, tx);
       let t = rng() * 10;
       while (t < len) {
         const mx = a.x + tx * t, mz = a.z + tz * t;
-        const r = Math.hypot(mx - metro.x, mz - metro.z);
-        const village = villages.find((v) => Math.hypot(v.x - mx, v.z - mz) < v.radius);
-        const inPort = Math.hypot(mx - port.x, mz - port.z) < port.radius;
-        const inInd = industry && Math.hypot(mx - industry.x, mz - industry.z) < industry.radius;
+        const r = hypot2(mx - metro.x, mz - metro.z);
+        const village = villages.find((v) => hypot2(v.x - mx, v.z - mz) < v.radius);
+        const inPort = hypot2(mx - port.x, mz - port.z) < port.radius;
+        const inInd = industry && hypot2(mx - industry.x, mz - industry.z) < industry.radius;
         let spec = null;
         if (isMetroRoad && r < 600) spec = { kind: 'tower', hx: 11 + rng() * 8, hz: 11 + rng() * 8, h: 48 + rng() * 80, step: 42 };
         else if (isMetroRoad && r < 1050) spec = { kind: 'midrise', hx: 8.5 + rng() * 6, hz: 8 + rng() * 6, h: 14 + rng() * 22, step: 32 };
@@ -222,19 +223,19 @@ export function generateLots(terrain, roads, seed, detail) {
       }
     }
   }
-  function r0(p) { return Math.hypot(p.x - metro.x, p.z - metro.z); }
+  function r0(p) { return hypot2(p.x - metro.x, p.z - metro.z); }
 
   // infill: low shop buildings in the gaps between the big ones, so downtown has a street-level
   // frontage of small businesses and not only tower lobbies
   for (const e of roads.edges) {
     if (e.kind !== 'street' && e.kind !== 'avenue') continue;
     let totalLen = 0;
-    for (let i = 1; i < e.pts.length; i++) totalLen += Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
+    for (let i = 1; i < e.pts.length; i++) totalLen += hypot2(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z);
     if (totalLen < 30 || r0(e.pts[0]) > 1050) continue;
     let segStart = 0;
     for (let i = 1; i < e.pts.length; i++) {
       const a = e.pts[i - 1], p = e.pts[i];
-      const len = Math.hypot(p.x - a.x, p.z - a.z);
+      const len = hypot2(p.x - a.x, p.z - a.z);
       const segEnd = segStart + len;
       if (len < 1 || r0(a) > 1050) { segStart = segEnd; continue; }
       const lo = Math.max(0, 18 - segStart);
@@ -263,13 +264,13 @@ export function generateLots(terrain, roads, seed, detail) {
   for (const e of roads.edges.filter((x) => x.kind === 'highway')) {
     const dest = roads.settlements.reduce((m, s) => {
       const end = e.pts[e.pts.length - 1];
-      return Math.hypot(s.x - end.x, s.z - end.z) < Math.hypot(m.x - end.x, m.z - end.z) ? s : m;
+      return hypot2(s.x - end.x, s.z - end.z) < hypot2(m.x - end.x, m.z - end.z) ? s : m;
     }, roads.settlements[0]);
     let signed = false;
     const edgeStart = acc;
     for (let i = 1; i < e.pts.length; i++) {
       const a = e.pts[i - 1], p = e.pts[i];
-      const len = Math.hypot(p.x - a.x, p.z - a.z);
+      const len = hypot2(p.x - a.x, p.z - a.z);
       if (len < 1) continue;
       const tx = (p.x - a.x) / len, tz = (p.z - a.z) / len;
       const yaw = Math.atan2(tz, tx);
@@ -321,7 +322,7 @@ export function generateLots(terrain, roads, seed, detail) {
     let farmEdgeId = null, bestD = Infinity;
     for (const re of roads.edges) {
       const end = re.pts[re.pts.length - 1];
-      const d = Math.hypot(end.x - f.x, end.z - f.z);
+      const d = hypot2(end.x - f.x, end.z - f.z);
       if (d < bestD) { bestD = d; farmEdgeId = re.id; }
     }
     const yaw = rng() * Math.PI;
@@ -344,7 +345,7 @@ export function generateLots(terrain, roads, seed, detail) {
   for (let k = 0; k < clusters; k++) {
     const cx = (rng() * 2 - 1) * 4000, cz = (rng() * 2 - 1) * 4000;
     const keep = !low || k % 2 === 0;
-    const r = Math.hypot(cx - metro.x, cz - metro.z);
+    const r = hypot2(cx - metro.x, cz - metro.z);
     const h = terrain.sample(cx, cz);
     const n = 6 + Math.floor(rng() * 10);
     if (r < 1450 || h < 3 || h > 260 || !keep) continue;

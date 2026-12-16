@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Bucket } from '../world/open/bucket.js';
+import { hypot2 } from '../shared/math.js';
 
 // Articulated low-poly PSX person (~1.75 m tall) with true hierarchical FK (pelvis -> torso ->
 // head/hair/hat/shoulders -> upperArm -> lowerArm; pelvis -> thigh -> shin -> foot), varied
@@ -242,7 +243,7 @@ export function paintCharacterTexture(size = 256, variant = 0) {
   }
   const scx = half + (half >> 1), scy = half + (half * 3 >> 2), sr = half * 0.24;
   for (let y = half + (half >> 1); y < size; y++) for (let x = half; x < size; x++) {
-    const d = Math.hypot(x - scx, y - scy) / sr;
+    const d = hypot2(x - scx, y - scy) / sr;
     const v = d < 0.7 ? 24 : d < 1.0 ? 24 + (d - 0.7) * 220 : 110;
     put(x, y, v, v, v);
   }

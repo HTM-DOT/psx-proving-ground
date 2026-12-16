@@ -3,6 +3,7 @@ import { registry } from '../../registry.js';
 import { createCharacterMesh, lookFor } from '../../game/character.js';
 import { getLang } from '../../ui/i18n.js';
 import { createRouter } from './route.js';
+import { hypot2 } from '../../shared/math.js';
 
 // A01 / A02 (P15 / P16): Road-Graph EMS Dispatch Director — procedural PSX ambulance
 // with flashing red/blue lightbar, siren state, road-graph waypoint pathfinding with
@@ -379,7 +380,7 @@ export function createEmergencyDirector(opts = {}) {
     if (snap) {
       let tx = Number.isFinite(snap.tx) ? snap.tx : 1;
       let tz = Number.isFinite(snap.tz) ? snap.tz : 0;
-      const tl = Math.hypot(tx, tz);
+      const tl = hypot2(tx, tz);
       if (tl > 1e-4) { tx /= tl; tz /= tl; }
       else { tx = 1; tz = 0; }
       // Right-hand normal to tangent (tx, tz)
@@ -411,7 +412,7 @@ export function createEmergencyDirector(opts = {}) {
           const next = i + 1 < raw.length ? raw[i + 1] : { x: endX, z: endZ };
           const dx = next.x - prev.x;
           const dz = next.z - prev.z;
-          const dl = Math.hypot(dx, dz);
+          const dl = hypot2(dx, dz);
           let wx = cur.x;
           let wz = cur.z;
           if (dl > 0.5 && i < raw.length - 1) {
@@ -420,13 +421,13 @@ export function createEmergencyDirector(opts = {}) {
             wx -= fz * LANE_OFFSET;
             wz += fx * LANE_OFFSET;
           }
-          if (out.length === 0 || Math.hypot(wx - out[out.length - 1].x, wz - out[out.length - 1].z) > 1.8) {
+          if (out.length === 0 || hypot2(wx - out[out.length - 1].x, wz - out[out.length - 1].z) > 1.8) {
             out.push({ x: wx, z: wz });
           }
         }
       }
     }
-    if (out.length === 0 || Math.hypot(endX - out[out.length - 1].x, endZ - out[out.length - 1].z) > 1.0) {
+    if (out.length === 0 || hypot2(endX - out[out.length - 1].x, endZ - out[out.length - 1].z) > 1.0) {
       out.push({ x: endX, z: endZ });
     }
     return out;
@@ -447,10 +448,10 @@ export function createEmergencyDirector(opts = {}) {
         if (cTop < amb.y + 0.25 || cBot > amb.y + 2.4) continue;
         const cx = c.cx != null ? c.cx : (c.x || 0);
         const cz = c.cz != null ? c.cz : (c.z || 0);
-        const obsR = Math.hypot(c.hx || c.r || 0.8, c.hz || c.r || 0.8);
+        const obsR = hypot2(c.hx || c.r || 0.8, c.hz || c.r || 0.8);
         const rx = amb.x - cx;
         const rz = amb.z - cz;
-        const d = Math.hypot(rx, rz);
+        const d = hypot2(rx, rz);
         const safeDist = ambR + obsR + lookAhead;
         if (d <= 1e-4 || d >= safeDist) continue;
         const aheadDot = (-rx * dirX - rz * dirZ) / d;
@@ -470,7 +471,7 @@ export function createEmergencyDirector(opts = {}) {
           sz += (rz / d) * w * 0.75 + tz * w * 0.85;
         }
       }
-      const sl = Math.hypot(sx, sz);
+      const sl = hypot2(sx, sz);
       if (sl > 1e-4) { sx /= sl; sz /= sl; }
       else { sx = dirX; sz = dirZ; }
     }
@@ -490,7 +491,7 @@ export function createEmergencyDirector(opts = {}) {
         const probeZ = tz + Math.sin(ang) * SPAWN_DIST;
         const snap = nearestRoadSnap(probeX, probeZ);
         if (!snap) continue;
-        const d = Math.hypot(snap.x - tx, snap.z - tz);
+        const d = hypot2(snap.x - tx, snap.z - tz);
         if (d < 40 || d > 155) continue;
         const score = Math.abs(d - SPAWN_DIST);
         if (score < bestScore) {
@@ -579,7 +580,7 @@ export function createEmergencyDirector(opts = {}) {
     } else {
       const dx = currentCall.x - amb.x;
       const dz = currentCall.z - amb.z;
-      const d = Math.hypot(dx, dz) || 1;
+      const d = hypot2(dx, dz) || 1;
       stopX = currentCall.x - (dx / d) * STOP_RADIUS;
       stopZ = currentCall.z - (dz / d) * STOP_RADIUS;
       hasCurbYaw = false;
@@ -591,7 +592,7 @@ export function createEmergencyDirector(opts = {}) {
     const firstWp = routePts.length > 1 ? routePts[1] : routePts[0];
     const fdx = firstWp.x - amb.x;
     const fdz = firstWp.z - amb.z;
-    const fd = Math.hypot(fdx, fdz) || 1;
+    const fd = hypot2(fdx, fdz) || 1;
     amb.yaw = Math.atan2(-fdx, -fdz);
     amb.speed = MAX_SPEED * 0.55;
     amb.vx = (fdx / fd) * amb.speed;
@@ -639,7 +640,7 @@ export function createEmergencyDirector(opts = {}) {
     // Advance reached waypoints
     while (routeIdx < routePts.length - 1) {
       const wp = routePts[routeIdx];
-      const dWp = Math.hypot(wp.x - amb.x, wp.z - amb.z);
+      const dWp = hypot2(wp.x - amb.x, wp.z - amb.z);
       if (dWp < WP_REACH) {
         routeIdx++;
       } else {
@@ -649,7 +650,7 @@ export function createEmergencyDirector(opts = {}) {
     const target = routePts[Math.min(routeIdx, routePts.length - 1)] || { x: stopX, z: stopZ };
     const dx = target.x - amb.x;
     const dz = target.z - amb.z;
-    const dist = Math.hypot(dx, dz) || 1e-4;
+    const dist = hypot2(dx, dz) || 1e-4;
     const dirX = dx / dist;
     const dirZ = dz / dist;
 
@@ -659,7 +660,7 @@ export function createEmergencyDirector(opts = {}) {
       const nxt = routePts[routeIdx + 1];
       const ndx = nxt.x - target.x;
       const ndz = nxt.z - target.z;
-      const nd = Math.hypot(ndx, ndz);
+      const nd = hypot2(ndx, ndz);
       if (nd > 0.5 && dist < 16.0) {
         const cosTurn = (dirX * (ndx / nd)) + (dirZ * (ndz / nd));
         if (cosTurn < 0.88) {
@@ -735,7 +736,7 @@ export function createEmergencyDirector(opts = {}) {
 
           const cvx = car.vx != null ? car.vx : (-Math.sin(yaw) * (car.speed || 0));
           const cvz = car.vz != null ? car.vz : (-Math.cos(yaw) * (car.speed || 0));
-          const carSpeed = Math.hypot(cvx, cvz);
+          const carSpeed = hypot2(cvx, cvz);
           if (carSpeed < 0.25) continue;
 
           if (ms.status === 'active' || ms.status === 'injured') {
@@ -813,7 +814,7 @@ export function createEmergencyDirector(opts = {}) {
   function walkParamedicToward(ms, gx, gz, stepDt, maxSpd) {
     const dx = gx - ms.x;
     const dz = gz - ms.z;
-    const dist = Math.hypot(dx, dz);
+    const dist = hypot2(dx, dz);
     const cap = ms.status === 'injured' ? maxSpd * 0.58 : maxSpd;
     if (dist > 0.22) {
       const spd = Math.min(cap, dist * 3.2);
@@ -902,7 +903,7 @@ export function createEmergencyDirector(opts = {}) {
           syncVisuals(stepDt, env);
           return events;
         }
-        const moved = Math.hypot(vpos.x - currentCall.x, vpos.z - currentCall.z);
+        const moved = hypot2(vpos.x - currentCall.x, vpos.z - currentCall.z);
         if (moved > 3.5) {
           currentCall.x = vpos.x;
           currentCall.z = vpos.z;
@@ -921,7 +922,7 @@ export function createEmergencyDirector(opts = {}) {
         }
       }
 
-      const distToStop = Math.hypot(stopX - amb.x, stopZ - amb.z);
+      const distToStop = hypot2(stopX - amb.x, stopZ - amb.z);
       if (state === EMS_STATES.DISPATCHED && distToStop < 24.0) {
         state = EMS_STATES.ARRIVING;
       }
@@ -1082,7 +1083,7 @@ export function createEmergencyDirector(opts = {}) {
         const vicZ = currentCall.z;
         const carryDirX = vicX - rearX;
         const carryDirZ = vicZ - rearZ;
-        const carryLen = Math.hypot(carryDirX, carryDirZ) || 1;
+        const carryLen = hypot2(carryDirX, carryDirZ) || 1;
         const cfx = carryDirX / carryLen;
         const cfz = carryDirZ / carryLen;
 
@@ -1239,10 +1240,10 @@ export function createEmergencyDirector(opts = {}) {
       }
       driveAlongWaypoints(stepDt, MAX_SPEED * 0.9, amb.yaw, false);
 
-      const dFocus = Math.hypot(amb.x - focusX, amb.z - focusZ);
+      const dFocus = hypot2(amb.x - focusX, amb.z - focusZ);
       const reachedEnd = routeIdx >= routePts.length - 1
         && routePts.length > 0
-        && Math.hypot(routePts[routePts.length - 1].x - amb.x, routePts[routePts.length - 1].z - amb.z) < 4.5;
+        && hypot2(routePts[routePts.length - 1].x - amb.x, routePts[routePts.length - 1].z - amb.z) < 4.5;
       if (dFocus > DEPART_DIST || reachedEnd || stateTimer > 18.0) {
         events.push({
           type: 'ems_departed',
