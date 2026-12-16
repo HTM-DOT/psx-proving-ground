@@ -1297,6 +1297,8 @@ export function createTraffic(region, scene, opts) {
   let sirenEventIdx = 0;
   const crashEvents = Array.from({ length: MAX_EVENTS }, () => ({ x: 0, z: 0, expires: -1 }));
   let crashEventIdx = 0;
+  const violenceEvents = Array.from({ length: MAX_EVENTS }, () => ({ x: 0, z: 0, expires: -1 }));
+  let violenceEventIdx = 0;
 
   function notifyHorn(x, z, dirX = 0, dirZ = 0) {
     const ev = hornEvents[hornEventIdx++ % MAX_EVENTS];
@@ -1317,6 +1319,14 @@ export function createTraffic(region, scene, opts) {
     const ev = crashEvents[crashEventIdx++ % MAX_EVENTS];
     ev.x = x; ev.z = z;
     ev.expires = simTime + 4.0;
+  }
+
+  // R12: a fight, a carjacking or someone being beaten up next to the road. Drivers close by
+  // lean on the horn and get away from it, as in GTA, instead of rolling past as if nothing happened.
+  function notifyViolence(x, z) {
+    const ev = violenceEvents[violenceEventIdx++ % MAX_EVENTS];
+    ev.x = x; ev.z = z;
+    ev.expires = simTime + 2.5;
   }
 
   function sampleEdgeLane(edgeId, dir, sDist, latOff, out) {
@@ -1960,6 +1970,28 @@ export function createTraffic(region, scene, opts) {
       c.pullOverTarget = Math.min(2.2, maxCurbPull);
       c.pullOverTimer = Math.max(c.pullOverTimer, 2.6);
       if (d2 < 24 * 24) c.sirenYieldStop = true;
+    }
+
+    // 4. Violence on the street (28 m): drivers who are not already dealing with a crash speed away
+    for (let i = 0; i < MAX_EVENTS; i++) {
+      const ev = violenceEvents[i];
+      if (ev.expires < simTime) continue;
+      const dx = c.x - ev.x, dz = c.z - ev.z;
+      if (dx * dx + dz * dz > 28 * 28) continue;
+      if (c.police || (c.postCrashState !== 'NORMAL' && c.postCrashState !== 'FLEE_PANIC')) continue;
+      const fresh = c.postCrashState !== 'FLEE_PANIC';
+      c.postCrashState = 'FLEE_PANIC';
+      c.crashTimer = Math.max(c.crashTimer || 0, 4.0);
+      c.hornBoostTimer = Math.max(c.hornBoostTimer, 2.0);
+      c.pullOverTarget = 0;
+      if (fresh) {
+        if (!(c.hornCooldown > 0)) {
+          c.hornCooldown = 3.0;
+          _hornScratch.x = c.x; _hornScratch.z = c.z;
+          _hornPending = true;
+        }
+        if ((c.id % 3) === 0) emitDriverBubble(c, 'driver_violence', 2.2);
+      }
     }
 
     // 3. Recent crash events (32 m radius -> slow/pull over with hazards, or panic-flee if already clear)
@@ -3474,6 +3506,7 @@ export function createTraffic(region, scene, opts) {
   }
 
   return {
+    notifyViolence,
     update,
     setHeadlights,
     setThermalVision,

@@ -746,6 +746,9 @@ import './game/survival_and_photomode.js';
         }
       }
       carjackCount++;
+      if (traffic && typeof traffic.notifyViolence === 'function') traffic.notifyViolence(cx, cz);
+      // people on the pavement right there scatter
+      if (people && typeof people.emitPanicPulse === 'function') people.emitPanicPulse(cx, cz, 0.6, 1, 3.5, 14);
       const where = { x: cx, z: cz };
       if (police) escalateHeat(140, 'carjack', where);
       else escalateIfWitnessedByPolice(45, 'carjack');
@@ -1805,6 +1808,48 @@ import './game/survival_and_photomode.js';
       return true;
     }
 
+    // R12: taking another car leaves the one the player came in parked where it stood (as in GTA)
+    // instead of it vanishing. It becomes an ordinary parked physics car nobody is in; the player
+    // can walk back and take it again.
+    function leaveOldCarBehind() {
+      if (!playerSim || !playerSim.pos || !track || playerSim.exploded) return false;
+      const w = onFoot.state;
+      if (!w.active || hypot2(playerSim.pos.x - w.pos.x, playerSim.pos.z - w.pos.z) > 80) return false;
+      const VM = root.VehicleModels, VP = root.VehiclePhysics;
+      const specKey = VM.VEHICLE_SPECS[playerSpecKey] ? playerSpecKey : 'sedan90';
+      if (promoted.length >= PROMOTED_MAX) {
+        let farIdx = 0, farD2 = -1;
+        for (let i = 0; i < promoted.length; i++) {
+          const ps = promoted[i].sim;
+          const dx = ps.pos.x - w.pos.x, dz = ps.pos.z - w.pos.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 > farD2) { farD2 = d2; farIdx = i; }
+        }
+        releasePromoted(promoted.splice(farIdx, 1)[0]);
+      }
+      const vis = VM.buildVehicleVisuals(specKey, texFactory, {});
+      if (playerPaintHex !== null && vis.setPaintColor) vis.setPaintColor(playerPaintHex);
+      if (vis.setXRay) vis.setXRay(xrayEnabled);
+      if (vis.setHeadlights) vis.setHeadlights(false);
+      if (vis.setThermalVision && thermalVisionEnabled) vis.setThermalVision(true);
+      pipe.scene.add(vis.root);
+      const sim = new VP.VehicleSim(specKey, {
+        spec: VM.VEHICLE_SPECS[specKey], visuals: vis, debrisManager: debrisManager,
+        spawn: { x: playerSim.pos.x, y: playerSim.pos.y + 0.05, z: playerSim.pos.z, yaw: playerSim.yaw || 0 }, isTarget: true,
+      });
+      sim.pitch = playerSim.pitch || 0;
+      sim.roll = playerSim.roll || 0;
+      // the mechanical state goes with the car (body dents start fresh)
+      if (Number.isFinite(playerSim.engineHealth)) sim.engineHealth = playerSim.engineHealth;
+      if (Number.isFinite(playerSim.radiatorHealth)) sim.radiatorHealth = playerSim.radiatorHealth;
+      sim.engineSeized = !!playerSim.engineSeized;
+      sim.parkedHandbrake = true;
+      vis.root.position.set(sim.pos.x, sim.pos.y, sim.pos.z);
+      vis.root.rotation.set(sim.pitch, sim.yaw, sim.roll, 'YXZ');
+      promoted.push({ sim: sim, vis: vis, color: playerPaintHex, idleSec: 0, recoverMode: false, stuckSec: 0, reverseSec: 0, roadDirSign: 0, hitByPlayer: false, impact: 0, settleSec: 0, driverOut: true, abandoned: true, leftByPlayer: true });
+      return true;
+    }
+
     function setWorldSeed(seed) {
       worldSeed = normalizeSeed(seed);
       try { localStorage.setItem(WORLD_SEED_KEY, String(worldSeed)); } catch { /* storage may be blocked */ }
@@ -2568,6 +2613,7 @@ import './game/survival_and_photomode.js';
                 }
               }
             }
+            leaveOldCarBehind();
             if (nextSpecKey && nextSpecKey !== playerSpecKey && root.VehicleModels && root.VehicleModels.VEHICLE_SPECS[nextSpecKey]) {
               spawnPlayer(nextSpecKey, true);
             }
@@ -4267,6 +4313,7 @@ import './game/survival_and_photomode.js';
             camShake = Math.max(camShake, swing.heavy ? 0.16 : 0.08);
             if (audio && audio.playBodyImpact) audio.playBodyImpact(swing.heavy ? 0.55 : 0.32);
             const where = { x: res.x, z: res.z };
+            if (traffic && typeof traffic.notifyViolence === 'function') traffic.notifyViolence(res.x, res.z);
             if (res.officer) escalateHeat(140, 'assault_officer', where);
             else if (res.copSaw) escalateHeat(res.killed ? 240 : res.ko ? 90 : 60, 'assault', where);
             else escalateIfWitnessedByPolice(res.killed ? 240 : res.ko ? 90 : 45, 'assault');
