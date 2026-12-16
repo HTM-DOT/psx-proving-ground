@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp } from '../shared/math.js';
+import { clamp, hypot2 } from '../shared/math.js';
 
 /**
  * Items 11, 18, 19: Survival Demolition Waves, Photo Mode / Free Cam, and Live Jump Distance Tracker
@@ -288,7 +288,7 @@ import { clamp } from '../shared/math.js';
         clampPhotoPosition(photo.pos, bounds, getGroundHeight);
         const dx = tx - photo.pos.x;
         const dz = tz - photo.pos.z;
-        const horiz = Math.max(0.01, Math.hypot(dx, dz));
+        const horiz = Math.max(0.01, hypot2(dx, dz));
         photo.yaw = Math.atan2(-dx, -dz);
         const aimY = (ty + 1.1) - photo.pos.y;
         photo.pitch = clamp(Math.atan2(aimY, horiz) + p.pitch * 0.25, -1.35, 1.35);
@@ -375,7 +375,7 @@ import { clamp } from '../shared/math.js';
           jump.peakY = playerSim.pos.y;
           jump.currentDist = 0;
         } else {
-          jump.currentDist = Math.hypot(playerSim.pos.x - jump.startX, playerSim.pos.z - jump.startZ);
+          jump.currentDist = hypot2(playerSim.pos.x - jump.startX, playerSim.pos.z - jump.startZ);
           if (playerSim.pos.y > jump.peakY) jump.peakY = playerSim.pos.y;
         }
       } else if (jump.airborne) {
