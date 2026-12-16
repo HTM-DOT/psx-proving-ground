@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp } from '../shared/math.js';
+import { clamp, hypot2 } from '../shared/math.js';
 
 (function () {
   'use strict';
@@ -125,7 +125,7 @@ import { clamp } from '../shared/math.js';
           const dy = (y - 32) / (64 * 0.46);
           const ang = Math.atan2(dy, dx);
           const wobble = 1.0 + 0.14 * Math.sin(ang * 3 + 0.5) + 0.08 * Math.cos(ang * 5 - 1.1);
-          const r = Math.hypot(dx, dy) / wobble;
+          const r = hypot2(dx, dy) / wobble;
           const a = r >= 1.0 ? 0 : Math.pow(1.0 - r * r, 1.35);
           const i = (y * W + (64 + x)) * 4;
           d[i] = 255; d[i + 1] = 255; d[i + 2] = 255; d[i + 3] = Math.round(a * 255);
@@ -596,7 +596,7 @@ import { clamp } from '../shared/math.js';
           if (tel.wheelWorldPos && (tel.rimSpark || tel.wheels)) {
             const svx = sim.vel ? (sim.vel.x || 0) : 0;
             const svz = sim.vel ? (sim.vel.z || 0) : 0;
-            const spdMs = tel.speedMs || Math.hypot(svx, svz);
+            const spdMs = tel.speedMs || hypot2(svx, svz);
             const invSpd = spdMs > 0.1 ? (1.0 / spdMs) : 0;
             const backX = -svx * invSpd;
             const backZ = -svz * invSpd;

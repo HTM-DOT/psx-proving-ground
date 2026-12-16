@@ -94,8 +94,74 @@ describe('people on the street', () => {
     const x0 = a.x, z0 = a.z;
     const car = { x: x0, z: z0 + 9, yaw: 0, hw: 0.9, hl: 2.2, vx: 0, vz: -12 };
     P.update(0, 30, 1 / 30, 9 * 60, [car], null);
+    // a short human reaction first, then the leap: they are moving within a fifth of a second
+    let f = 0;
+    for (; f < 6 && !(a.dodge > 0); f++) P.update(0, 30, 1 / 30, 9 * 60, [], null);
     expect(a.dodge).toBeGreaterThan(0);
-    for (let f = 0; f < 12; f++) P.update(0, 30, 1 / 30, 9 * 60, [], null);
+    for (; f < 12; f++) P.update(0, 30, 1 / 30, 9 * 60, [], null);
     expect(Math.abs(a.x - x0)).toBeGreaterThan(1);
   });
+
+  // like GTA: shove someone twice and a hothead shoves back, a timid person runs and calls the police
+  for (const [label, temper, courage, wantType] of [['hothead', 0.9, 0.9, 'ped_shove'], ['timid', 0.2, 0.2, 'assault_call']]) {
+    it(`a ${label} shoved twice on foot answers with ${wantType}`, () => {
+      const P = createPedestrians(region, null);
+      P.update(0, 30, 1 / 30, 9 * 60, [], null);
+      const a = P.people().find((p) => p.mode === 'walk');
+      a.res.personality = { ...(a.res.personality || {}), temper, courage };
+      const seen = [];
+      for (let shove = 0; shove < 2; shove++) {
+        const walker = { x: a.x + 0.3, y: a.y, z: a.z, speed: 5 };
+        for (const e of P.update(walker.x, walker.z, 1 / 30, 9 * 60, [], walker)) seen.push(e.type);
+        // the player stands still a few metres away while the person recovers
+        const idle = { x: a.x + 3, y: a.y, z: a.z, speed: 0 };
+        for (let f = 0; f < 30; f++) for (const e of P.update(idle.x, idle.z, 1 / 30, 9 * 60, [], idle)) seen.push(e.type);
+      }
+      const near = { x: a.x + 2.5, y: a.y, z: a.z, speed: 0 };
+      for (let f = 0; f < 30 * 8 && !seen.includes(wantType); f++) {
+        for (const e of P.update(near.x, near.z, 1 / 30, 9 * 60, [], near)) seen.push(e.type);
+      }
+      expect(seen).toContain(wantType);
+    });
+  }
+
+  // like GTA: an explosion sends the street running, not just the people right next to it
+  it('a blast makes most people in earshot run', () => {
+    const P = createPedestrians(region, null);
+    P.update(0, 30, 1 / 30, 9 * 60, [], null);
+    const crowd = P.people().filter((p) => p.mode === 'walk' && p.down <= 0);
+    expect(crowd.length).toBeGreaterThan(5);
+    const c = crowd[0];
+    const near = (p) => Math.hypot(p.x - c.x, p.z - c.z) < 40;
+    const ids = new Set(P.people().filter(near).map((p) => p.res.id));
+    P.notifyBlast(c.x, c.z, 1);
+    const ran = new Set();
+    for (let f = 0; f < 30 * 4; f++) {
+      P.update(c.x, c.z, 1 / 30, 9 * 60, [], null);
+      for (const p of P.people()) if (ids.has(p.res.id) && (p.panic > 0 || p.fleeT > 0 || p._threat.active)) ran.add(p.res.id);
+    }
+    expect(ran.size / ids.size).toBeGreaterThan(0.6);
+  });
+
+  // like GTA: hit a car and its driver gets out, either to argue at your car or to run and call the police
+  for (const [mood, wantType] of [['angry', 'driver_bang'], ['scared', 'assault_call']]) {
+    it(`an ${mood} driver gets out after a crash and answers with ${wantType}`, () => {
+      const P = createPedestrians(region, null);
+      P.update(0, 30, 1 / 30, 9 * 60, [], null);
+      const before = P.people().length;
+      const car = { x: 4, z: 30 };
+      const d = P.spawnDriver(car.x, car.z, 0, mood);
+      expect(d).toBeTruthy();
+      expect(d.isDriver).toBe(true);
+      expect(Math.hypot(d.x - car.x, d.z - car.z)).toBeLessThan(2);
+      expect(P.people().length).toBe(before + 1);
+      // the player sits in their car a few metres away
+      const env = { playerPos: { x: car.x + 6, z: car.z } };
+      const seen = [];
+      for (let f = 0; f < 30 * 10 && !seen.includes(wantType); f++) {
+        for (const e of P.update(car.x, car.z, 1 / 30, 9 * 60, [], null, undefined, env)) seen.push(e.type);
+      }
+      expect(seen).toContain(wantType);
+    });
+  }
 });
