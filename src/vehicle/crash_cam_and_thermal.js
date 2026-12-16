@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp } from '../shared/math.js';
+import { clamp, hypot2 } from '../shared/math.js';
 import { resolveCameraCollision } from '../shared/camera.js';
 import { getStrings, onLangChange } from '../ui/i18n.js';
 
@@ -314,12 +314,12 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
       let carHalfHeight = 0.72;
       if (playerSim) {
         if (playerSim.vel) {
-          speedMs = Math.hypot(playerSim.vel.x || 0, playerSim.vel.z || 0);
+          speedMs = hypot2(playerSim.vel.x || 0, playerSim.vel.z || 0);
         }
         if (playerSim.spec) {
           const hw = Number.isFinite(playerSim.spec.halfWidth) ? playerSim.spec.halfWidth : 0.9;
           const hl = Number.isFinite(playerSim.spec.halfLength) ? playerSim.spec.halfLength : 2.28;
-          carRadius = Math.hypot(hw, hl);
+          carRadius = hypot2(hw, hl);
           carHalfHeight = Number.isFinite(playerSim.spec.halfHeight) ? playerSim.spec.halfHeight : 0.72;
         }
       }
@@ -384,7 +384,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
         if (playerSim && playerSim.pos) {
           const ox = camPos.x - playerSim.pos.x;
           const oz = camPos.z - playerSim.pos.z;
-          const hDist = Math.hypot(ox, oz);
+          const hDist = hypot2(ox, oz);
           const vDiff = camPos.y - playerSim.pos.y;
           if (hDist < minCarKeepOut && vDiff < carHalfHeight + 0.9) {
             if (hDist > 1e-4) {
@@ -404,7 +404,7 @@ import { getStrings, onLangChange } from '../ui/i18n.js';
 
         // Vertical elevation fallback if a wall pushed the camera back inside the vehicle keep-out radius
         if (playerSim && playerSim.pos) {
-          const trappedHDist = Math.hypot(camPos.x - playerSim.pos.x, camPos.z - playerSim.pos.z);
+          const trappedHDist = hypot2(camPos.x - playerSim.pos.x, camPos.z - playerSim.pos.z);
           const minRoofClearY = playerSim.pos.y + carHalfHeight + 1.15;
           if (trappedHDist < minCarKeepOut && camPos.y < minRoofClearY) {
             camPos.y = minRoofClearY;

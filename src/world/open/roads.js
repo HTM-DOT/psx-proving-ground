@@ -1,4 +1,5 @@
 import { makeRng } from './rng.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Settlements and the road network of the open world. Pure data: nodes, edges with a
 // centreline polyline {x, y, z} (y = road elevation, grade-limited), settlements with names.
@@ -26,7 +27,9 @@ export function getLaneOffset(edgeKind, roadWidth, laneIndex = 0) {
   const idx = laneIndex === 1 ? 1 : 0;
   let off;
   if (edgeKind === 'avenue') {
-    off = w >= 14 ? (idx === 1 ? 1.85 : 4.25) : Math.min(3.2, w * 0.25);
+    // 16 m avenues carry two lanes each way plus a parking lane: the outer lane sits at 3.8 m so a
+    // 2.5 m truck passes curb-parked cars with 0.8 m to spare (it used to clear them by 23 cm)
+    off = w >= 18 ? (idx === 1 ? 1.85 : 4.25) : w >= 14 ? (idx === 1 ? 1.7 : 3.8) : Math.min(3.2, w * 0.25);
   } else if (edgeKind === 'highway') {
     off = idx === 1 ? 2.8 : 6.8;
   } else if (edgeKind === 'ring') {
@@ -80,7 +83,7 @@ export function generateRoads(terrain, seed) {
     for (const e of edges) {
       if (filter && !filter(e)) continue;
       for (let i = 1; i < e.pts.length - 1; i++) {
-        const d = Math.hypot(e.pts[i].x - x, e.pts[i].z - z);
+        const d = hypot2(e.pts[i].x - x, e.pts[i].z - z);
         if (d < bd) { bd = d; best = e; bi = i; }
       }
     }
@@ -103,18 +106,18 @@ export function generateRoads(terrain, seed) {
   }
   const onLand = (x, z, m = 1.5) => terrain.sample(x, z) >= m;
   const lineOnLand = (a, b) => {
-    const n = Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 20);
+    const n = Math.ceil(hypot2(b.x - a.x, b.z - a.z) / 20);
     for (let i = 0; i <= n; i++) if (!onLand(a.x + (b.x - a.x) * i / n, a.z + (b.z - a.z) * i / n)) return false;
     return true;
   };
   const subdiv = (a, b, step) => {
-    const n = Math.max(1, Math.round(Math.hypot(b.x - a.x, b.z - a.z) / step));
+    const n = Math.max(1, Math.round(hypot2(b.x - a.x, b.z - a.z) / step));
     const out = [];
     for (let i = 1; i < n; i++) out.push({ x: a.x + (b.x - a.x) * i / n, z: a.z + (b.z - a.z) * i / n });
     return out;
   };
   const subdivMax = (a, b, maxLen) => {
-    const len = Math.hypot(b.x - a.x, b.z - a.z);
+    const len = hypot2(b.x - a.x, b.z - a.z);
     if (len <= 40) return [];
     const n = Math.ceil(len / maxLen);
     const out = [];
@@ -127,13 +130,13 @@ export function generateRoads(terrain, seed) {
   const villages = [];
   for (let t = 0; t < 600 && villages.length < 4; t++) {
     const x = (rng() * 2 - 1) * 3100, z = (rng() * 2 - 1) * 3100;
-    if (Math.hypot(x, z) < 2100) continue;
+    if (hypot2(x, z) < 2100) continue;
     const h = terrain.sample(x, z);
     if (h < 4 || h > 70) continue;
     const slope = Math.abs(terrain.sample(x + 60, z) - terrain.sample(x - 60, z)) / 120 +
       Math.abs(terrain.sample(x, z + 60) - terrain.sample(x, z - 60)) / 120;
     if (slope > 0.05) continue;
-    if (villages.some((v) => Math.hypot(v.x - x, v.z - z) < 1800)) continue;
+    if (villages.some((v) => hypot2(v.x - x, v.z - z) < 1800)) continue;
     villages.push({ name: name(), kind: 'village', x, z, radius: 450 });
   }
   // port on the east coast: walk east until the shore
@@ -158,7 +161,7 @@ export function generateRoads(terrain, seed) {
     return out.sort((a, b) => a - b);
   };
   const gx = lines(), gz = lines();
-  const inside = (x, z) => Math.hypot(x, z) <= RING_R - 45;
+  const inside = (x, z) => hypot2(x, z) <= RING_R - 45;
   const grid = gx.map((x) => gz.map((z) => (inside(x, z) ? addNode(x, z) : null)));
   const avenueX = new Set(gx.map((_, i) => i).filter((i) => i % 4 === 0));
   const avenueZ = new Set(gz.map((_, j) => j).filter((j) => j % 4 === 0));
@@ -188,7 +191,7 @@ export function generateRoads(terrain, seed) {
     const a = ring[k], b = ring[(k + 1) % RING_N];
     addEdge(a, b, 'ring', subdiv(a, b, 40));
   }
-  const nearestRing = (x, z) => ring.reduce((m, r) => (Math.hypot(r.x - x, r.z - z) < Math.hypot(m.x - x, m.z - z) ? r : m), ring[0]);
+  const nearestRing = (x, z) => ring.reduce((m, r) => (hypot2(r.x - x, r.z - z) < hypot2(m.x - x, m.z - z) ? r : m), ring[0]);
   // every grid line's outer ends join the ring
   const linkOut = (n, kind) => { const r = nearestRing(n.x, n.z); addEdge(n, r, kind, subdiv(n, r, 30)); };
   for (let i = 0; i < gx.length; i++) {
@@ -226,13 +229,13 @@ export function generateRoads(terrain, seed) {
         const nk = nj * NC + ni;
         const h = hgrid[nk];
         if (h < 2 && nk !== goal) continue;
-        if (avoidCity && Math.hypot(cx(ni), cx(nj)) < RING_R + 60 && nk !== goal) continue;
-        const d = Math.hypot(di, dj) * CELL;
+        if (avoidCity && hypot2(cx(ni), cx(nj)) < RING_R + 60 && nk !== goal) continue;
+        const d = hypot2(di, dj) * CELL;
         const slope = Math.abs(h - hgrid[k]) / d;
         const cost = d * (1 + 60 * slope * slope + (h > 90 ? 2 : 0));
         if (g[k] + cost < g[nk]) {
           g[nk] = g[k] + cost; prev[nk] = k;
-          push(nk, g[nk] + Math.hypot(ni - ti, nj - tj) * CELL);
+          push(nk, g[nk] + hypot2(ni - ti, nj - tj) * CELL);
         }
       }
     }
@@ -266,7 +269,7 @@ export function generateRoads(terrain, seed) {
       const off = (k / (crosses - 1) - 0.5) * 360;
       const mx = v.x + dx * off, mz = v.z + dz * off;
       if (Math.abs(off) < 30) continue;
-      const hit = nearestOnEdges(mx, mz, (e) => e.kind === 'street' && Math.hypot(e.pts[0].x - v.x, e.pts[0].z - v.z) < 300);
+      const hit = nearestOnEdges(mx, mz, (e) => e.kind === 'street' && hypot2(e.pts[0].x - v.x, e.pts[0].z - v.z) < 300);
       const m = hit && hit.dist < 40 ? splitAt(hit.edge, hit.i) : c;
       for (const s of [-1, 1]) {
         const e = addNode(mx - dz * 150 * s, mz + dx * 150 * s);
@@ -291,7 +294,7 @@ export function generateRoads(terrain, seed) {
   // rural roads between neighbouring villages
   for (let i = 0; i < villageNodes.length; i++) {
     const a = villageNodes[i];
-    const b = villageNodes.filter((n) => n !== a).sort((p, q) => Math.hypot(p.x - a.x, p.z - a.z) - Math.hypot(q.x - a.x, q.z - a.z))[0];
+    const b = villageNodes.filter((n) => n !== a).sort((p, q) => hypot2(p.x - a.x, p.z - a.z) - hypot2(q.x - a.x, q.z - a.z))[0];
     if (!b || a.id > b.id && villageNodes.length > 2) continue;
     const mid = path(a, b, true);
     if (mid) addEdge(a, b, 'rural', mid);
@@ -301,9 +304,9 @@ export function generateRoads(terrain, seed) {
   const farms = [];
   for (let t = 0; t < 500 && farms.length < 28; t++) {
     const x = (rng() * 2 - 1) * 3300, z = (rng() * 2 - 1) * 3300;
-    if (Math.hypot(x, z) < 1900 || !onLand(x, z, 4) || terrain.sample(x, z) > 80) continue;
-    if (villages.some((v) => Math.hypot(v.x - x, v.z - z) < 550)) continue;
-    if (farms.some((f) => Math.hypot(f.x - x, f.z - z) < 450)) continue;
+    if (hypot2(x, z) < 1900 || !onLand(x, z, 4) || terrain.sample(x, z) > 80) continue;
+    if (villages.some((v) => hypot2(v.x - x, v.z - z) < 550)) continue;
+    if (farms.some((f) => hypot2(f.x - x, f.z - z) < 450)) continue;
     const hit = nearestOnEdges(x, z, (e) => e.kind === 'highway' || e.kind === 'rural');
     if (!hit || hit.dist > 1400 || hit.dist < 80) continue;
     const p = hit.edge.pts[hit.i];
@@ -379,7 +382,7 @@ export function generateRoads(terrain, seed) {
         const uniq = [];
         for (const sp of list) {
           const prev = uniq[uniq.length - 1];
-          if (prev && Math.hypot(prev.x - sp.x, prev.z - sp.z) < 2.0) continue;
+          if (prev && hypot2(prev.x - sp.x, prev.z - sp.z) < 2.0) continue;
           uniq.push(sp);
         }
         if (!uniq.length) continue;
@@ -428,11 +431,11 @@ export function generateRoads(terrain, seed) {
     const P = e.pts, y = P.map((p) => roadY(p.x, p.z)), g = MAX_GRADE[e.kind];
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 1; i < y.length - 1; i++) {
-        const d = Math.hypot(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z);
+        const d = hypot2(P[i].x - P[i - 1].x, P[i].z - P[i - 1].z);
         y[i] = Math.min(y[i - 1] + g * d, Math.max(y[i - 1] - g * d, y[i]));
       }
       for (let i = y.length - 2; i >= 1; i--) {
-        const d = Math.hypot(P[i + 1].x - P[i].x, P[i + 1].z - P[i].z);
+        const d = hypot2(P[i + 1].x - P[i].x, P[i + 1].z - P[i].z);
         y[i] = Math.min(y[i + 1] + g * d, Math.max(y[i + 1] - g * d, y[i]));
       }
     }
