@@ -485,7 +485,9 @@ export function createPedestrians(region, scene, opts = {}) {
   const npcBubbles = opts.bubbles || createNpcBubbleSystem(scene);
 
   // PROP-015: Direct acoustic horn stimulus buffer (via notifyHorn)
-  const activeHorn = { active: false, x: 0, z: 0, fx: 0, fz: -1, speed: 0, ttl: 0 };
+  // fields start as doubles (0.5, not 0) so writing a real position later never changes the
+  // object's hidden class: that change left react() deoptimizing on this load every frame
+  const activeHorn = { active: false, x: 0.5, z: 0.5, fx: 0.5, fz: -1.5, speed: 0.5, ttl: 0.5 };
 
   // A08: Witness-driven wanted/heat state (0..5)
   let wantedLevel = 0;
@@ -3652,6 +3654,47 @@ export function createPedestrians(region, scene, opts = {}) {
    * O(N) spatial-grid (4x4 m) separation, LOS-gated panic contagion (PROP-013),
    * witness reactions to prone immobile victims (PROP-004), and post-separate re-settle (PROP-018).
    */
+  // E06: Seated bench/cafe 2-way turn-taking conversations for nearby resting pairs (< 22 m from player).
+  // Kept out of separate(): this rarely-reached pass made that big function drop its optimized code
+  // again and again (the crowd push then ran slowly in the interpreter).
+  function startBenchChats(list) {
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (
+        a.gone || a.mode !== 'rest' || a.down > 0 || isProneImmobile(a.state) ||
+        a.panic > 0 || a.benchChatCooldown > 0 || a.pendingReplyText
+      ) continue;
+      const adx = a.x - lastFocusX, adz = a.z - lastFocusZ;
+      if (adx * adx + adz * adz >= 22 * 22) continue;
+      const gx = Math.floor(a.x / SEP_CELL), gz = Math.floor(a.z / SEP_CELL);
+      let paired = false;
+      for (let ox = -1; ox <= 1 && !paired; ox++) {
+        for (let oz = -1; oz <= 1 && !paired; oz++) {
+          const cell = sepGrid.get((gx + ox + 4096) * 8192 + (gz + oz + 4096));
+          if (!cell) continue;
+          for (let j = 0; j < cell.length; j++) {
+            const b = cell[j];
+            if (
+              b === a || b.res.id <= a.res.id || b.gone || b.mode !== 'rest' ||
+              b.down > 0 || isProneImmobile(b.state) || b.panic > 0 ||
+              b.benchChatCooldown > 0 || b.pendingReplyText
+            ) continue;
+            const dx = a.x - b.x, dz = a.z - b.z, d2 = dx * dx + dz * dz;
+            if (d2 > 0.35 && d2 < 3.0 * 3.0) {
+              if (startTwoWayConversation(a, b)) {
+                const baseBenchCd = currentTimePeriod === 'midday' ? 10 : (currentTimePeriod === 'night' ? 24 : 14);
+                a.benchChatCooldown = baseBenchCd + (a.res.id % 6) * 2.0;
+                b.benchChatCooldown = baseBenchCd + (b.res.id % 6) * 2.0;
+                paired = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   function separate(list) {
     for (const cell of sepGrid.values()) cell.length = 0;
     for (let i = 0; i < list.length; i++) {
@@ -3791,42 +3834,7 @@ export function createPedestrians(region, scene, opts = {}) {
       }
     }
 
-    // E06: Seated bench/cafe 2-way turn-taking conversations for nearby resting pairs (< 22 m from player)
-    for (let i = 0; i < list.length; i++) {
-      const a = list[i];
-      if (
-        a.gone || a.mode !== 'rest' || a.down > 0 || isProneImmobile(a.state) ||
-        a.panic > 0 || a.benchChatCooldown > 0 || a.pendingReplyText
-      ) continue;
-      const adx = a.x - lastFocusX, adz = a.z - lastFocusZ;
-      if (adx * adx + adz * adz >= 22 * 22) continue;
-      const gx = Math.floor(a.x / SEP_CELL), gz = Math.floor(a.z / SEP_CELL);
-      let paired = false;
-      for (let ox = -1; ox <= 1 && !paired; ox++) {
-        for (let oz = -1; oz <= 1 && !paired; oz++) {
-          const cell = sepGrid.get((gx + ox + 4096) * 8192 + (gz + oz + 4096));
-          if (!cell) continue;
-          for (let j = 0; j < cell.length; j++) {
-            const b = cell[j];
-            if (
-              b === a || b.res.id <= a.res.id || b.gone || b.mode !== 'rest' ||
-              b.down > 0 || isProneImmobile(b.state) || b.panic > 0 ||
-              b.benchChatCooldown > 0 || b.pendingReplyText
-            ) continue;
-            const dx = a.x - b.x, dz = a.z - b.z, d2 = dx * dx + dz * dz;
-            if (d2 > 0.35 && d2 < 3.0 * 3.0) {
-              if (startTwoWayConversation(a, b)) {
-                const baseBenchCd = currentTimePeriod === 'midday' ? 10 : (currentTimePeriod === 'night' ? 24 : 14);
-                a.benchChatCooldown = baseBenchCd + (a.res.id % 6) * 2.0;
-                b.benchChatCooldown = baseBenchCd + (b.res.id % 6) * 2.0;
-                paired = true;
-                break;
-              }
-            }
-          }
-        }
-      }
-    }
+    startBenchChats(list);
 
     // PROP-018: Re-settle every agent displaced by crowd separation so nobody gets pushed into walls
     for (let i = 0; i < list.length; i++) {
@@ -4979,7 +4987,7 @@ export function createPedestrians(region, scene, opts = {}) {
       prevDrawnSet.clear();
       currDrawnSet.clear();
       activeHorn.active = false;
-      activeHorn.ttl = 0;
+      activeHorn.ttl = 0.0;
       wantedLevel = 0;
       wantedDecayT = 0;
       for (let i = 0; i < MAX_PANIC_SOURCES; i++) panicSources[i].active = false;
