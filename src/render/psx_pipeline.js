@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { installShadowSubset } from './shadow_subset.js';
 import { registry } from '../registry.js';
 import { clamp255, hash2, tileNoise2D, hypot2 } from '../shared/math.js';
 
@@ -167,6 +168,7 @@ import { clamp255, hash2, tileNoise2D, hypot2 } from '../shared/math.js';
     renderer.setPixelRatio(1);
     renderer.setSize(DEFAULT_WIDTH, DEFAULT_HEIGHT, false);
     renderer.shadowMap.enabled = true;
+    installShadowSubset(renderer);
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     if (canvas && canvas.style) {
@@ -1515,6 +1517,9 @@ import { clamp255, hash2, tileNoise2D, hypot2 } from '../shared/math.js';
     const snapY = typeof o.snapY === 'number' ? o.snapY : DEFAULT_SNAP_Y;
     const useInstFade = Boolean(o.instanceFade);
     const useInstFaceUv = Boolean(o.instanceFaceUv);
+    // R10: several same-size atlases stacked top to bottom in one texture; aAtlasRow picks the row per instance
+    const atlasRows = (o.instanceAtlasRows | 0) > 1 ? (o.instanceAtlasRows | 0) : 0;
+    const atlasInset = atlasRows ? (0.5 / Math.max(1, o.atlasRowTexels || 256)) : 0;
     const envReflect = typeof o.envReflect === 'number' ? o.envReflect : 0.0;
     const useWetResponsive = Boolean(o.wetResponsive);
     const wetWeight = useWetResponsive ? 1.0 : 0.0;
@@ -1537,6 +1542,7 @@ import { clamp255, hash2, tileNoise2D, hypot2 } from '../shared/math.js';
     const _psxProgKey = 'psx'
       + (useInstFade ? 'F' : '')
       + (useInstFaceUv ? 'U' : '')
+      + (atlasRows ? ('A' + atlasRows) : '')
       + (useFacadeHash ? (useBldgSeed ? 'HB' : 'H') : '')
       + (useMacroNoise ? 'M' : '');
     mat.customProgramCacheKey = function () {
@@ -1562,19 +1568,20 @@ import { clamp255, hash2, tileNoise2D, hypot2 } from '../shared/math.js';
       const vertHeader = 'uniform vec2 uPsxSnap;\nuniform vec3 uSunDir;\nvarying float vPsxViewZ;\nvarying vec3 vPsxWorldPos;\nvarying vec3 vPsxWorldNormal;\n'
         + (useInstFade ? 'attribute float aFade;\nvarying float vInstFade;\n' : '')
         + (useInstFaceUv ? 'attribute vec2 aFaceUv;\n' : '')
+        + (atlasRows ? 'attribute float aAtlasRow;\n' : '')
         + (useFacadeHash ? '#ifdef USE_BLDG_SEED\nattribute float aBldgSeed;\nvarying float vPsxBldgSeed;\n#endif\n' : '');
       shader.vertexShader = vertHeader + shader.vertexShader;
 
-      if (useInstFaceUv) {
+      if (useInstFaceUv || atlasRows) {
+        const inset = atlasInset.toFixed(6);
         shader.vertexShader = patchShader(
           shader.vertexShader,
           RE_UV_VERTEX,
           [
             '#include <uv_vertex>',
             '#ifdef USE_UV',
-            '  if (uv.x < 0.25 && uv.y > 0.75) {',
-            '    vUv += aFaceUv;',
-            '  }',
+            useInstFaceUv ? '  if (uv.x < 0.25 && uv.y > 0.75) {\n    vUv += aFaceUv;\n  }' : '',
+            atlasRows ? ('  vUv.y = (clamp(vUv.y, ' + inset + ', 1.0 - ' + inset + ') + aAtlasRow) * ' + (1 / atlasRows).toFixed(6) + ';') : '',
             '#endif'
           ].join('\n'),
           'vert:uv_vertex'

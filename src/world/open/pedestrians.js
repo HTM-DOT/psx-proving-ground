@@ -3,7 +3,7 @@ import { registry } from '../../registry.js';
 import {
   PARTS, SHADOW_PART_INDEX, VARIANT_COUNT, FACE_EXPR, FACE_UV_OFFSETS,
   TORSO_HALF_W, SHOULDER_OVERLAP_RATIO,
-  partGeometry, poseParts, lookFor, getCharacterTexture,
+  partGeometry, poseParts, lookFor, getCharacterTexture, getCharacterAtlasStack,
 } from '../../game/character.js';
 import {
   walkRoute, routeAt, residentsNear, daySchedule, stateAt, obstacleGrid,
@@ -3710,12 +3710,17 @@ export function createPedestrians(region, scene, opts = {}) {
   const lod1VarCounts = [0, 0, 0, 0];
   const propCounts = [0, 0, 0, 0, 0];
 
-  function makeInstancedPart(geoKey, mat, name, castShadow, hasFaceUv, capacity = MAX_DRAWN) {
+  function makeInstancedPart(geoKey, mat, name, castShadow, hasFaceUv, capacity = MAX_DRAWN, atlasRow = false) {
     const geo = partGeometry(geoKey).clone();
     const fadeArr = new Float32Array(capacity);
     fadeArr.fill(1);
     const fadeAttr = new THREE.InstancedBufferAttribute(fadeArr, 1);
     geo.setAttribute('aFade', fadeAttr);
+    let rowAttr = null;
+    if (atlasRow) {
+      rowAttr = new THREE.InstancedBufferAttribute(new Float32Array(capacity), 1);
+      geo.setAttribute('aAtlasRow', rowAttr);
+    }
     let faceAttr = null;
     if (hasFaceUv) {
       const faceArr = new Float32Array(capacity * 2);
@@ -3731,6 +3736,7 @@ export function createPedestrians(region, scene, opts = {}) {
     m.name = name;
     m.userData.fadeAttr = fadeAttr;
     m.userData.faceAttr = faceAttr;
+    m.userData.rowAttr = rowAttr;
     scene.add(m);
     return m;
   }
@@ -3740,6 +3746,8 @@ export function createPedestrians(region, scene, opts = {}) {
     const makeM = (o) => {
       if (P && P.makePSXMaterial) return P.makePSXMaterial(o);
       const { instanceFade, instanceFaceUv, ...rest } = o;
+      delete rest.instanceAtlasRows;
+      delete rest.atlasRowTexels;
       return new THREE.MeshLambertMaterial(rest);
     };
     bodyMats = [];
@@ -3749,6 +3757,11 @@ export function createPedestrians(region, scene, opts = {}) {
       bodyMats.push(makeM(atlas ? { vertexColors: true, map: atlas, instanceFade: true } : { vertexColors: true, instanceFade: true }));
       headMats.push(makeM(atlas ? { vertexColors: true, map: atlas, instanceFade: true, instanceFaceUv: true } : { vertexColors: true, instanceFade: true, instanceFaceUv: true }));
     }
+    // R10: one draw per body part for every outfit variant, via a stacked atlas and a per-instance row
+    const stack = getCharacterAtlasStack();
+    const stackRows = { instanceAtlasRows: VARIANT_COUNT, atlasRowTexels: stack ? stack.image.height / VARIANT_COUNT : 256 };
+    const bodyStackMat = makeM(Object.assign(stack ? { vertexColors: true, map: stack, instanceFade: true } : { vertexColors: true, instanceFade: true }, stackRows));
+    const headStackMat = makeM(Object.assign(stack ? { vertexColors: true, map: stack, instanceFade: true, instanceFaceUv: true } : { vertexColors: true, instanceFade: true, instanceFaceUv: true }, stackRows));
     shadowMat = makeM({ vertexColors: true, transparent: true, opacity: 0.56, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
     variantMeshes = VARIANT_PARTS.map(() => []);
     for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
@@ -3758,9 +3771,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const isPairedArm = pIdx === 4;
       const partLabel = isPairedArm ? 'armUpper' : part.name;
       const cap = isPairedArm ? MAX_DRAWN * 2 : MAX_DRAWN;
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        variantMeshes[vp].push(makeInstancedPart(part.geo, isHead ? headMats[v] : bodyMats[v], 'people-' + partLabel + '-v' + v, true, isHead, cap));
-      }
+      variantMeshes[vp].push(makeInstancedPart(part.geo, isHead ? headStackMat : bodyStackMat, 'people-' + partLabel, true, isHead, cap, true));
     }
     meshes = PARTS.map((part, idx) => {
       if (VARIANT_PART_SET.has(idx) || PAIRED_RIGHT_SET.has(idx)) return null;
@@ -3785,10 +3796,11 @@ export function createPedestrians(region, scene, opts = {}) {
     // A10 / P14: Per-variant LOD1 torso & head meshes keep glasses (v2), jackets (v1), and hoodies (v3) visible at 32-65 m
     lod1TorsoByVar = [];
     lod1HeadByVar = [];
-    for (let v = 0; v < VARIANT_COUNT; v++) {
-      lod1TorsoByVar.push(makeInstancedPart('lod1Torso', bodyMats[v], 'people-lod1-torso-v' + v, false, false));
-      lod1HeadByVar.push(makeInstancedPart('lod1Head', headMats[v], 'people-lod1-head-v' + v, false, true));
-    }
+    lod1TorsoByVar.push(makeInstancedPart('lod1Torso', bodyStackMat, 'people-lod1-torso', false, false, MAX_DRAWN, true));
+    lod1HeadByVar.push(makeInstancedPart('lod1Head', headStackMat, 'people-lod1-head', false, true, MAX_DRAWN, true));
+    // thermal vision tints these too
+    bodyMats.push(bodyStackMat);
+    headMats.push(headStackMat);
     lod1Meshes = [
       lod1TorsoByVar[0],
       makeInstancedPart('lod1Arm', bodyMats[1], 'people-lod1-arm', false, false, MAX_DRAWN * 2),
@@ -3886,15 +3898,17 @@ export function createPedestrians(region, scene, opts = {}) {
         _root.compose(_p, _q, _s.setScalar(visScale));
 
         const vId1 = a.look.variant != null ? a.look.variant : 0;
-        const vSlot = lod1VarCounts[vId1]++;
+        const vSlot = lod1VarCounts[0]++;
+        const atlasRow1 = VARIANT_COUNT - 1 - vId1;
         const wScale1 = a.look.widthScale || 1;
         const hScale1 = a.look.headScale || 1;
 
         // Torso scaled by widthScale using variant atlas (preserves jacket/hoodie/sweater)
         _lodLocal.makeScale(wScale1, 1, 1);
         _m.multiplyMatrices(_root, _lodLocal);
-        const tMesh1 = lod1TorsoByVar[vId1];
+        const tMesh1 = lod1TorsoByVar[0];
         tMesh1.setMatrixAt(vSlot, _m);
+        tMesh1.userData.rowAttr.setX(vSlot, atlasRow1);
         tMesh1.setColorAt(vSlot, _c.setHex(a.look.shirt));
         tMesh1.userData.fadeAttr.setX(vSlot, instFade);
 
@@ -3902,8 +3916,9 @@ export function createPedestrians(region, scene, opts = {}) {
         _q.identity();
         _lodLocal.compose(_p.set(0, 1.49, 0), _q, _s.set(hScale1, hScale1, hScale1));
         _m.multiplyMatrices(_root, _lodLocal);
-        const hMesh1 = lod1HeadByVar[vId1];
+        const hMesh1 = lod1HeadByVar[0];
         hMesh1.setMatrixAt(vSlot, _m);
+        hMesh1.userData.rowAttr.setX(vSlot, atlasRow1);
         hMesh1.setColorAt(vSlot, _c.setHex(a.look.skin));
         hMesh1.userData.fadeAttr.setX(vSlot, instFade);
         if (hMesh1.userData.faceAttr) hMesh1.userData.faceAttr.setXY(vSlot, 0, 0);
@@ -4061,16 +4076,19 @@ export function createPedestrians(region, scene, opts = {}) {
       _root.compose(_p, _q, _s.setScalar(visScale));
 
       const vId = a.look.variant != null ? a.look.variant : 0;
-      const vn = variantCounts[vId]++;
+      const vn = variantCounts[0]++;
+      const atlasRow = VARIANT_COUNT - 1 - vId;
       const uvOff = FACE_UV_OFFSETS[a.faceExpr] || FACE_UV_OFFSETS[0];
       for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
         const pIdx = VARIANT_PARTS[vp];
-        const vm = variantMeshes[vp][vId];
+        const vm = variantMeshes[vp][0];
         if (pIdx === 4) {
           const vn2 = vn * 2;
           const colHex = a.look[PARTS[4].tint];
           _m.multiplyMatrices(_root, local[4]);
           vm.setMatrixAt(vn2, _m);
+          vm.userData.rowAttr.setX(vn2, atlasRow);
+          vm.userData.rowAttr.setX(vn2 + 1, atlasRow);
           vm.setColorAt(vn2, _c.setHex(colHex));
           vm.userData.fadeAttr.setX(vn2, instFade);
           _m.multiplyMatrices(_root, local[6]);
@@ -4080,6 +4098,7 @@ export function createPedestrians(region, scene, opts = {}) {
         } else {
           _m.multiplyMatrices(_root, local[pIdx]);
           vm.setMatrixAt(vn, _m);
+          vm.userData.rowAttr.setX(vn, atlasRow);
           vm.setColorAt(vn, _c.setHex(a.look[PARTS[pIdx].tint]));
           vm.userData.fadeAttr.setX(vn, instFade);
           if (vm.userData.faceAttr) vm.userData.faceAttr.setXY(vn, uvOff[0], uvOff[1]);
@@ -4214,13 +4233,12 @@ export function createPedestrians(region, scene, opts = {}) {
         if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
         if (mesh.userData && mesh.userData.fadeAttr) mesh.userData.fadeAttr.needsUpdate = true;
         if (mesh.userData && mesh.userData.faceAttr) mesh.userData.faceAttr.needsUpdate = true;
+        if (mesh.userData && mesh.userData.rowAttr) mesh.userData.rowAttr.needsUpdate = true;
       }
     };
     for (let vp = 0; vp < VARIANT_PARTS.length; vp++) {
       const mult = VARIANT_PARTS[vp] === 4 ? 2 : 1;
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        syncInstanced(variantMeshes[vp][v], variantCounts[v] * mult);
-      }
+      syncInstanced(variantMeshes[vp][0], variantCounts[0] * mult);
     }
     for (let i = 0; i < meshes.length; i++) {
       const sm = meshes[i];
@@ -4235,10 +4253,8 @@ export function createPedestrians(region, scene, opts = {}) {
       }
     }
     if (lod1TorsoByVar && lod1HeadByVar) {
-      for (let v = 0; v < VARIANT_COUNT; v++) {
-        syncInstanced(lod1TorsoByVar[v], lod1VarCounts[v]);
-        syncInstanced(lod1HeadByVar[v], lod1VarCounts[v]);
-      }
+      syncInstanced(lod1TorsoByVar[0], lod1VarCounts[0]);
+      syncInstanced(lod1HeadByVar[0], lod1VarCounts[0]);
     }
     if (lod1Meshes) {
       syncInstanced(lod1Meshes[1], lod1Count * 2);

@@ -274,6 +274,31 @@ export function getCharacterTexture(variant = 0) {
   return t;
 }
 
+let cachedStack = null;
+/**
+ * R10: every variant atlas stacked top to bottom in one texture (variant 0 on top), so crowds can draw all
+ * variants of a body part in a single instanced draw. With flipY, variant v sits in uv rows [(N-1-v)/N, (N-v)/N].
+ */
+export function getCharacterAtlasStack() {
+  if (cachedStack || typeof document === 'undefined') return cachedStack;
+  const first = paintCharacterTexture(256, 0);
+  const c = document.createElement('canvas');
+  c.width = first.w; c.height = first.h * VARIANT_COUNT;
+  const ctx = c.getContext('2d');
+  for (let v = 0; v < VARIANT_COUNT; v++) {
+    const img = v === 0 ? first : paintCharacterTexture(256, v);
+    ctx.putImageData(new ImageData(img.data, img.w, img.h), 0, v * first.h);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = THREE.NearestFilter;
+  t.minFilter = THREE.NearestFilter;
+  t.generateMipmaps = false;
+  t.wrapS = THREE.ClampToEdgeWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  cachedStack = t;
+  return t;
+}
+
 // ---- UV-mapped tapered & rounded 6/8-sided PSX limb/body primitives -------------------------
 
 function faceUV(B, p0, p1, p2, p3, f, col, u0, v0, u1, v1) {

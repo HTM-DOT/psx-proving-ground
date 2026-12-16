@@ -4921,6 +4921,12 @@ import './game/survival_and_photomode.js';
         const fz = onFoot.state.active ? onFoot.state.pos.z : (playerSim ? playerSim.pos.z : pipe.camera.position.z);
         pipe.updateSunShadow(fx, fy, fz);
       }
+      // R10: engine bay under a shut hood and underbody seen from above are not drawn
+      if (playerVis && playerVis.cullHiddenInternals) playerVis.cullHiddenInternals(pipe.camera.position);
+      for (let i = 0; i < aiSims.length; i++) {
+        const v = aiSims[i] && aiSims[i].visuals;
+        if (v && v.cullHiddenInternals) v.cullHiddenInternals(pipe.camera.position);
+      }
       pipe.renderer.render(pipe.scene, pipe.camera);
       _lastFrameWorkMs = performance.now() - _frameStartMs;
     }

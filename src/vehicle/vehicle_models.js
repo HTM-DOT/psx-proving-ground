@@ -3155,6 +3155,7 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
 
     function splitVehicleHalf() {
       if (isSplitHalf) return null;
+      _cullRestore();
       isSplitHalf = true;
 
       if (typeof root.updateMatrixWorld === 'function') {
@@ -4155,6 +4156,7 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
     let rearAxleDetachedVisual = false;
     function ejectEngine() {
       if (engineEjectedVisual || !engineGroup) return null;
+      _cullRestore();
       engineEjectedVisual = true;
       if (typeof root.updateMatrixWorld === 'function') root.updateMatrixWorld(true);
       engineGroup.visible = false;
@@ -4179,6 +4181,7 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
 
     function detachRearAxle() {
       if (rearAxleDetachedVisual || !diffGroup) return null;
+      _cullRestore();
       rearAxleDetachedVisual = true;
       if (typeof root.updateMatrixWorld === 'function') root.updateMatrixWorld(true);
       diffGroup.visible = false;
@@ -4341,6 +4344,61 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
         if (sv.brakeDisc) sv.brakeDisc.visible = showDetail;
         if (sv.caliper) sv.caliper.visible = showDetail;
       }
+    }
+
+    // --- R10: skip drawing parts that nothing can show (engine bay under an intact hood, underbody from above) ---
+    // Uses layer 0 on each mesh instead of .visible, because damage code reads .visible to decide what to clone.
+    let _cullLists = null;
+    const _cullState = { bay: true, under: true };
+    const _cullCam = new THREE.Vector3();
+    const _cullInv = new THREE.Matrix4();
+    function _cullCollect(groups) {
+      const out = [];
+      for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        if (!g) continue;
+        g.traverse(function (o) { if ((o.isMesh || o.isLine) && (o.layers.mask & 1) !== 0) out.push(o); });
+      }
+      return out;
+    }
+    function _cullShow(list, show) {
+      for (let i = 0; i < list.length; i++) { if (show) list[i].layers.enable(0); else list[i].layers.disable(0); }
+    }
+    function _cullApply(bay, under) {
+      if (!_cullLists) {
+        if (bay && under) return;
+        _cullLists = {
+          bay: _cullCollect([engineGroup, headGroup, pulleyGroup, radiatorGroup]),
+          under: _cullCollect([frameGroup, driveshaftGroup, diffGroup, fuelTankGroup].concat(
+            suspensionVisuals.reduce(function (acc, sv) { return sv ? acc.concat([sv.armGroup, sv.springMesh, sv.shockMesh]) : acc; }, []))),
+        };
+      }
+      if (bay !== _cullState.bay) { _cullState.bay = bay; _cullShow(_cullLists.bay, bay); }
+      if (under !== _cullState.under) { _cullState.under = under; _cullShow(_cullLists.under, under); }
+    }
+    // Before anything clones these parts (crash debris, split car), put them back on the main layer.
+    function _cullRestore() { _cullApply(true, true); }
+    function _panelOpen(id) {
+      const p = panels.get(id);
+      if (!p) return false;
+      if (p.detached || !p.mesh.visible) return true;
+      return Math.abs(p.mesh.rotation.x - p.originalRotation.x) > 0.01 ||
+        Math.abs(p.mesh.rotation.y - p.originalRotation.y) > 0.01 ||
+        Math.abs(p.mesh.rotation.z - p.originalRotation.z) > 0.01;
+    }
+    /**
+     * Hide the engine bay while the hood and front fenders are shut, and the underbody while the camera is above
+     * the sills. Anything unusual (x-ray, thermal, split or bent chassis, lower LOD) shows everything as before.
+     * @param {{x:number,y:number,z:number}|null} camWorld
+     */
+    function cullHiddenInternals(camWorld) {
+      if (!camWorld || _lodLevel !== 'high' || xrayEnabled || thermalVision || isSplitHalf ||
+        Math.abs(chassisBendVisual) > 0.01) { _cullApply(true, true); return; }
+      const bay = _panelOpen('hood') || _panelOpen('fenderFL') || _panelOpen('fenderFR') || _panelOpen('grille');
+      _cullInv.copy(chassisGroup.matrixWorld).invert();
+      _cullCam.set(camWorld.x, camWorld.y, camWorld.z).applyMatrix4(_cullInv);
+      const under = bay || _cullCam.y < ySill + 0.3 || rearAxleDetachedVisual;
+      _cullApply(bay, under);
     }
 
     // --- R7: far LOD (baked body + wheels, 2 draws) ---
@@ -4541,6 +4599,7 @@ import { clamp, lerp, hypot2 } from '../shared/math.js';
       chassisGroup: chassisGroup,
       setCastShadow: setCastShadow,
       setLodLevel: setLodLevel,
+      cullHiddenInternals: cullHiddenInternals,
       getLodLevel: function () { return _lodLevel; },
       spec: spec,
       panels: panels,
