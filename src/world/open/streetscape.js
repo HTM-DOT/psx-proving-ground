@@ -1,5 +1,6 @@
 import { makeRng, hash2i } from './rng.js';
 import { roadIndex, clearOfRoads } from './lots.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Street level of the open world, as plain data (no THREE): sidewalks with curbs, crossings,
 // what each building is for and where its door is, and the street furniture around them.
@@ -18,7 +19,7 @@ export function sidewalkWidth(e, settlements) {
   const metro = settlements.find((s) => s.kind === 'metro');
   const a = e.pts[0], b = e.pts[e.pts.length - 1];
   const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
-  return metro && Math.hypot(mx - metro.x, mz - metro.z) < 1050 ? 3.0 : 2.0;
+  return metro && hypot2(mx - metro.x, mz - metro.z) < 1050 ? 3.0 : 2.0;
 }
 
 const cross = (ux, uz, vx, vz) => ux * vz - uz * vx;
@@ -26,14 +27,19 @@ const hash01 = (a, b, s) => hash2i(Math.round(a * 10), Math.round(b * 10), s) / 
 
 // ---- signalized junctions & deterministic traffic light cycle ----------------------------------
 
-const SIGNAL_CYCLE = 14; // 6s NS green, 1s NS yellow, 6s EW green, 1s EW yellow
+// A real city cycle: 12 s green, 3 s yellow and 1 s all-red per direction. The old 14 s cycle
+// (6 s green) left a wide avenue's crosswalk red for cars only 7 s, too short to ever walk across.
+export const SIGNAL_CYCLE = 32;
+/** Centre of a curb-parked car, measured in from the road edge (at most 5 cm further in). */
+export const PARKED_FROM_CURB = 1.15;
+const SIG_GREEN = 12, SIG_YELLOW = 3, SIG_HALF = 16;
 
 /** True if node `nodeId` is a signalized urban avenue junction (degree >= 4, meets an avenue). */
 export function isSignalizedNode(nodeId, roads) {
   const n = roads && roads.nodes ? roads.nodes[nodeId] : null;
   if (!n) return false;
   const metro = (roads.settlements || []).find((s) => s.kind === 'metro');
-  if (metro && Math.hypot(n.x - metro.x, n.z - metro.z) >= 1350) return false;
+  if (metro && hypot2(n.x - metro.x, n.z - metro.z) >= 1350) return false;
   let deg = 0, hasAvenue = false;
   for (const e of roads.edges) {
     if (e.kind === 'dirt') continue;
@@ -51,10 +57,22 @@ export function isSignalizedNode(nodeId, roads) {
  */
 export function signalPhase(nodeId, timeSec, dx, dz) {
   const ns = Math.abs(dz) >= Math.abs(dx);
+  const t = signalCycleTime(nodeId, timeSec);
+  const local = ns ? t : (t - SIG_HALF + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+  return local < SIG_GREEN ? 'green' : local < SIG_GREEN + SIG_YELLOW ? 'yellow' : 'red';
+}
+
+function signalCycleTime(nodeId, timeSec) {
   const offset = ((nodeId * 3.7) % SIGNAL_CYCLE + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  const t = (((timeSec + offset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
-  if (ns) return t < 6 ? 'green' : t < 7 ? 'yellow' : 'red';
-  return t >= 7 && t < 13 ? 'green' : t >= 13 ? 'yellow' : 'red';
+  return (((timeSec + offset) % SIGNAL_CYCLE) + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+}
+
+/** Seconds of red left for traffic approaching along (dx, dz); 0 while it is green or yellow. */
+export function remainingRedSec(nodeId, timeSec, dx, dz) {
+  const ns = Math.abs(dz) >= Math.abs(dx);
+  const t = signalCycleTime(nodeId, timeSec);
+  const local = ns ? t : (t - SIG_HALF + SIGNAL_CYCLE) % SIGNAL_CYCLE;
+  return local >= SIG_GREEN + SIG_YELLOW ? SIGNAL_CYCLE - local : 0;
 }
 
 // ---- sidewalk layout (roads only) -------------------------------------------------------------
@@ -72,13 +90,13 @@ export function sidewalkLayout(roads) {
     for (const id of [e.a, e.b]) { if (!atNode.has(id)) atNode.set(id, []); atNode.get(id).push(e); }
     if (!isPedEdge(e)) continue;
     const cum = [0];
-    for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z));
+    for (let i = 1; i < e.pts.length; i++) cum.push(cum[i - 1] + hypot2(e.pts[i].x - e.pts[i - 1].x, e.pts[i].z - e.pts[i - 1].z));
     info.set(e.id, { e, hw: e.width / 2, sw: sidewalkWidth(e, roads.settlements), cum, len: cum[cum.length - 1], trim: { a: { 1: 0, '-1': 0 }, b: { 1: 0, '-1': 0 } }, corner: { a: { 1: 0, '-1': 0 }, b: { 1: 0, '-1': 0 } }, cross: { a: false, b: false } });
   }
   /** unit direction out of node `id` into edge e */
   function outDir(e, id) {
     const p = e.pts, [s, t] = e.a === id ? [p[0], p[1]] : [p[p.length - 1], p[p.length - 2]];
-    const l = Math.hypot(t.x - s.x, t.z - s.z) || 1;
+    const l = hypot2(t.x - s.x, t.z - s.z) || 1;
     return [(t.x - s.x) / l, (t.z - s.z) / l];
   }
   const prio = (e, o) => e.width > o.width || (e.width === o.width && e.id < o.id);
@@ -175,7 +193,7 @@ export function sidewalkLayout(roads) {
         const a2 = end2 === 'a' ? I2.trim.a[side2] : I2.len - I2.trim.b[side2];
         const qi1 = edgePoint(I1, a1, side1 * I1.hw), qo1 = edgePoint(I1, a1, side1 * (I1.hw + I1.sw));
         const qi2 = edgePoint(I2, a2, side2 * I2.hw), qo2 = edgePoint(I2, a2, side2 * (I2.hw + I2.sw));
-        const span = Math.hypot(qi2.x - qi1.x, qi2.z - qi1.z);
+        const span = hypot2(qi2.x - qi1.x, qi2.z - qi1.z);
         if (span < 0.08 || span > 44) continue;
         const n1x = -t1z * side1, n1z = t1x * side1;
         const n2x = -t2z * side2, n2z = t2x * side2;
@@ -208,7 +226,7 @@ export function sidewalkLayout(roads) {
         n.x + n2x * (I2.hw + I2.sw), n.z + n2z * (I2.hw + I2.sw), d2.dx, d2.dz
       );
       if (!pIn || !pOut) continue;
-      if (Math.hypot(pIn.x - n.x, pIn.z - n.z) > 36 || Math.hypot(pOut.x - n.x, pOut.z - n.z) > 44) continue;
+      if (hypot2(pIn.x - n.x, pIn.z - n.z) > 36 || hypot2(pOut.x - n.x, pOut.z - n.z) > 44) continue;
 
       const a1 = end1 === 'a' ? I1.trim.a[s1] : I1.len - I1.trim.b[s1];
       const a2 = end2 === 'a' ? I2.trim.a[s2] : I2.len - I2.trim.b[s2];
@@ -465,7 +483,7 @@ export function streetscape(region) {
   function free(x, z, r) {
     for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
       const list = occ.get((Math.floor(x / 4) + i) + ',' + (Math.floor(z / 4) + j));
-      if (list) for (const o of list) if (Math.hypot(o.x - x, o.z - z) < o.r + r) return false;
+      if (list) for (const o of list) if (hypot2(o.x - x, o.z - z) < o.r + r) return false;
     }
     return true;
   }
@@ -475,7 +493,7 @@ export function streetscape(region) {
   const bgrid = new Map();
   for (const key of lots.keys()) {
     for (const b of lots.get(...key.split(',').map(Number)).buildings) {
-      const r = Math.hypot(b.hx, b.hz);
+      const r = hypot2(b.hx, b.hz);
       for (let i = Math.floor((b.x - r) / 32); i <= Math.floor((b.x + r) / 32); i++) for (let j = Math.floor((b.z - r) / 32); j <= Math.floor((b.z + r) / 32); j++) {
         const k = i + ',' + j; if (!bgrid.has(k)) bgrid.set(k, []); bgrid.get(k).push(b);
       }
@@ -564,7 +582,7 @@ export function streetscape(region) {
           const a = I.e.pts[i - 1], p = I.e.pts[i];
           const dx = p.x - a.x, dz = p.z - a.z, l2 = dx * dx + dz * dz || 1;
           const t = Math.max(0, Math.min(1, ((d.x - a.x) * dx + (d.z - a.z) * dz) / l2));
-          const px = a.x + dx * t, pz = a.z + dz * t, dd = Math.hypot(px - d.x, pz - d.z);
+          const px = a.x + dx * t, pz = a.z + dz * t, dd = hypot2(px - d.x, pz - d.z);
           if (dd < bd) { bd = dd; best = I.cum[i - 1] + t * Math.sqrt(l2); }
         }
         d.a = best;
@@ -584,7 +602,7 @@ export function streetscape(region) {
     const sz = PROP_SIZE[kind] || { r: 0.4 };
     const p = { kind, x, z, yaw, ...extra };
     bucket(x, z).props.push(p);
-    take(x, z, sz.r != null ? sz.r : Math.hypot(sz.hx, sz.hz) * 0.8);
+    take(x, z, sz.r != null ? sz.r : hypot2(sz.hx, sz.hz) * 0.8);
     return p;
   }
   const tryPut = (kind, x, z, yaw, r, extra) => {
@@ -603,7 +621,7 @@ export function streetscape(region) {
   for (const [id, list] of L.atNode) {
     const n = roads.nodes[id];
     if (!n || list.length < 4) continue;
-    if (Math.hypot(n.x - metro.x, n.z - metro.z) >= 1350) continue;
+    if (hypot2(n.x - metro.x, n.z - metro.z) >= 1350) continue;
     if (!list.some((o) => o.kind === 'avenue')) continue;
     signalNodes.add(id);
     const cList = L.corners.get(id) || [];
@@ -625,7 +643,7 @@ export function streetscape(region) {
     const e = I.e;
     const rng = makeRng((seed ^ Math.imul(e.id + 1, 0x9e3779b1)) >>> 0);
     const downtown = I.sw >= 3;
-    const r0 = Math.hypot(e.pts[0].x - metro.x, e.pts[0].z - metro.z);
+    const r0 = hypot2(e.pts[0].x - metro.x, e.pts[0].z - metro.z);
     const inCity = r0 < 1450;
     const avenue = e.kind === 'avenue';
     for (const s of [1, -1]) {
@@ -713,13 +731,13 @@ export function streetscape(region) {
         // a phone booth now and then; a bike rack
         if (rng() < 0.22) { const a = a0 + 10 + rng() * (a1 - a0 - 20); const p = P(a, front - 0.15); tryPut('phone', p.x, p.z, yRoad, 0.7); }
         if (rng() < 0.3) { const a = a0 + 10 + rng() * (a1 - a0 - 20); const p = P(a, curb + 0.2); tryPut('bikeRack', p.x, p.z, along, 1.0, { v: Math.floor(rng() * 4) }); }
-        // parked cars along avenue curbs (6.65 m from centre on 16 m avenues -> clear of traffic lanes)
+        // parked cars hug avenue curbs (6.8-6.85 m from centre on 16 m avenues -> clear of traffic lanes)
         if (avenue) {
           let run = rng() < 0.5;
           for (let a = a0 + 8; a < a1 - 8; a += 6.4) {
             if (rng() < 0.18) run = !run;
             if (!run || Math.abs(a - busA) < 9) continue;
-            const p = P(a + (rng() - 0.5) * 0.6, I.hw - 1.35 + rng() * 0.1);
+            const p = P(a + (rng() - 0.5) * 0.6, I.hw - PARKED_FROM_CURB - rng() * 0.05);
             if (!free(p.x, p.z, 1.8) || hitsBuilding(p.x, p.z, 0.95)) continue;
             const yaw = Math.atan2(-p.tx * s, -p.tz * s) + (rng() - 0.5) * 0.05; // facing its lane's travel
             bucket(p.x, p.z).parked.push({ x: p.x, z: p.z, yaw, shape: rng() < 0.72 ? 0 : rng() < 0.6 ? 1 : 2, color: Math.floor(rng() * 1e9) });

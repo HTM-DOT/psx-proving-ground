@@ -8,6 +8,7 @@ import { junctionTrimRadius, dirtRoadWeightAt } from './roads.js';
 import { isEnterableBuilding, getDoorOpeningSpec } from './lots.js';
 import { doorAtlasUV } from './materials.js';
 import { streetscape } from './streetscape.js';
+import { hypot2 } from '../../shared/math.js';
 
 const BAYER_FALLBACK_GLSL = 'float psxBayer4x4(vec2 p){vec2 c=floor(mod(p,4.0));vec2 b0=mod(c,2.0);vec2 b1=floor(c*0.5);return (abs(b0.x-b0.y)*8.0+b0.y*4.0+abs(b1.x-b1.y)*2.0+b1.y)/16.0;}';
 const NOOP_RENDER = function () {};
@@ -214,7 +215,7 @@ function terrainBiomeWeights(region, x, z) {
   const settlements = region.roads.settlements;
   for (let i = 0; i < settlements.length; i++) {
     const s = settlements[i];
-    const d = Math.hypot(x - s.x, z - s.z) + macro;
+    const d = hypot2(x - s.x, z - s.z) + macro;
     if (s.kind === 'metro') {
       wUrban = Math.max(wUrban, 1 - smooth01(980, 1080, d));
       const inSub = smooth01(980, 1080, d) * (1 - smooth01(s.radius - 70, s.radius + 70, d));
@@ -270,7 +271,7 @@ function terrainColor(region, fields, x, z) {
   for (let i = 0; i < settlements.length; i++) {
     const s = settlements[i];
     if (s.kind === 'metro') {
-      const d = Math.hypot(x - s.x, z - s.z);
+      const d = hypot2(x - s.x, z - s.z);
       if (d < 1030) {
         const g = 0.36 + 0.06 * n;
         _colOut[0] = g; _colOut[1] = g; _colOut[2] = g * 1.02;
@@ -282,11 +283,11 @@ function terrainColor(region, fields, x, z) {
         _colOut[0] = 0.27 * lawn; _colOut[1] = 0.47 * lawn; _colOut[2] = 0.21 * lawn;
         return _colOut;
       }
-    } else if ((s.kind === 'port' || s.kind === 'industry') && Math.hypot(x - s.x, z - s.z) < s.radius) {
+    } else if ((s.kind === 'port' || s.kind === 'industry') && hypot2(x - s.x, z - s.z) < s.radius) {
       const g = 0.36 + 0.06 * n;
       _colOut[0] = g; _colOut[1] = g; _colOut[2] = g * 1.02;
       return _colOut;
-    } else if (s.kind === 'village' && Math.hypot(x - s.x, z - s.z) < s.radius) {
+    } else if (s.kind === 'village' && hypot2(x - s.x, z - s.z) < s.radius) {
       const lawn = 0.90 + 0.16 * n;
       _colOut[0] = 0.29 * lawn; _colOut[1] = 0.48 * lawn; _colOut[2] = 0.22 * lawn;
       return _colOut;
@@ -454,7 +455,7 @@ function getRoadMeshCache(roads) {
       if (p.z < minZ) minZ = p.z;
       if (p.z > maxZ) maxZ = p.z;
       const a = pts[i > 0 ? i - 1 : 0], b = pts[i < plen - 1 ? i + 1 : plen - 1];
-      const dx = b.x - a.x, dz = b.z - a.z, l = Math.hypot(dx, dz) || 1;
+      const dx = b.x - a.x, dz = b.z - a.z, l = hypot2(dx, dz) || 1;
       nrmX[i] = -dz / l;
       nrmZ[i] = dx / l;
     }
@@ -525,14 +526,14 @@ function buildRoads(region, cx, cz, lod, mats, group) {
         : paved;
       const layerLift = ROAD_LAYER_LIFT[e.kind] != null ? ROAD_LAYER_LIFT[e.kind] : ROAD_LIFT;
       let totalLen = 0;
-      for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+      for (let i = 1; i < pts.length; i++) totalLen += hypot2(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
       const degA = cache.deg.get(e.a) || 0, degB = cache.deg.get(e.b) || 0;
       const trimA = (e.kind !== 'dirt' && degA >= 3) ? Math.min(totalLen * 0.45, junctionTrimRadius(cache.wid.get(e.a), e.width)) : 0;
       const trimB = (e.kind !== 'dirt' && degB >= 3) ? Math.min(totalLen * 0.45, junctionTrimRadius(cache.wid.get(e.b), e.width)) : 0;
       let dist = 0;
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i];
-        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const len = hypot2(b.x - a.x, b.z - a.z);
         const segStart = dist, segEnd = dist + len;
         dist = segEnd;
         if (!inChunk((a.x + b.x) / 2, (a.z + b.z) / 2, cx, cz) || len < 0.01) continue;
@@ -547,7 +548,7 @@ function buildRoads(region, cx, cz, lod, mats, group) {
           const t = tStart + (tEnd - tStart) * (r / rows);
           const x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
           let nx = nrmX[i - 1] + (nrmX[i] - nrmX[i - 1]) * t, nz = nrmZ[i - 1] + (nrmZ[i] - nrmZ[i - 1]) * t;
-          const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
+          const nl = hypot2(nx, nz) || 1; nx /= nl; nz /= nl;
           const v = (segStart + len * t) / (e.kind === 'dirt' ? 8 : e.width);
           const wu = e.kind === 'dirt' ? hw / 4 : 1;
           const lx = x + nx * hw, lz = z + nz * hw, rx = x - nx * hw, rz = z - nz * hw;
@@ -973,11 +974,11 @@ function buildStructures(region, cx, cz, lod, mats, group) {
     const doorSpec = carveFront ? getDoorOpeningSpec(b, doorRec ? doorRec.u : 0) : null;
     for (let q = 0; q < 4; q++) {
       const [ax, az] = corners[q], [bx, bz] = corners[(q + 1) % 4];
-      const faceLen = Math.hypot(bx - ax, bz - az) || 1;
+      const faceLen = hypot2(bx - ax, bz - az) || 1;
       const ur = Math.max(1, Math.round(faceLen / spec.bay)) * uvScale;
       const vr = vrWhole * uvScale;
       const nx = (ax + bx) / 2 - b.x, nz = (az + bz) / 2 - b.z;
-      const nLen = Math.hypot(nx, nz) || 1;
+      const nLen = hypot2(nx, nz) || 1;
       const isFrontFace = carveFront && ((nx / nLen) * frontNx + (nz / nLen) * frontNz > 0.72);
       if (isFrontFace && doorSpec) {
         // Split front facade around real walk-in doorway + transparent glass shopfront/house windows
@@ -1056,7 +1057,7 @@ function buildStructures(region, cx, cz, lod, mats, group) {
       const r0 = [b.x - rx, y1p + rise, b.z - rz], r1 = [b.x + rx, y1p + rise, b.z + rz];
       const R = B.shingles;
       const uRoof = (2 * (b.hx + 0.4)) / 3.0;
-      const vRoof = Math.hypot(b.hz + 0.4, rise) / 3.0;
+      const vRoof = hypot2(b.hz + 0.4, rise) / 3.0;
       for (const side of [1, -1]) {
         const e0 = R.v(b.x - rx + ox * side, y1p - 0.2, b.z - rz + oz * side, 0, 0, roofCol);
         const e1 = R.v(b.x + rx + ox * side, y1p - 0.2, b.z + rz + oz * side, uRoof, 0, roofCol);
