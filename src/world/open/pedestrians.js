@@ -88,6 +88,10 @@ const BARKS = {
   jacked_angry: ['Hey! That is my car!', 'Get out of my car, thief!', 'You picked the wrong car, pal!'],
   jacked_scared: ['My car! He took my car!', 'Police! Car thief!', 'Somebody stop him!'],
   officer: ['Police! Stop right there!', 'Freeze!', 'On the ground, now!', 'Hands where I can see them!'],
+  robbed: ['Stop, thief!', 'My bag! He took my bag!', 'Help! Thief!'],
+  thief: ['Outta my way!', 'Move, move!', 'Nobody saw nothing!'],
+  arrest: ['Freeze! Police!', 'Hands on your head!', 'You are under arrest!'],
+  thanks: ['Thanks, man!', 'Thank you so much!', 'My bag! Thank you!'],
 };
 
 // Officers who get out of a cruiser to chase a suspect on foot
@@ -632,6 +636,10 @@ export function createPedestrians(region, scene, opts = {}) {
     else if (kind === 'jacked_angry') { pool = BARKS.jacked_angry; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
     else if (kind === 'jacked_scared') { pool = BARKS.jacked_scared; bubbleCat = 'flee'; bubbleMood = 'panic'; }
     else if (kind === 'officer') { pool = BARKS.officer; bubbleCat = 'near_miss'; bubbleMood = 'panic'; }
+    else if (kind === 'robbed') { pool = BARKS.robbed; bubbleCat = 'robbed'; bubbleMood = 'panic'; }
+    else if (kind === 'thief') { pool = BARKS.thief; bubbleCat = 'thief'; bubbleMood = 'panic'; }
+    else if (kind === 'arrest') { pool = BARKS.arrest; bubbleCat = 'arrest'; bubbleMood = 'panic'; }
+    else if (kind === 'thanks') { pool = BARKS.thanks; bubbleCat = 'thanks'; bubbleMood = 'greeting'; }
     else if (kind === 'chat') { pool = BARKS.chat; bubbleCat = 'chat'; bubbleMood = 'chat'; }
     else if (kind === 'witness' || kind === 'crash') { pool = BARKS.witness; bubbleCat = 'crash'; bubbleMood = 'panic'; }
     else if (kind === 'call') { pool = BARKS.witness; bubbleCat = 'call'; bubbleMood = 'call'; }
@@ -882,6 +890,8 @@ export function createPedestrians(region, scene, opts = {}) {
       escT: 0, escX: 0, escZ: 0, escSrcX: NaN, escSrcZ: NaN,
       restLeft: false, gone: false, isDriver: false, jacked: false, carless: false, dazedT: 0,
       driverBangs: 0, punchCount: 0,
+      // street crime: 1 going for the victim, 2 running off with the bag, 3 stopped (caught or knocked down)
+      thiefPhase: 0, thiefT: 0, thiefVictim: null, thiefDirX: 0, thiefDirZ: 0, arrestT: 0, robbedBy: null, chaseTarget: null,
     };
     if (k === 0 || walked === Infinity) return null;
     const r = route(res, s, k);
@@ -2107,6 +2117,162 @@ export function createPedestrians(region, scene, opts = {}) {
     return _whiskOut;
   }
 
+
+  // ---- Street crime: a bag snatch on the pavement, GTA style --------------------------------------
+  const THIEF_RUN = 5.3; // a little faster than an officer at first: the player can still catch them
+  const THIEF_TIRED = 4.1; // after a few seconds the thief tires and a running officer closes in
+  let crimeT = 50, footCopCd = 0;
+
+  function moveOnFoot(a, ux, uz, speed, dt, cars) {
+    const wh = whiskerAvoid(a, ux, uz, cars);
+    const step = speed * dt;
+    const c = constrainShoreline(a, a.x, a.z, a.x + wh[0] * step, a.z + wh[1] * step, wh[0], wh[1], step);
+    a.x = c.x; a.z = c.z;
+    let dy = Math.atan2(-wh[0], -wh[1]) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    a.yaw += dy * Math.min(1, dt * 10);
+    a.speed = speed;
+    a.phase += dt * (speed > 3 ? 9 : 5);
+    return wh;
+  }
+
+  function groundUnder(a) {
+    const gi = giLite(a.x, a.z);
+    a.gy = Math.max(WATER_DRY_FLOOR, gi.height); a.y = a.gy;
+    a.onRoad = gi.surface === 'asphalt';
+  }
+
+  /** The thief was stopped (knocked down by someone, or caught by an officer): the victim is grateful. */
+  function thiefStopped(a, byPlayer) {
+    const v = a.thiefVictim;
+    a.thiefPhase = 3; a.arrestT = 8;
+    if (v && !v.gone && v.down <= 0 && !isProneImmobile(v.state)) {
+      v.panic = 0; v.fleeT = 0; v.robbedBy = null;
+      v.headTargetYaw = 0; v.headHoldT = 2;
+      emitBark(v, 'thanks', true);
+    }
+    events.push({ type: 'thief_stopped', x: a.x, z: a.z, byPlayer: !!byPlayer, thiefId: a.res.id });
+  }
+
+  /** A foot patrol around the corner heard the shout: an officer runs in after the thief. */
+  function dispatchFootCop(thief) {
+    if (footCopCd > 0) return null;
+    // come from the side of the street the player is on, about 24 m from the thief
+    let dx = lastFocusX - thief.x, dz = lastFocusZ - thief.z, dl = hypot2(dx, dz);
+    if (dl < 1) { dx = 1; dz = 0; dl = 1; }
+    const ox = thief.x + (dx / dl) * 24, oz = thief.z + (dz / dl) * 24;
+    const cop = spawnOfficer(ox, oz, Math.atan2(dx, dz), 1, { yanked: false });
+    if (!cop) return null;
+    cop.carless = true;
+    cop.chaseTarget = thief;
+    cop.officerT = 30;
+    cop.fade = 0.3; cop.fadeDir = 1; cop.fadeDur = 0.5;
+    footCopCd = 25;
+    return cop;
+  }
+
+  /** Start a snatch near the player: someone walking 20-60 m away goes for the person next to them. */
+  function startStreetCrime(px, pz, camFx, camFz, force = false) {
+    let thief = null, victim = null, bestScore = -Infinity;
+    for (const a of live.values()) if (a.officer || a.thiefPhase === 1 || a.thiefPhase === 2) return null; // police busy, or one already on
+    for (const a of live.values()) {
+      if (a.gone || a.fade < 1 || a.mode !== 'walk' || a.state !== 'normal' || a.down > 0) continue;
+      if (a.officer || a.isDriver || a.thiefPhase || a.robbedBy || a.panic > 0 || a.fightT > 0 || a.confrontT > 0) continue;
+      const dx = a.x - px, dz = a.z - pz, d = hypot2(dx, dz);
+      if (d < 18 || d > 60) continue;
+      const inFront = d > 0.01 ? (dx * camFx + dz * camFz) / d : 0;
+      if (!force && inFront < 0.2) continue;
+      for (const b of live.values()) {
+        if (b === a || b.gone || b.fade < 1 || b.mode !== 'walk' || b.state !== 'normal' || b.down > 0) continue;
+        if (b.officer || b.isDriver || b.thiefPhase || b.robbedBy || b.panic > 0) continue;
+        const bd = hypot2(b.x - a.x, b.z - a.z);
+        if (bd < 3 || bd > 14) continue;
+        const score = inFront * 2 - Math.abs(d - 32) / 20 - bd / 14;
+        if (score > bestScore) { bestScore = score; thief = a; victim = b; }
+      }
+    }
+    if (!thief) return null;
+    breakSocial(thief); releaseSeat(thief);
+    thief.thiefPhase = 1; thief.thiefT = 8; thief.thiefVictim = victim;
+    thief.chatPartner = null; thief.pairPartner = null;
+    return thief;
+  }
+
+  /** One frame of a thief. Returns true when it handled the whole step. */
+  function stepThief(a, dt, walker, cars) {
+    const v = a.thiefVictim;
+    a.panic = 0; a.fleeT = 0; a.confrontT = 0; a.fightT = 0; a.grudgeT = 0; a.copCallT = 0; a.evadeT = 0;
+    a._threat.active = false; a.witnessState = '';
+    if (a.down > 0 || isProneImmobile(a.state) || a.hp <= 0) {
+      // knocked down mid-run: the bag goes back to its owner
+      if (a.thiefPhase !== 3) thiefStopped(a, true);
+      return false;
+    }
+    if (a.state !== 'normal') return false; // staggering from a punch: normal handling for now
+    if (a.fadeDir < 0) {
+      a.fade = Math.max(0, a.fade - dt / (a.fadeDur || DOOR_FADE_SEC));
+      a.speed = Math.max(0, a.speed - dt * 6);
+      if (a.fade <= 0) { breakSocial(a); releaseSeat(a); a.gone = true; }
+      settle(a);
+      return true;
+    }
+    if (a.thiefPhase === 3) {
+      // caught: stands still with the officer, then is led away
+      a.speed = Math.max(0, a.speed - dt * 8);
+      a.arrestT -= dt;
+      if (a.arrestT <= 0) { a.fadeDir = -1; a.fadeDur = 1.2; }
+      settle(a); groundUnder(a);
+      return true;
+    }
+    a.thiefT -= dt;
+    if (a.thiefPhase === 1) {
+      const ok = v && !v.gone && v.down <= 0 && !isProneImmobile(v.state) && v.fade > 0.5;
+      const dx = ok ? v.x - a.x : 0, dz = ok ? v.z - a.z : 0, d = hypot2(dx, dz);
+      if (!ok || a.thiefT <= 0) {
+        a.thiefPhase = 2; a.thiefT = 12;
+        const ax = walker ? a.x - walker.x : -Math.sin(a.yaw), az = walker ? a.z - walker.z : -Math.cos(a.yaw);
+        const al = hypot2(ax, az) || 1;
+        a.thiefDirX = ax / al; a.thiefDirZ = az / al;
+      } else if (d > 1.05) {
+        // closes in at a brisk walk, then a short dash for the last few metres
+        moveOnFoot(a, dx / d, dz / d, d > 5 ? 2.2 : THIEF_RUN, dt, cars);
+      } else {
+        // the snatch
+        v.robbedBy = a;
+        v.state = 'stagger'; v.staggerT = 0.6;
+        v.vx = (dx / (d || 1)) * 1.8; v.vz = (dz / (d || 1)) * 1.8;
+        v.chatPartner = null; v.pairPartner = null;
+        v.panic = Math.max(v.panic, 3); v.fleeX = a.x; v.fleeZ = a.z; v.fleeT = Math.max(v.fleeT, 2.5);
+        emitBark(v, 'robbed', true);
+        emitBark(a, 'thief', true);
+        // run on in the direction they came from the victim, away from the player when close
+        let rx = -dx / (d || 1), rz = -dz / (d || 1);
+        if (walker) {
+          const wx = a.x - walker.x, wz = a.z - walker.z, wl = hypot2(wx, wz) || 1;
+          if (wl < 25) { rx = rx * 0.5 + (wx / wl) * 0.5; rz = rz * 0.5 + (wz / wl) * 0.5; }
+        }
+        const rl = hypot2(rx, rz) || 1;
+        a.thiefDirX = rx / rl; a.thiefDirZ = rz / rl;
+        a.thiefPhase = 2; a.thiefT = 14;
+        emitPanicPulse(v.x, v.z, 0.45, 1, 3, 10);
+        events.push({ type: 'street_crime', x: v.x, z: v.z, thiefId: a.res.id, victimId: v.res.id });
+        dispatchFootCop(a);
+      }
+    } else if (a.thiefPhase === 2) {
+      // a sprinting thief tires: fast for the first 4 s, then slower than a running officer
+      const ran = 14 - a.thiefT;
+      const runV = ran < 4 ? THIEF_RUN : Math.max(THIEF_TIRED, THIEF_RUN - (ran - 4) * 0.4);
+      const wh = moveOnFoot(a, a.thiefDirX, a.thiefDirZ, runV, dt, cars);
+      // keep heading where the whiskers found a way through, so they round corners instead of stopping
+      a.thiefDirX = a.thiefDirX * 0.9 + wh[0] * 0.1; a.thiefDirZ = a.thiefDirZ * 0.9 + wh[1] * 0.1;
+      const l = hypot2(a.thiefDirX, a.thiefDirZ) || 1; a.thiefDirX /= l; a.thiefDirZ /= l;
+      const far = walker ? hypot2(a.x - walker.x, a.z - walker.z) > 80 : hypot2(a.x - lastFocusX, a.z - lastFocusZ) > 80;
+      if (a.thiefT <= 0 || far) { a.fadeDir = -1; a.fadeDur = 1.0; } // got away
+      if (a.barkCooldown <= 0 && walker && hypot2(a.x - walker.x, a.z - walker.z) < 8) emitBark(a, 'thief');
+    }
+    settle(a); groundUnder(a);
+    return true;
+  }
+
   function stepAgent(a, dt, minute, cars, walker, env) {
     const wasFleeing = a.fleeT > 0;
     const wasEvading = a.evadeT > 0;
@@ -2170,15 +2336,24 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     if (a.standBlend > 0) a.standBlend = Math.max(0, a.standBlend - dt / 0.45);
 
+    if (a.thiefPhase > 0 && stepThief(a, dt, walker, cars)) return;
+    // the bag came back or the thief was caught: the victim calms down
+    if (a.robbedBy && (a.robbedBy.gone || a.robbedBy.thiefPhase === 3)) a.robbedBy = null;
+
     // A police officer out of a cruiser runs the player down and makes the arrest; nothing else
     // (gunfire, a shove, a crowd panicking) makes them run away.
     if (a.officer && a.down <= 0 && !isProneImmobile(a.state) && a.fadeDir >= 0 && a.hp > 0) {
       if (a.fadeDir > 0) { a.fade = Math.min(1, a.fade + dt / (a.fadeDur || DOOR_FADE_SEC)); if (a.fade >= 1) a.fadeDir = 0; }
       a.panic = 0; a.fleeT = 0; a.confrontT = 0; a._threat.active = false; a.evadeT = 0;
       a.officerT -= dt;
-      a.officerLostT = walker ? 0 : a.officerLostT + dt;
-      const odx = walker ? walker.x - a.x : 0, odz = walker ? walker.z - a.z : 0, od = hypot2(odx, odz);
-      if (a.officerT <= 0 || a.officerLostT > 3 || (walker && od > 70)) {
+      // chasing a street thief instead of the player
+      const ct = a.chaseTarget;
+      if (ct && (ct.gone || ct.fadeDir < 0)) a.chaseTarget = null;
+      const tgt = a.chaseTarget || walker;
+      a.officerLostT = tgt ? 0 : a.officerLostT + dt;
+      const odx = tgt ? tgt.x - a.x : 0, odz = tgt ? tgt.z - a.z : 0, od = hypot2(odx, odz);
+      if (ct && !a.chaseTarget) { a.officerT = 0; a.carless = false; } // the thief got away: the officer leaves
+      if (a.officerT <= 0 || a.officerLostT > 3 || (tgt && od > 70)) {
         // gives up and goes back to the car (one whose cruiser was stolen stays on foot)
         a.officer = false;
         if (a.carless) return;
@@ -2187,7 +2362,22 @@ export function createPedestrians(region, scene, opts = {}) {
       }
       a.grabCd = Math.max(0, a.grabCd - dt);
       a.dazedT = Math.max(0, (a.dazedT || 0) - dt);
-      if (walker && od > 1e-3) {
+      if (a.chaseTarget && a.chaseTarget.thiefPhase === 3) {
+        // arrest made (or the thief is on the ground): stays with them a moment, then both are gone
+        a.speed = Math.max(0, a.speed - dt * 8);
+        if (od < 2.2 && a.grabCd <= 0) { a.grabCd = 99; emitBark(a, 'arrest', true); a.officerT = Math.min(a.officerT, 8); a.carless = false; }
+        else if (od >= 2.2) { const step = Math.min(od - 1.0, OFFICER_RUN * dt); a.x += (odx / od) * step; a.z += (odz / od) * step; a.speed = OFFICER_RUN; a.phase += dt * 9; }
+      } else if (a.chaseTarget && od > 1e-3) {
+        let dy = Math.atan2(-odx, -odz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        a.yaw += dy * Math.min(1, dt * 10);
+        const step = Math.min(Math.max(0, od - 0.8), OFFICER_RUN * dt);
+        const ux = odx / od, uz = odz / od;
+        const cRes = constrainShoreline(a, a.x, a.z, a.x + ux * step, a.z + uz * step, ux, uz, step);
+        a.x = cRes.x; a.z = cRes.z;
+        a.speed = OFFICER_RUN; a.phase += dt * 9;
+        if (a.barkCooldown <= 0 && od < 15) emitBark(a, 'arrest');
+        if (od <= 1.3) { thiefStopped(a.chaseTarget, false); a.grabCd = 0; }
+      } else if (walker && od > 1e-3) {
         let dy = Math.atan2(-odx, -odz) - a.yaw; dy = Math.atan2(Math.sin(dy), Math.cos(dy));
         a.yaw += dy * Math.min(1, dt * 10);
         a.headTargetYaw = 0; a.headHoldT = 0.3;
@@ -4429,7 +4619,7 @@ export function createPedestrians(region, scene, opts = {}) {
     return null;
   }
 
-  const _strikeOut = { hit: false, id: -1, x: 0, z: 0, officer: false, ko: false, killed: false, copSaw: false, witnesses: 0, fightsBack: false };
+  const _strikeOut = { hit: false, id: -1, x: 0, z: 0, officer: false, ko: false, killed: false, copSaw: false, witnesses: 0, fightsBack: false, thief: false };
   /**
    * The player throws a punch from (px, py, pz) facing yaw. Hits the closest person in front within
    * reach (or someone lying at their feet), and the people around react: most run, a passer-by
@@ -4437,7 +4627,7 @@ export function createPedestrians(region, scene, opts = {}) {
    */
   function strikeFromPlayer(px, py, pz, yaw, reach, damage, heavy) {
     const o = _strikeOut;
-    o.hit = false; o.id = -1; o.officer = false; o.ko = false; o.killed = false; o.copSaw = false; o.witnesses = 0; o.fightsBack = false;
+    o.hit = false; o.id = -1; o.officer = false; o.ko = false; o.killed = false; o.copSaw = false; o.witnesses = 0; o.fightsBack = false; o.thief = false;
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
     let best = null, bestScore = Infinity;
     for (const a of live.values()) {
@@ -4455,6 +4645,9 @@ export function createPedestrians(region, scene, opts = {}) {
     const r = applyMeleeHit(best, fx, fz, damage, heavy, px, pz);
     o.hit = true; o.id = best.res.id; o.x = best.x; o.z = best.z;
     o.officer = !!best.officer; o.ko = r.ko; o.killed = r.killed; o.fightsBack = best.fightT > 0;
+    // stopping a bag snatcher: nobody calls the police on the player for that
+    o.thief = best.thiefPhase > 0;
+    if (o.thief) { o.fightsBack = false; emitPanicPulse(best.x, best.z, 0.3, 1, 2.5, 6); return o; }
     // the street around it: an officer in view acts on it, most others back off or run
     for (const b of live.values()) {
       if (b === best || b.gone || b.down > 0 || isProneImmobile(b.state)) continue;
@@ -4520,6 +4713,13 @@ export function createPedestrians(region, scene, opts = {}) {
     endFightsNear,
     spawnOfficer,
     spawnDriver,
+    /** Start a bag snatch near (px, pz) now (tests and debugging); returns the thief or null. */
+    startStreetCrime: (px, pz, fx = 0, fz = 0) => startStreetCrime(px, pz, fx, fz, true),
+    /** Who is snatching right now (for the HUD and tests). */
+    getStreetCrime() {
+      for (const a of live.values()) if (a.thiefPhase > 0 && !a.gone) return { id: a.res.id, x: a.x, z: a.z, phase: a.thiefPhase, victimId: a.thiefVictim ? a.thiefVictim.res.id : -1 };
+      return null;
+    },
     update(px, pz, dt, minute, cars, walker, view, env) {
       simTime += dt;
       meleeCallCd = Math.max(0, meleeCallCd - dt);
@@ -4570,6 +4770,12 @@ export function createPedestrians(region, scene, opts = {}) {
       evalTimer -= dt;
       if (evalTimer <= 0 || !filled) { evaluate(px, pz, minute, view ? view.x : 0, view ? view.z : 0); evalTimer = 0.5; }
       else if (evalCursor >= 0) spawnSweep(px, pz, minute, view ? view.x : 0, view ? view.z : 0, SWEEP_MS);
+      footCopCd = Math.max(0, footCopCd - dt);
+      crimeT -= dt;
+      if (crimeT <= 0 && filled) {
+        // now and then someone on the pavement nearby snatches a bag
+        crimeT = startStreetCrime(px, pz, view ? view.x : 0, view ? view.z : 0) ? 80 + (frame % 50) : 12;
+      }
       activeList.length = 0;
       for (const a of live.values()) activeList.push(a);
       for (let i = 0; i < activeList.length; i++) {
@@ -4734,7 +4940,7 @@ export function createPedestrians(region, scene, opts = {}) {
           // debug view of the routine: what they are doing and where they are headed
           mode: a.mode, role: a.res && a.res.role, k: a.k, speed: a.speed, dist: a.dist, routeLen: a.route ? a.route.len : 0,
           stay: act ? act.stay : '', place: pl ? (pl.kind === 'door' ? 'door:' + ((pl.door && (pl.door.use === 'shop' ? (pl.door.shop && pl.door.shop.type) : pl.door.use)) || '?') : (pl.spot || pl.kind)) : '',
-          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state, hp: a.hp, down: a.down, fightT: a.fightT, confrontT: a.confrontT, shoveBackCd: a.shoveBackCd, staggerT: a.staggerT, copCallT: a.copCallT, personality: a.res.personality || null,
+          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state, hp: a.hp, down: a.down, fightT: a.fightT, confrontT: a.confrontT, shoveBackCd: a.shoveBackCd, staggerT: a.staggerT, copCallT: a.copCallT, thief: a.thiefPhase, chasing: a.chaseTarget ? a.chaseTarget.res.id : -1, robbed: !!a.robbedBy, personality: a.res.personality || null,
         });
       }
       return out;

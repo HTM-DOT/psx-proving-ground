@@ -240,6 +240,7 @@ import './game/survival_and_photomode.js';
     const setText = hudBridge.setText;
     const setDisplay = hudBridge.setDisplay;
     const showSubtitle = hudBridge.showSubtitle;
+    let streetCrimeCount = 0, thievesStopped = 0;
     function setDiegeticPrompt(worldX, worldY, worldZ, text, isClosed) {
       hudBridge.setDiegeticPrompt(worldX, worldY, worldZ, text, isClosed, pipe && pipe.camera);
     }
@@ -4172,6 +4173,17 @@ import './game/survival_and_photomode.js';
             if (onFoot.state.active && aiFleet && typeof aiFleet.arrest === 'function' && aiFleet.arrest()) handlePoliceDispatchEvent('busted');
             continue;
           }
+          // a bag snatch on the pavement nearby, and the end of it
+          if (ev.type === 'street_crime') {
+            streetCrimeCount++;
+            showSubtitle(t('subtitle', 'streetCrime', 'STOP, THIEF!'), 2.2, false);
+            continue;
+          }
+          if (ev.type === 'thief_stopped') {
+            if (ev.byPlayer) { thievesStopped++; showSubtitle(t('subtitle', 'thiefStoppedPlayer', 'YOU STOPPED THE THIEF'), 2.6, false); }
+            else showSubtitle(t('subtitle', 'thiefCaught', 'THE POLICE CAUGHT THE THIEF'), 2.4, false);
+            continue;
+          }
           if (ev.type === 'driver_bang') {
             if (!onFoot.state.active && playerSim) { camShake = Math.max(camShake, 0.08); if (audio && audio.playBodyImpact) audio.playBodyImpact(0.18); }
             continue;
@@ -4314,7 +4326,8 @@ import './game/survival_and_photomode.js';
             if (audio && audio.playBodyImpact) audio.playBodyImpact(swing.heavy ? 0.55 : 0.32);
             const where = { x: res.x, z: res.z };
             if (traffic && typeof traffic.notifyViolence === 'function') traffic.notifyViolence(res.x, res.z);
-            if (res.officer) escalateHeat(140, 'assault_officer', where);
+            if (res.thief) { if (res.killed) escalateIfWitnessedByPolice(240, 'assault'); }
+            else if (res.officer) escalateHeat(140, 'assault_officer', where);
             else if (res.copSaw) escalateHeat(res.killed ? 240 : res.ko ? 90 : 60, 'assault', where);
             else escalateIfWitnessedByPolice(res.killed ? 240 : res.ko ? 90 : 45, 'assault');
           }
@@ -5154,6 +5167,7 @@ import './game/survival_and_photomode.js';
       getPropsManager: function () { return propsManager; },
       getTraffic: function () { return { traffic: traffic, promoted: promoted }; },
       getCarjacks: function () { return { count: carjackCount, last: lastCarjack }; },
+      getStreetCrimes: function () { return { count: streetCrimeCount, stopped: thievesStopped }; },
       switchMap: switchMap,
       applyWeather: applyWeather,
       openGarageMenu: openGarageMenu,
