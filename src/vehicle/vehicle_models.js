@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp, lerp } from '../shared/math.js';
+import { clamp, lerp, hypot2 } from '../shared/math.js';
 
 /**
  * Detailed Sculpted PSX Vehicle Models, Internal Mechanicals & X-Ray Mode
@@ -899,7 +899,7 @@ import { clamp, lerp } from '../shared/math.js';
         // rounded-rectangle falloff, quantized to 4 steps for the PS1 look
         const dx = Math.max(0, Math.abs(x - 15.5) - 9) / 6.5;
         const dy = Math.max(0, Math.abs(y - 31.5) - 22) / 9.5;
-        const d = Math.min(1, Math.hypot(dx, dy));
+        const d = Math.min(1, hypot2(dx, dy));
         const a = Math.round((1 - d) * 4) / 4;
         img.data[(y * 32 + x) * 4 + 3] = Math.round(a * 255);
       }
@@ -995,6 +995,61 @@ import { clamp, lerp } from '../shared/math.js';
       STATIC_GEO_CACHE.set(cacheKey, geo);
     }
     return geo;
+  }
+
+  // R7: far-distance vehicle LOD. Beyond ~45 m a car is drawn as two baked meshes
+  // (body + wheels) sharing one vertex-coloured PSX material instead of ~40 draws.
+  let _farProxyMat = null;
+  function getFarProxyMaterial(makeMat) {
+    if (!_farProxyMat) {
+      _farProxyMat = makeMat({ color: 0xffffff, vertexColors: true });
+      _farProxyMat.userData = Object.assign({}, _farProxyMat.userData, { shared: true, skipThermal: true });
+    }
+    return _farProxyMat;
+  }
+  // At most one bake per ~frame across every vehicle, so a wave of cars crossing
+  // the threshold never spikes a single frame.
+  let _farBakeStamp = -1e9;
+  function takeFarBakeSlot() {
+    const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    if (now - _farBakeStamp < 12) return false;
+    _farBakeStamp = now;
+    return true;
+  }
+  const _farTmpM = new THREE.Matrix4();
+  const _farTmpInv = new THREE.Matrix4();
+  const _farTmpV = new THREE.Vector3();
+  const _farTmpN = new THREE.Vector3();
+  const _farTmpNM = new THREE.Matrix3();
+  const _farTmpC = new THREE.Color();
+  // Average colour of a material's texture (cached on the texture), so the
+  // vertex-coloured far proxy keeps the livery's overall tone.
+  const _farAvgCanvas = { c: null };
+  function farTextureAverage(tex) {
+    if (!tex || !tex.image) return null;
+    const ud = tex.userData || (tex.userData = {});
+    if (ud._farAvg !== undefined) return ud._farAvg;
+    ud._farAvg = null;
+    try {
+      const img = tex.image;
+      let c = _farAvgCanvas.c;
+      if (!c && typeof document !== 'undefined' && document.createElement) {
+        c = _farAvgCanvas.c = document.createElement('canvas');
+        c.width = 8; c.height = 8;
+      }
+      const ctx = c && c.getContext ? c.getContext('2d') : null;
+      if (ctx && (img.width || 0) > 0) {
+        ctx.clearRect(0, 0, 8, 8);
+        ctx.drawImage(img, 0, 0, 8, 8);
+        const px = ctx.getImageData(0, 0, 8, 8).data;
+        let r = 0, g = 0, b = 0;
+        for (let i = 0; i < 256; i += 4) { r += px[i]; g += px[i + 1]; b += px[i + 2]; }
+        ud._farAvg = new THREE.Color(r / (64 * 255), g / (64 * 255), b / (64 * 255));
+      }
+    } catch {
+      ud._farAvg = null;
+    }
+    return ud._farAvg;
   }
 
   // C14: Shared invisible shadow-caster material (writes depth in CSM shadow pass, 0 writes in main color/depth pass)
@@ -2052,7 +2107,7 @@ import { clamp, lerp } from '../shared/math.js';
     driverSilhouette.add(driverHead);
 
     // E11: Merge driver torso + both arms (3 -> 1)
-    const armLen = Math.max(0.22, Math.hypot(steerWheelZ - driverSeatZ, (steerWheelY - (driverSeatBaseY + 0.32))));
+    const armLen = Math.max(0.22, hypot2(steerWheelZ - driverSeatZ, (steerWheelY - (driverSeatBaseY + 0.32))));
     const armMidZ = (driverSeatZ + steerWheelZ) * 0.5;
     const armMidY = (driverSeatBaseY + 0.32 + steerWheelY) * 0.5;
     const armPitch = Math.atan2(steerWheelY - (driverSeatBaseY + 0.32), driverSeatZ - steerWheelZ);
@@ -2936,6 +2991,8 @@ import { clamp, lerp } from '../shared/math.js';
     policeBarGroup.visible = false;
     chassisGroup.add(policeBarGroup);
 
+    let _farReady = false; // set once the LOD system below exists
+    let _farDirty = true;
     let policeMode = false;
     let policeFlashT = 0;
     let thermalVision = false;
@@ -2952,34 +3009,17 @@ import { clamp, lerp } from '../shared/math.js';
     };
     let tuningStanceY = 0;
 
-    // Single reused engine-bay fire glow PointLight (zero per-frame allocation)
-    const fireGlowLight = typeof THREE.PointLight === 'function'
-      ? new THREE.PointLight(0xff6b1a, 0, 12)
-      : null;
-    if (fireGlowLight) {
-      fireGlowLight.name = 'engine_fire_glow_light';
-      fireGlowLight.position.set(0, yBelt + 0.18, -hl * 0.55);
-      fireGlowLight.visible = false;
-      chassisGroup.add(fireGlowLight);
-    }
-
-    function setFireGlow(intensity, timeSec) {
-      if (!fireGlowLight) return;
-      const fi = clamp(intensity || 0, 0, 1);
-      if (fi <= 0.01) {
-        fireGlowLight.intensity = 0;
-        fireGlowLight.visible = false;
-        return;
-      }
-      const t = timeSec || 0;
-      const flicker = 0.78 + Math.sin(t * 27.0) * 0.15 + Math.cos(t * 43.0) * 0.07;
-      fireGlowLight.visible = true;
-      fireGlowLight.intensity = fi * 4.2 * flicker;
-    }
+    // No per-car fire light: switching a light on or off changes the scene's light count, which makes
+    // three.js recompile every lit material (a long freeze right at the crash). The shared fire light
+    // of the smoke system already lights burning cars.
+    // kept as an API for vehicle_physics; the visible fire comes from the smoke system
+    /** @param {number} [_intensity] @param {number} [_time] */
+    function setFireGlow(_intensity, _time) {}
     let isSplitHalf = false;
     let splitRearDebris = null;
 
     function applyCurrentPaint() {
+      if (_farReady) _farInvalidate();
       if (thermalVision) {
         if (bodyMat.color && bodyMat.color.setHex) bodyMat.color.setHex(0x16246a);
         if (bodyMat.emissive && bodyMat.emissive.setHex) bodyMat.emissive.setHex(0x0b1648);
@@ -3047,9 +3087,19 @@ import { clamp, lerp } from '../shared/math.js';
       return customBodyColor;
     }
 
-    function setPoliceMode(enabled) {
+    // quiet: a patrol car on its rounds, in police colours with the lightbar dark
+    let policeQuiet = false;
+    function setPoliceMode(enabled, quiet) {
+      const nextQuiet = Boolean(enabled) && Boolean(quiet);
+      if (policeMode === Boolean(enabled) && policeQuiet === nextQuiet) return;
       policeMode = Boolean(enabled);
+      policeQuiet = nextQuiet;
       policeBarGroup.visible = policeMode;
+      if (policeQuiet) {
+        pBarRedMat.emissiveIntensity = 0.12;
+        pBarBlueMat.emissiveIntensity = 0.12;
+        pBarWhiteMat.emissiveIntensity = 0.12;
+      }
       applyCurrentPaint();
     }
 
@@ -3816,7 +3866,7 @@ import { clamp, lerp } from '../shared/math.js';
       }
 
       // Police roof lightbar strobe animation
-      if (policeMode && policeBarGroup.visible) {
+      if (policeMode && !policeQuiet && policeBarGroup.visible) {
         policeFlashT += Math.min(0.05, dt || 0.016);
         const phase = (policeFlashT * 3.8) % 1.0;
         const redOn = (phase < 0.22) || (phase >= 0.30 && phase < 0.46);
@@ -4271,11 +4321,7 @@ import { clamp, lerp } from '../shared/math.js';
     chassisGroup.add(shadowProxy);
 
     let _lodLevel = 'high';
-    function setLodLevel(level) {
-      const next = (level === 'mid' || level === 1) ? 'mid' : 'high';
-      if (next === _lodLevel) return;
-      _lodLevel = next;
-      const showDetail = (_lodLevel === 'high');
+    function _applyDetail(showDetail) {
       if (interiorGroup) interiorGroup.visible = showDetail;
       if (engineGroup) engineGroup.visible = showDetail && !engineEjectedVisual;
       if (headGroup) headGroup.visible = showDetail;
@@ -4296,6 +4342,188 @@ import { clamp, lerp } from '../shared/math.js';
         if (sv.caliper) sv.caliper.visible = showDetail;
       }
     }
+
+    // --- R7: far LOD (baked body + wheels, 2 draws) ---
+    let _farBody = null;
+    let _farWheels = null;
+    let _farActive = false;
+    const _farSaved = [];
+    function _farKeepChassisChild(o) {
+      return o === _farBody || o === policeBarGroup || o === shadowProxy || o.isLight || headlights.indexOf(o) >= 0 ||
+        Boolean(o.userData && o.userData.farLodKeep);
+    }
+    function _farSkipMesh(o) {
+      if (o === _farBody || o === _farWheels || o === shadowProxy) return true;
+      if (o.isInstancedMesh || o.isSkinnedMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return true;
+      if (o.userData && (o.userData.isShadowProxy || o.userData.isXRayWire)) return true;
+      if (headlights.indexOf(o) >= 0) return true;
+      let p = o.parent;
+      if (o.userData && o.userData.farLodKeep) return true;
+      while (p && p !== root) {
+        if (p === policeBarGroup || (p.userData && p.userData.farLodKeep)) return true;
+        p = p.parent;
+      }
+      const m = Array.isArray(o.material) ? o.material[0] : o.material;
+      if (!m || m.visible === false || m.wireframe) return true;
+      if (m.blending === THREE.AdditiveBlending) return true;
+      if (m.transparent && (m.opacity !== undefined ? m.opacity : 1) < 0.25) return true;
+      // bolts, badges, wipers: invisible at 45 m+, so they cost triangles for nothing
+      const g = o.geometry;
+      if (!g.boundingSphere) g.computeBoundingSphere();
+      if (g.boundingSphere && g.boundingSphere.radius * o.matrixWorld.getMaxScaleOnAxis() < 0.07) return true;
+      return false;
+    }
+    function _farBuildGeo(list, inv) {
+      let count = 0;
+      for (let i = 0; i < list.length; i++) {
+        const g = list[i].geometry;
+        count += g.index ? g.index.count : g.attributes.position.count;
+      }
+      if (count === 0) return null;
+      const pos = new Float32Array(count * 3);
+      const nor = new Float32Array(count * 3);
+      const col = new Float32Array(count * 3);
+      let w = 0;
+      for (let i = 0; i < list.length; i++) {
+        const o = list[i];
+        const g = o.geometry;
+        const pa = g.attributes.position;
+        const na = g.attributes.normal || null;
+        const idx = g.index ? g.index.array : null;
+        const n = idx ? idx.length : pa.count;
+        _farTmpM.multiplyMatrices(inv, o.matrixWorld);
+        _farTmpNM.getNormalMatrix(_farTmpM);
+        const m = Array.isArray(o.material) ? o.material[0] : o.material;
+        _farTmpC.setRGB(1, 1, 1);
+        if (m.color) _farTmpC.copy(m.color);
+        const texAvg = m.map ? farTextureAverage(m.map) : null;
+        if (texAvg) _farTmpC.multiply(texAvg);
+        if (m.emissive) {
+          const ei = Math.min(1, m.emissiveIntensity !== undefined ? m.emissiveIntensity : 1) * 0.5;
+          _farTmpC.r = Math.min(1, _farTmpC.r + m.emissive.r * ei);
+          _farTmpC.g = Math.min(1, _farTmpC.g + m.emissive.g * ei);
+          _farTmpC.b = Math.min(1, _farTmpC.b + m.emissive.b * ei);
+        }
+        for (let k = 0; k < n; k++) {
+          const vi = idx ? idx[k] : k;
+          _farTmpV.fromBufferAttribute(pa, vi).applyMatrix4(_farTmpM);
+          pos[w] = _farTmpV.x; pos[w + 1] = _farTmpV.y; pos[w + 2] = _farTmpV.z;
+          if (na) {
+            _farTmpN.fromBufferAttribute(na, vi).applyMatrix3(_farTmpNM).normalize();
+          } else {
+            _farTmpN.set(0, 1, 0);
+          }
+          nor[w] = _farTmpN.x; nor[w + 1] = _farTmpN.y; nor[w + 2] = _farTmpN.z;
+          col[w] = _farTmpC.r; col[w + 1] = _farTmpC.g; col[w + 2] = _farTmpC.b;
+          w += 3;
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.computeBoundingSphere();
+      return geo;
+    }
+    function _farMakeMesh(geo, name) {
+      const mesh = new THREE.Mesh(geo, getFarProxyMaterial(rawMakePSX));
+      mesh.name = name;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.raycast = function () {};
+      mesh.userData.isFarLod = true;
+      mesh.userData.noShadow = true;
+      mesh.visible = false;
+      return mesh;
+    }
+    function _farDisposeMeshes() {
+      if (_farBody) { if (_farBody.parent) _farBody.parent.remove(_farBody); _farBody.geometry.dispose(); _farBody = null; }
+      if (_farWheels) { if (_farWheels.parent) _farWheels.parent.remove(_farWheels); _farWheels.geometry.dispose(); _farWheels = null; }
+    }
+    function _farBake() {
+      _farDisposeMeshes();
+      root.updateMatrixWorld(true);
+      const bodyList = [];
+      const wheelList = [];
+      root.traverseVisible(function (o) {
+        if (!(/** @type {any} */ (o)).isMesh || _farSkipMesh(o)) return;
+        let p = o.parent;
+        let inChassis = false;
+        while (p && p !== root) { if (p === chassisGroup) { inChassis = true; break; } p = p.parent; }
+        (inChassis ? bodyList : wheelList).push(o);
+      });
+      const bodyGeo = _farBuildGeo(bodyList, _farTmpInv.copy(chassisGroup.matrixWorld).invert());
+      if (bodyGeo) { _farBody = _farMakeMesh(bodyGeo, 'farLodBody'); chassisGroup.add(_farBody); }
+      const wheelGeo = _farBuildGeo(wheelList, _farTmpInv.copy(root.matrixWorld).invert());
+      if (wheelGeo) { _farWheels = _farMakeMesh(wheelGeo, 'farLodWheels'); root.add(_farWheels); }
+      _farDirty = false;
+      return Boolean(_farBody);
+    }
+    function _farHide() {
+      _farSaved.length = 0;
+      const rc = root.children;
+      for (let i = 0; i < rc.length; i++) {
+        const o = rc[i];
+        if (o === chassisGroup || o === _farWheels || (o.userData && o.userData.farLodKeep)) continue;
+        _farSaved.push(o, o.visible);
+        o.visible = false;
+      }
+      const cc = chassisGroup.children;
+      for (let i = 0; i < cc.length; i++) {
+        const o = cc[i];
+        if (_farKeepChassisChild(o)) continue;
+        _farSaved.push(o, o.visible);
+        o.visible = false;
+      }
+      if (_farBody) _farBody.visible = true;
+      if (_farWheels) _farWheels.visible = true;
+      _farActive = true;
+    }
+    function _farShow() {
+      for (let i = 0; i < _farSaved.length; i += 2) _farSaved[i].visible = _farSaved[i + 1];
+      _farSaved.length = 0;
+      if (_farBody) _farBody.visible = false;
+      if (_farWheels) _farWheels.visible = false;
+      _farActive = false;
+    }
+    // Returns true when the far proxy is ready to show (baked now or already fresh).
+    let _farInvalidAt = -1e9;
+    function _farPrepare() {
+      if (xrayEnabled || thermalVision || cockpitActive) return false;
+      if (!_farDirty && _farBody) return true;
+      // a car that is still taking hits stays at mid for a moment instead of rebaking every crunch
+      const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      if (now - _farInvalidAt < 800) return false;
+      if (!takeFarBakeSlot()) return false;
+      if (_lodLevel === 'high') _applyDetail(false);
+      return _farBake();
+    }
+    function setLodLevel(level) {
+      let next = (level === 'far' || level === 2) ? 'far' : ((level === 'mid' || level === 1) ? 'mid' : 'high');
+      if (next === 'far' && _lodLevel !== 'far' && !_farPrepare()) next = 'mid';
+      if (next === _lodLevel) return;
+      if (_farActive) _farShow();
+      _lodLevel = next;
+      _applyDetail(_lodLevel === 'high');
+      if (_lodLevel === 'far') _farHide();
+    }
+    function _farInvalidate() {
+      _farDirty = true;
+      _farInvalidAt = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      if (_lodLevel === 'far') setLodLevel('mid');
+    }
+    function _farWrap(fn) {
+      return function () {
+        _farInvalidate();
+        return fn.apply(this, arguments);
+      };
+    }
+    root.addEventListener('removed', function () {
+      if (_lodLevel === 'far') setLodLevel('mid');
+      _farDisposeMeshes();
+      _farDirty = true;
+    });
+    _farReady = true;
     if (options.lod === 'mid') setLodLevel('mid');
 
     let _castShadowState = false;
@@ -4321,18 +4549,18 @@ import { clamp, lerp } from '../shared/math.js';
       headlights: headlights,
       setHeadlights: setHeadlights,
       consumeVisualEvents: consumeVisualEvents,
-      setTireBlown: setTireBlown,
-      detachWheel: detachWheel,
+      setTireBlown: _farWrap(setTireBlown),
+      detachWheel: _farWrap(detachWheel),
       setExhaustDragging: setExhaustDragging,
-      applyZoneDeformation: applyZoneDeformation,
-      detachPanel: detachPanel,
-      setXRay: setXRay,
+      applyZoneDeformation: _farWrap(applyZoneDeformation),
+      detachPanel: _farWrap(detachPanel),
+      setXRay: _farWrap(setXRay),
       updateThermalTint: updateThermalTint,
       setPaintColor: setPaintColor,
       setBodyColor: setBodyColor,
-      setTuningVisuals: setTuningVisuals,
+      setTuningVisuals: _farWrap(setTuningVisuals),
       setFireGlow: setFireGlow,
-      fireGlowLight: fireGlowLight,
+      fireGlowLight: null,
       setPoliceMode: setPoliceMode,
       setThermalVision: setThermalVision,
       setChassisBend: setChassisBend,

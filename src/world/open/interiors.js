@@ -3,6 +3,7 @@ import { Bucket } from './bucket.js';
 import { doorAtlasUV } from './materials.js';
 import { makeRng } from './rng.js';
 import { segmentBlocked } from '../../game/on_foot.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Rooms behind the doors of the open city. Built on demand in a pocket far below the map;
 // deterministic from the door, with baked corner AO, 512x512 point-light shadows, discrete
@@ -656,7 +657,7 @@ export function updateKeeperHeadTracking(keeper, playerPos, dt = 0.016) {
   if (playerPos) {
     const dx = playerPos.x - keeper.x;
     const dz = playerPos.z - keeper.z;
-    const dist = Math.hypot(dx, dz);
+    const dist = hypot2(dx, dz);
     if (dist > 0.05 && dist < 5.5) {
       const worldAim = Math.atan2(-dx, -dz);
       const rel = _wrapAngleDiff(worldAim - baseYaw);
@@ -725,7 +726,7 @@ export function updateInteriorPatrons(interior, dt = 0.016, playerPos = null) {
         const target = pt.waypoints[wpIdx];
         const dx = target.x - pt.x;
         const dz = target.z - pt.z;
-        const dist = Math.hypot(dx, dz);
+        const dist = hypot2(dx, dz);
         if (dist < 0.18) {
           pt.wpIdx = (wpIdx + 1) % pt.waypoints.length;
           pt.pauseTimer = 2.0 + ((i * 1.37) % 2.4);
@@ -745,7 +746,7 @@ export function updateInteriorPatrons(interior, dt = 0.016, playerPos = null) {
     if (playerPos) {
       const pdx = playerPos.x - pt.x;
       const pdz = playerPos.z - pt.z;
-      const pdist = Math.hypot(pdx, pdz);
+      const pdist = hypot2(pdx, pdz);
       if (pdist > 0.05 && pdist < 3.6) {
         targetHead = Math.max(-1.05, Math.min(1.05, _wrapAngleDiff(Math.atan2(-pdx, -pdz) - baseYaw)));
       }
@@ -759,7 +760,7 @@ export function updateInteriorPatrons(interior, dt = 0.016, playerPos = null) {
     for (let j = i + 1; j < patrons.length; j++) {
       const a = patrons[i], b = patrons[j];
       const dx = b.x - a.x, dz = b.z - a.z;
-      const d = Math.hypot(dx, dz);
+      const d = hypot2(dx, dz);
       if (d > 1e-4 && d < minPair) {
         const overlap = (minPair - d) * 0.5;
         const nx = dx / d, nz = dz / d;
@@ -778,7 +779,7 @@ export function updateInteriorPatrons(interior, dt = 0.016, playerPos = null) {
     const pt = patrons[i];
     if (keeper && !pt.seated) {
       const dx = pt.x - keeper.x, dz = pt.z - keeper.z;
-      const d = Math.hypot(dx, dz);
+      const d = hypot2(dx, dz);
       if (d > 1e-4 && d < minPair) {
         const pushOut = minPair - d;
         pt.x += (dx / d) * pushOut;
@@ -787,7 +788,7 @@ export function updateInteriorPatrons(interior, dt = 0.016, playerPos = null) {
     }
     if (playerPos) {
       const dx = playerPos.x - pt.x, dz = playerPos.z - pt.z;
-      const d = Math.hypot(dx, dz);
+      const d = hypot2(dx, dz);
       const minPlayerDist = R + 0.32;
       if (d > 1e-4 && d < minPlayerDist) {
         const overlap = minPlayerDist - d;
@@ -1256,7 +1257,7 @@ export function buildInterior(door, mats, groundY, opts = {}) {
   const tint = (WALL_TINT[kind] || WALL_TINT.home).map((c) => c * 0.88);
   const tintAo = tint.map((c) => c * 0.72);
   const wall = (a, b2, n) => {
-    const len = Math.hypot(b2[0] - a[0], b2[1] - a[1]);
+    const len = hypot2(b2[0] - a[0], b2[1] - a[1]);
     const uMax = len / 2.4, vMid = 0.85 / 2.4, vTop = H / 2.4;
     const p0 = walls.v(a[0], 0, a[1], 0, 0, tintAo);
     const p1 = walls.v(b2[0], 0, b2[1], uMax, 0, tintAo);
@@ -2172,7 +2173,7 @@ export function doorNear(doors, x, z, yaw, reach = 1.85, cols = null, refY = 0) 
     const hw = (d.w || 1.2) * 0.5;
     const along = Math.max(-hw, Math.min(hw, (x - d.x) * tx + (z - d.z) * tz));
     const px = d.x + tx * along, pz = d.z + tz * along;
-    const dx = px - x, dz = pz - z, dist = Math.hypot(dx, dz);
+    const dx = px - x, dz = pz - z, dist = hypot2(dx, dz);
     if (dist > bd) continue;
     // in front of the door (outside), roughly facing it (relaxed when very close)
     if ((x - d.x) * d.nx + (z - d.z) * d.nz < -0.25) continue;

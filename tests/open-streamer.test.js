@@ -9,13 +9,15 @@ const mats = createOpenMaterials(null);
 const lodOf = (parent) => new Map(parent.children.map((g) => { const m = g.name.match(/chunk (-?\d+),(-?\d+) lod(\d)/); return [m[1] + ',' + m[2], +m[3]]; }));
 const validCollider = (c) => Number.isFinite(c.cy) && Number.isFinite(c.hy) && c.hy > 0 && typeof c.solid === 'boolean' && Number.isFinite(c.yaw);
 
+// colliders come from whole chunks within COLLIDER_RADIUS (480 m), so police sight lines stay solid;
+// a chunk ring that size reaches ~650 m at its corners, still nowhere near the whole map
 describe('chunk streamer', () => {
   it('fills colliders around the player before any mesh exists', () => {
     const parent = new THREE.Group();
     const s = createStreamer(region, parent, mats);
     s.update(0, 0, 0);
     expect(s.colliders.length).toBeGreaterThan(50);
-    for (const c of s.colliders) { expect(Math.hypot(c.cx, c.cz)).toBeLessThan(400); expect(validCollider(c)).toBe(true); }
+    for (const c of s.colliders) { expect(Math.hypot(c.cx, c.cz)).toBeLessThan(700); expect(validCollider(c)).toBe(true); }
     // buildings and parked cars stop cars; benches and bins only stop people
     expect(s.colliders.filter((c) => c.label === 'parked').every((c) => c.solid)).toBe(true);
     expect(s.colliders.filter((c) => c.label === 'bench').every((c) => !c.solid)).toBe(true);
@@ -52,7 +54,7 @@ describe('chunk streamer', () => {
     s.update(1500, 0, 0);
     expect(s.colliders).toBe(list);
     expect(list.length).toBeGreaterThan(0);
-    for (const c of list) { expect(Math.hypot(c.cx - 1500, c.cz)).toBeLessThan(400); expect(validCollider(c)).toBe(true); }
+    for (const c of list) { expect(Math.hypot(c.cx - 1500, c.cz)).toBeLessThan(700); expect(validCollider(c)).toBe(true); }
   });
   it('dispose empties the parent and the colliders', () => {
     const parent = new THREE.Group();
