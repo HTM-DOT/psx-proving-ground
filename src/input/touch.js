@@ -21,6 +21,7 @@ const ICONS = {
   brake: '<path d="M12 20l-7-9h4V4h6v7h4z"/>',
   hand: '<rect x="6" y="5" width="12" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="2.4"/><text x="12" y="16" font-size="9" text-anchor="middle" font-family="monospace" font-weight="bold">P</text>',
   jump: '<path d="M12 4l6 6h-4v6h-4v-6H6z"/><rect x="5" y="18" width="14" height="2.4"/>',
+  punch: '<rect x="6" y="8" width="11" height="9" rx="2"/><rect x="4" y="10" width="3" height="5" rx="1"/><path d="M8 8V6h2v2M11 8V5.5h2V8M14 8V6h2v2"/>',
   use: '<rect x="5" y="5" width="14" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><text x="12" y="16" font-size="10" text-anchor="middle" font-family="monospace" font-weight="bold">E</text>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="13" r="3.5"/>',
   reset: '<path d="M12 5a7 7 0 1 1-6.6 4.7" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M3 4l3 6 5-3z"/>',
@@ -49,6 +50,7 @@ export function createTouchControls(actions, win = window) {
       <button class="t-btn t-hand" aria-label="Handbrake">${svg('hand')}</button>
       <button class="t-btn t-jump" aria-label="Jump">${svg('jump')}</button>
       <button class="t-btn t-use" data-act="interact" aria-label="Interact">${svg('use')}</button>
+      <button class="t-btn t-punch" data-act="punch" aria-label="Punch">${svg('punch')}</button>
       <div class="t-top">
         <button class="t-btn t-small" data-act="cycleCamera" aria-label="Camera">${svg('camera')}</button>
         <button class="t-btn t-small" data-act="toggleXRay" aria-label="X-ray">${svg('xray')}</button>

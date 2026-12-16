@@ -2,6 +2,7 @@ import { buildChunk, disposeChunk, beginChunkFade, setChunkFade, finishChunkFade
 import { streetscape, PROP_SIZE } from './streetscape.js';
 import { ROAD_LIFT } from './bucket.js';
 import { isEnterableBuilding, buildPerimeterWallOBBs } from './lots.js';
+import { hypot2 } from '../../shared/math.js';
 
 // Streams open-world chunks around the player across 3 LOD rings (LOD0 / LOD1 / LOD2)
 // with asymmetric 16 m hysteresis, frustum-prioritized strict <= 3.0 ms frame budgeting,
@@ -313,7 +314,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
   }
 
   function collidersNear(x, z) {
-    if (lastFill && Math.hypot(x - lastFill.x, z - lastFill.z) < COLLIDER_RADIUS - 36) return colliders;
+    if (lastFill && hypot2(x - lastFill.x, z - lastFill.z) < COLLIDER_RADIUS - 36) return colliders;
     const fdx = x - lastFarX, fdz = z - lastFarZ;
     if (fdx * fdx + fdz * fdz <= FAR_REBUILD_DIST_SQ) return farColliders;
     lastFarX = x;
@@ -546,7 +547,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
 
     let laX = velX * LOOKAHEAD_SEC;
     let laZ = velZ * LOOKAHEAD_SEC;
-    const laLen = Math.hypot(laX, laZ);
+    const laLen = hypot2(laX, laZ);
     if (laLen > LOOKAHEAD_MAX_M) {
       const sc = LOOKAHEAD_MAX_M / laLen;
       laX *= sc; laZ *= sc;
@@ -577,7 +578,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
       }
     }
 
-    if (!lastFill || Math.hypot(x - lastFill.x, z - lastFill.z) > COLLIDER_REFILL) refillColliders(x, z, false);
+    if (!lastFill || hypot2(x - lastFill.x, z - lastFill.z) > COLLIDER_REFILL) refillColliders(x, z, false);
     if (loaded.size > 0 && colliderQueue.length > 0) {
       drainColliderQueue(frameStart, Math.min(MAX_FRAME_BUDGET_MS, effSteadyBudgetMs));
     }
@@ -590,9 +591,9 @@ export function createStreamer(region, parent, mats, opts = {}) {
       if (cx < -HALF_CHUNKS || cz < -HALF_CHUNKS || cx >= HALF_CHUNKS || cz >= HALF_CHUNKS) continue;
       const chunkX = (cx + 0.5) * SIZE, chunkZ = (cz + 0.5) * SIZE;
       const dxF = chunkX - focusX, dzF = chunkZ - focusZ;
-      const dFocus = Math.hypot(dxF, dzF);
+      const dFocus = hypot2(dxF, dzF);
       const dxP = chunkX - x, dzP = chunkZ - z;
-      const dPlayer = Math.hypot(dxP, dzP);
+      const dPlayer = hypot2(dxP, dzP);
       const dEff = Math.min(dFocus, dPlayer);
       if (dEff > effLod2) continue;
       const dot = dPlayer > 1 ? (dxP * fx + dzP * fz) / dPlayer : 0;
@@ -610,7 +611,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
     dropKeys.length = 0;
     for (const [k, v] of loaded) {
       if (wanted.has(k)) continue;
-      if (Math.hypot((v.cx + 0.5) * SIZE - x, (v.cz + 0.5) * SIZE - z) < effLod2 + SIZE * 0.5) continue;
+      if (hypot2((v.cx + 0.5) * SIZE - x, (v.cz + 0.5) * SIZE - z) < effLod2 + SIZE * 0.5) continue;
       evictGroup(v.group);
       dropKeys.push(k);
     }
@@ -660,6 +661,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
         }
       }
       parent.add(group);
+      freezeStatic(group);
       loaded.set(w.key, { cx: w.cx, cz: w.cz, lod: w.lod, group, shadowCasters, lod1Receivers, casting: true, fadeStartMs });
       loadedVersion++;
       built++;
@@ -694,6 +696,19 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
   }
 
+  /**
+   * Chunks never move once built: compute their matrices once and stop three.js from recomposing
+   * thousands of static matrices every frame.
+   */
+  function freezeStatic(group) {
+    group.updateMatrixWorld(true);
+    group.traverse((o) => { o.matrixAutoUpdate = false; });
+    // Skip the per-frame walk over the chunk's children too; it still recomputes when an ancestor
+    // forces an update (force === true), so a moved parent would still be honoured.
+    const walk = group.updateMatrixWorld;
+    group.updateMatrixWorld = function (force) { if (force) walk.call(this, true); };
+  }
+
   /** A41: Preload inner 3x3 LOD0 ring cleanly around spawn point (instant opacity, full colliders). */
   function preloadAround(x, z, heading = 0) {
     refillColliders(x, z, true);
@@ -713,6 +728,7 @@ export function createStreamer(region, parent, mats, opts = {}) {
         const lod1Receivers = [];
         collectShadowLists(group, 0, shadowCasters, lod1Receivers);
         parent.add(group);
+        freezeStatic(group);
         loaded.set(k, { cx, cz, lod: 0, group, shadowCasters, lod1Receivers, casting: true, fadeStartMs: -1 });
         loadedVersion++;
       }
@@ -764,8 +780,55 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
   }
 
+  // R11: a far chunk whose nearest point is past the fog's far plane renders as flat fog color.
+  // Linear fog uses view depth (-mvPosition.z), so test the 8 box corners against the camera's
+  // forward axis; if even the nearest corner is beyond fogFar the chunk adds nothing but draws.
+  const _fogBox = { minY: 0, maxY: 0 };
+  function chunkYRange(v) {
+    if (v.yRange) return v.yRange;
+    let lo = Infinity, hi = -Infinity;
+    v.group.traverse((o) => {
+      const g = o.geometry;
+      if (!g || !o.isMesh) return;
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bb = g.boundingBox;
+      if (!bb || !Number.isFinite(bb.min.y)) return;
+      const oy = o.position ? o.position.y : 0;
+      if (bb.min.y + oy < lo) lo = bb.min.y + oy;
+      if (bb.max.y + oy > hi) hi = bb.max.y + oy;
+    });
+    if (!(lo <= hi)) { lo = 0; hi = 0; }
+    v.yRange = { minY: lo, maxY: hi };
+    return v.yRange;
+  }
+  function cullFogged(camPos, camFwd, fogFar) {
+    let hidden = 0;
+    const ok = Number.isFinite(fogFar) && fogFar > 0;
+    for (const v of loaded.values()) {
+      if (v.lod !== 2) continue;
+      let show = true;
+      if (ok && v.fadeStartMs < 0) {
+        const yr = chunkYRange(v) || _fogBox;
+        const x0 = v.cx * SIZE, z0 = v.cz * SIZE;
+        let minDepth = Infinity;
+        for (let c = 0; c < 8; c++) {
+          const px = (c & 1 ? x0 + SIZE : x0) - camPos.x;
+          const py = (c & 2 ? yr.maxY : yr.minY) - camPos.y;
+          const pz = (c & 4 ? z0 + SIZE : z0) - camPos.z;
+          const d = px * camFwd.x + py * camFwd.y + pz * camFwd.z;
+          if (d < minDepth) minDepth = d;
+        }
+        show = minDepth <= fogFar + 24; // slack for props that overhang the chunk edge
+      }
+      if (v.group.visible !== show) v.group.visible = show;
+      if (!show) hidden++;
+    }
+    return hidden;
+  }
+
   return {
     colliders,
+    cullFogged,
     collidersNear,
     collectColliders: collidersNear,
     preloadAround,

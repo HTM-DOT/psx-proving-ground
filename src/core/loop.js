@@ -131,11 +131,11 @@ export function createFixedTimestepLoop(config) {
     }
 
     accumulator += rawDt;
-    let steps = 0;
-    while (accumulator >= fixedDt && steps < maxSubsteps) {
-      if (stepFixed) stepFixed(fixedDt);
+    // the last substep of a frame is flagged so callers can run heavy world/AI updates once per frame
+    const due = Math.min(maxSubsteps, Math.floor(accumulator / fixedDt + 1e-9));
+    for (let steps = 0; steps < due; steps++) {
+      if (stepFixed) stepFixed(fixedDt, steps === due - 1, due);
       accumulator -= fixedDt;
-      steps++;
     }
     // Spiral-of-death guard: shed excess backlog if tab lagged behind maxSubsteps
     if (accumulator >= fixedDt) {
