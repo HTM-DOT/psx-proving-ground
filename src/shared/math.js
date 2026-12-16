@@ -64,3 +64,11 @@ export function sampleTrackGround(track, x, z) {
   }
   return 0;
 }
+
+/**
+ * Length of (x, z). Math.hypot allocates on every call in V8 (it gathers its arguments into an
+ * array), which made it the largest source of garbage in the per-frame AI and traffic loops.
+ */
+export function hypot2(x, z) {
+  return Math.sqrt(x * x + z * z);
+}

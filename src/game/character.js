@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Bucket } from '../world/open/bucket.js';
+import { hypot2 } from '../shared/math.js';
 
 // Articulated low-poly PSX person (~1.75 m tall) with true hierarchical FK (pelvis -> torso ->
 // head/hair/hat/shoulders -> upperArm -> lowerArm; pelvis -> thigh -> shin -> foot), varied
@@ -242,7 +243,7 @@ export function paintCharacterTexture(size = 256, variant = 0) {
   }
   const scx = half + (half >> 1), scy = half + (half * 3 >> 2), sr = half * 0.24;
   for (let y = half + (half >> 1); y < size; y++) for (let x = half; x < size; x++) {
-    const d = Math.hypot(x - scx, y - scy) / sr;
+    const d = hypot2(x - scx, y - scy) / sr;
     const v = d < 0.7 ? 24 : d < 1.0 ? 24 + (d - 0.7) * 220 : 110;
     put(x, y, v, v, v);
   }
@@ -270,6 +271,31 @@ export function getCharacterTexture(variant = 0) {
   t.wrapS = THREE.ClampToEdgeWrapping;
   t.wrapT = THREE.ClampToEdgeWrapping;
   cachedAtlases[vId] = t;
+  return t;
+}
+
+let cachedStack = null;
+/**
+ * R10: every variant atlas stacked top to bottom in one texture (variant 0 on top), so crowds can draw all
+ * variants of a body part in a single instanced draw. With flipY, variant v sits in uv rows [(N-1-v)/N, (N-v)/N].
+ */
+export function getCharacterAtlasStack() {
+  if (cachedStack || typeof document === 'undefined') return cachedStack;
+  const first = paintCharacterTexture(256, 0);
+  const c = document.createElement('canvas');
+  c.width = first.w; c.height = first.h * VARIANT_COUNT;
+  const ctx = c.getContext('2d');
+  for (let v = 0; v < VARIANT_COUNT; v++) {
+    const img = v === 0 ? first : paintCharacterTexture(256, v);
+    ctx.putImageData(new ImageData(img.data, img.w, img.h), 0, v * first.h);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = THREE.NearestFilter;
+  t.minFilter = THREE.NearestFilter;
+  t.generateMipmaps = false;
+  t.wrapS = THREE.ClampToEdgeWrapping;
+  t.wrapT = THREE.ClampToEdgeWrapping;
+  cachedStack = t;
   return t;
 }
 
@@ -744,6 +770,9 @@ export function poseParts(phase, amp, out, mod) {
   const alertness = (mod && mod.alertness) || 0;
   const talk = (mod && mod.talk) || 0;
   const talkPhase = (mod && mod.talkPhase) || 0;
+  const punch = (mod && mod.punch) || 0; // -0.25 pulled back .. 1 arm fully out
+  const punchSide = (mod && mod.punchSide) || -1; // -1 left arm, 1 right arm
+  const guard = (mod && mod.guard) || 0; // fists up
   const phone = (mod && mod.phone) || 0;
   const umbrella = (mod && mod.umbrella) || 0;
   const coffee = (mod && mod.coffee) || 0;
@@ -1051,6 +1080,26 @@ export function poseParts(phase, amp, out, mod) {
       extraHeadPitch += Math.sin(talkPhase * 2.1) * 0.09 * talk;
       effectiveHeadYaw += Math.sin(talkPhase * 1.15) * 0.10 * talk;
     }
+
+    if ((guard > 0.02 || punch !== 0) && stagger <= 0 && crawl <= 0.1 && sit < 0.3) {
+      // boxing stance: both fists up in front of the face, elbows in
+      const g = Math.max(guard, Math.abs(punch) > 0 ? 1 : 0);
+      shL = shL * (1 - g) + 1.05 * g;
+      shR = shR * (1 - g) + 0.95 * g;
+      elbL = elbL * (1 - g) + 1.95 * g;
+      elbR = elbR * (1 - g) + 2.05 * g;
+      rzL = rzL * (1 - g) + 0.22 * g;
+      rzR = rzR * (1 - g) - 0.22 * g;
+      lean += 0.08 * g;
+      if (punch !== 0) {
+        // the punching arm goes straight out at shoulder height, the body turns into it
+        const e = Math.max(0, punch), back = Math.max(0, -punch);
+        if (punchSide < 0) { shL += 0.5 * e - 0.3 * back; elbL = elbL * (1 - e) + 0.12 * e; rzL = rzL * (1 - e) + 0.05 * e; }
+        else { shR += 0.55 * e - 0.3 * back; elbR = elbR * (1 - e) + 0.12 * e; rzR = rzR * (1 - e) - 0.05 * e; }
+        torsoYaw += punchSide * (0.34 * e - 0.18 * back);
+        lean += 0.1 * e;
+      }
+    }
   }
 
   const hipY = 0.94 + bob;
@@ -1230,6 +1279,7 @@ export function createCharacterMesh(makeMat, look) {
     limp: 0, stagger: 0, startle: 0, crouch: 0, crawl: 0, tired: 0, alertness: 0,
     talk: 0, talkPhase: 0, phone: 0, umbrella: 0, flashlight: 0, coffee: 0, bag: 0,
     rain: 0, airborne: false, idleTime: undefined, counterIdle: false, look,
+    punch: 0, punchSide: -1, guard: 0,
   };
   return {
     root,
@@ -1260,6 +1310,9 @@ export function createCharacterMesh(makeMat, look) {
       poseMod.talk = (mod && mod.talk) || 0;
       poseMod.talkPhase = (mod && mod.talkPhase) || 0;
       poseMod.phone = (mod && mod.phone) || 0;
+      poseMod.punch = (mod && mod.punch) || 0;
+      poseMod.punchSide = (mod && mod.punchSide) || -1;
+      poseMod.guard = (mod && mod.guard) || 0;
       const rainVal = (mod && (mod.rain != null ? mod.rain : mod.rainPose)) || 0;
       poseMod.rain = rainVal;
       const showUmb = !poseMod.ragdoll && poseMod.sit < 0.5 && (((mod && mod.umbrella) || 0) > 0.1 || rainVal > 0.25);

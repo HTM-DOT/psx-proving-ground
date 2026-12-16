@@ -99,7 +99,8 @@ describe('Bloco 3: PSX textures & procedural materials', () => {
 describe('Bloco 4: Articulated PSX character rig & texture atlas', () => {
   it('has 12 articulated parts including elbows, knees, and contact shadow', () => {
     const names = PARTS.map((p) => p.name);
-    expect(names.length).toBe(12);
+    // the rig grew a hat and feet since; the 12 core parts must still be there
+    expect(names.length).toBeGreaterThanOrEqual(12);
     for (const req of ['torso', 'head', 'hair', 'armUpperL', 'armLowerL', 'armUpperR', 'armLowerR', 'thighL', 'shinL', 'thighR', 'shinR', 'shadow']) {
       expect(names).toContain(req);
     }
@@ -165,7 +166,10 @@ describe('Bloco 4: Pedestrian AI environmental reactions', () => {
 
     // Trigger horn right next to an active pedestrian
     const a = active.find((p) => p.mode === 'walk') || active[0];
-    ped.update(a.x, a.z, 1 / 30, 9 * 60 + 1, [], null, null, { horn: { x: a.x + 2, z: a.z + 2 } });
+    // a held horn: they react after a short human delay, not on the same frame
+    for (let i = 0; i < 20 && !(a.panic > 0); i++) {
+      ped.update(a.x, a.z, 1 / 30, 9 * 60 + 1 + i / 30, [], null, null, { horn: { x: a.x + 2, z: a.z + 2 } });
+    }
     expect(a.panic).toBeGreaterThan(0);
 
     // Rain speeds up walking target without crashing

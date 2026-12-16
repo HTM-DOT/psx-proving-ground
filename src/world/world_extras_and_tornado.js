@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { registry } from '../registry.js';
-import { clamp } from '../shared/math.js';
+import { clamp, hypot2 } from '../shared/math.js';
 
 /**
  * Items 13, 14, 15: Physical Volumetric PSX Tornado, Police Spike Strips & Destructible Scenery Props
@@ -450,7 +450,7 @@ import { clamp } from '../shared/math.js';
               if (hasCam) {
                 const dx = camX - (tornado.x + px);
                 const dz = camZ - (tornado.z + pz);
-                const len = Math.hypot(dx, dz) || 1;
+                const len = hypot2(dx, dz) || 1;
                 sn = dx / len;
                 cs = dz / len;
               }
@@ -470,7 +470,7 @@ import { clamp } from '../shared/math.js';
             if (!sim) continue;
             const dx = tornado.x - sim.pos.x;
             const dz = tornado.z - sim.pos.z;
-            const dist = Math.hypot(dx, dz) || 0.01;
+            const dist = hypot2(dx, dz) || 0.01;
             if (dist < tornado.radius) {
               const str = Math.pow(1.0 - dist / tornado.radius, 1.35);
               if (vi === 0 && !indoorMode) tornadoProximity = Math.max(tornadoProximity, str);
@@ -501,7 +501,7 @@ import { clamp } from '../shared/math.js';
           for (let vi = 0; vi < vehicles.length; vi++) {
             const sim = vehicles[vi];
             if (!sim || !sim.wheelWorldPos || typeof sim.punctureTire !== 'function') continue;
-            if (Math.hypot(sim.pos.x - st.cx, sim.pos.z - st.cz) > st.halfLen + 5.0) continue;
+            if (hypot2(sim.pos.x - st.cx, sim.pos.z - st.cz) > st.halfLen + 5.0) continue;
             for (let wi = 0; wi < 4; wi++) {
               if (sim.tireBlown[wi] || sim.wheelDetached[wi]) continue;
               const wp = sim.wheelWorldPos[wi];
@@ -528,7 +528,7 @@ import { clamp } from '../shared/math.js';
             const dx = p.x - sim.pos.x;
             const dz = p.z - sim.pos.z;
             if (dx * dx + dz * dz < hitR * hitR) {
-              const spd = Math.hypot(sim.vel.x, sim.vel.z);
+              const spd = hypot2(sim.vel.x, sim.vel.z);
               if (spd > 1.8) {
                 p.hit = true;
                 const boost = p.type === 'cone' ? 1.55 : (p.type === 'crate' ? 1.25 : 0.85);
