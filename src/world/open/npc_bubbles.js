@@ -33,6 +33,7 @@ export const BUBBLE_PRIORITY = {
   player_horn: 2,
   driver_blocked: 2,
   driver_rearend: 3,
+  driver_violence: 3,
   call: 2,
   panic: 3,
   near_miss: 3,
@@ -100,6 +101,7 @@ const LINES = {
     player_smoking: ['TÁ FUMANDO!', 'SEU CARRO TÁ FUMANDO!', 'OLHA A FUMAÇA!!'],
     driver_blocked: ['ANDA LOGO!!', 'SAI DA FRENTE!!', 'EI! LIBERA A VIA!'],
     driver_rearend: ['BATEU ATRÁS!!', 'OLHA O PARA-CHOQUE!', 'EI! OLHA ONDE VAI!'],
+    driver_violence: ['SAI DAQUI!!', 'QUE CONFUSÃO!', 'ACELERA, ACELERA!!'],
     encounter_busker: ['SOM AO VIVO NA PRAÇA!', 'MÚSICA DE RUA!', 'TOCA MAIS UMA!', 'CURTE ESSE RITMO!'],
     encounter_phone: ['TÔ CHEGANDO JÁ!', 'ALÔ? TÁ ME OUVINDO?', 'REUNIÃO EM 5 MIN!', 'JÁ TÔ NA ESQUINA!'],
     encounter_breakdown: ['CADÊ O GUINCHO?!', 'MEU CARRO QUEBROU!', 'ESPERANDO O SOCORRO!', 'QUE AZAR HOJE...'],
@@ -124,6 +126,7 @@ const LINES = {
     player_smoking: ["YOUR CAR'S SMOKING!", 'ENGINE IS SMOKING!', 'PULL OVER! SMOKE!'],
     driver_blocked: ['MOVE IT ALREADY!', 'GET OUT OF THE WAY!', 'HEY! GREEN LIGHT!'],
     driver_rearend: ['HEY! MY BUMPER!!', 'YOU HIT ME!!', 'WATCH WHERE YOU GO!'],
+    driver_violence: ['GET OUT OF HERE!!', 'THIS IS CRAZY!', 'FLOOR IT!!'],
     encounter_busker: ['LIVE MUSIC HERE!', 'STREET JAM SESSION!', 'PLAY ANOTHER ONE!', 'FEEL THE RHYTHM!'],
     encounter_phone: ['ALMOST THERE NOW!', 'HELLO? CAN YOU HEAR?', 'MEETING IN 5 MIN!', 'RIGHT ON THE CORNER!'],
     encounter_breakdown: ["WHERE'S THE TOW?!", 'CAR BROKE DOWN!', 'WAITING ON ROADSIDE!', 'WHAT LUCK TODAY...'],
@@ -240,7 +243,7 @@ function moodForCategory(category) {
   if (
     category === 'panic' || category === 'near_miss' || category === 'crash' || category === 'witness' ||
     category === 'flee' || category === 'player_horn' || category === 'player_smoking' ||
-    category === 'driver_blocked' || category === 'driver_rearend'
+    category === 'driver_blocked' || category === 'driver_rearend' || category === 'driver_violence'
   ) return 'panic';
   return 'chat';
 }

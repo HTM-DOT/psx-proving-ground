@@ -23,6 +23,7 @@ import {
   SHOP_CATALOG,
   generateNoticeContracts,
 } from './interiors.js';
+import { hypot2 } from '../../shared/math.js';
 
 const TIER1_MAX_DIST = 96;
 const TIER2_ENTER_DIST = 38;
@@ -764,11 +765,15 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
   if (host) host.add(root);
 
   // Pooled warm interior point lights (never kill the outdoor sun!)
+  // The pool lights stay visible all the time and are switched off with intensity 0: three.js
+  // recompiles every lit material whenever the number of visible lights changes, which was the
+  // biggest stutter while driving past shops.
   const lightPool = [];
   for (let i = 0; i < MAX_ACTIVE_LIGHTS; i++) {
     const pt = new THREE.PointLight(0xffd7a0, 0, 14, 1.8);
     pt.castShadow = false;
-    pt.visible = false;
+    pt.visible = true;
+    pt.position.set(0, -500, 0);
     root.add(pt);
     lightPool.push({ light: pt, ownerId: null });
   }
@@ -907,8 +912,8 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
 
   function releaseLight(entry) {
     if (!entry.lightSlot) return;
-    entry.lightSlot.light.visible = false;
     entry.lightSlot.light.intensity = 0;
+    entry.lightSlot.light.position.set(0, -500, 0);
     entry.lightSlot.ownerId = null;
     entry.lightSlot = null;
   }
@@ -922,8 +927,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
         slot.light.color.setHex(ROOM_LIGHT_COLORS[entry.roomType] || 0xffd7a0);
         slot.light.position.set(entry.cx, entry.floorY + Math.min(2.6, entry.h - 0.35), entry.cz);
         slot.light.intensity = entry.isOpen ? LIGHT_BASE_INTENSITY : LIGHT_BASE_INTENSITY * LIGHT_CLOSED_MULT;
-        slot.light.distance = Math.max(10, Math.hypot(entry.hx, entry.hz) * 2.2);
-        slot.light.visible = true;
+        slot.light.distance = Math.max(10, hypot2(entry.hx, entry.hz) * 2.2);
         entry.lightSlot = slot;
         return;
       }
@@ -1125,7 +1129,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     let bestD = maxDist;
     for (const e of entries.values()) {
       if (!e.hingedDoor) continue;
-      const d = Math.hypot(playerPos.x - e.door.x, playerPos.z - e.door.z);
+      const d = hypot2(playerPos.x - e.door.x, playerPos.z - e.door.z);
       if (d < bestD) {
         bestD = d;
         best = e;
@@ -1146,7 +1150,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     let bestD = maxDist;
     for (const e of entries.values()) {
       if (!e.door) continue;
-      const d = Math.hypot(playerPos.x - e.door.x, playerPos.z - e.door.z);
+      const d = hypot2(playerPos.x - e.door.x, playerPos.z - e.door.z);
       if (d < bestD) {
         bestD = d;
         best = e;
@@ -1187,11 +1191,11 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
         }
       }
       if (!isGarageRoom && !station) continue;
-      let d = Math.hypot(pos.x - e.cx, pos.z - e.cz);
+      let d = hypot2(pos.x - e.cx, pos.z - e.cz);
       let tx = e.cx;
       let tz = e.cz;
       if (e.door) {
-        const dDoor = Math.hypot(pos.x - e.door.x, pos.z - e.door.z);
+        const dDoor = hypot2(pos.x - e.door.x, pos.z - e.door.z);
         if (dDoor < d) {
           d = dDoor;
           tx = e.door.x;
@@ -1199,7 +1203,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
         }
       }
       if (station && typeof station.x === 'number' && typeof station.z === 'number') {
-        const dSt = Math.hypot(pos.x - station.x, pos.z - station.z);
+        const dSt = hypot2(pos.x - station.x, pos.z - station.z);
         if (dSt < d) {
           d = dSt;
           tx = station.x;
@@ -1242,7 +1246,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
 
     for (const entry of entries.values()) {
       if (entry.tier !== 3 || !entry.tier3Interior) continue;
-      const d = Math.hypot(entry.cx - ev.x, entry.cz - ev.z);
+      const d = hypot2(entry.cx - ev.x, entry.cz - ev.z);
       if (d > EXTERNAL_EVENT_RADIUS) continue;
 
       // Keepers & patrons briefly look toward the storefront window
@@ -1311,7 +1315,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
       let bestEntryDist = Infinity;
       for (const e of entries.values()) {
         if (e.tier !== 3 || !e.tier3Interior) continue;
-        const d = Math.hypot(playerPos.x - e.cx, playerPos.z - e.cz);
+        const d = hypot2(playerPos.x - e.cx, playerPos.z - e.cz);
         const limit = Math.max(e.hx, e.hz) + 2.5;
         if (d < limit && d < bestEntryDist) {
           bestEntryDist = d;
@@ -1329,7 +1333,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
       for (let i = 0; i < t3.interactables.length; i++) {
         const it = t3.interactables[i];
         if (!it || typeof it.x !== 'number' || typeof it.z !== 'number') continue;
-        const d = Math.hypot(playerPos.x - it.x, playerPos.z - it.z);
+        const d = hypot2(playerPos.x - it.x, playerPos.z - it.z);
         const reach = Math.min(bestD, it.interactRadius || maxDist);
         if (d < reach) {
           bestD = d;
@@ -1350,7 +1354,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
 
     if (t3.keeper && typeof t3.keeper.x === 'number' && typeof t3.keeper.z === 'number') {
       const k = t3.keeper;
-      const d = Math.hypot(playerPos.x - k.x, playerPos.z - k.z);
+      const d = hypot2(playerPos.x - k.x, playerPos.z - k.z);
       const reach = Math.min(bestD, k.interactRadius || 2.35);
       if (d < reach) {
         bestD = d;
@@ -1612,7 +1616,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     let swung = false;
     for (const entry of entries.values()) {
       if (entry.tier !== 3 || !entry.hingedDoor || !entry.isOpen) continue;
-      const d = Math.hypot(entry.door.x - doorX, entry.door.z - doorZ);
+      const d = hypot2(entry.door.x - doorX, entry.door.z - doorZ);
       if (d <= 2.6) {
         entry.pedDoorTimer = Math.max(entry.pedDoorTimer, 2.2);
         entry.doorCloseTimer = Math.max(entry.doorCloseTimer, DOOR_CLOSE_DELAY_S * 0.65);
@@ -1628,7 +1632,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     if (typeof x !== 'number' || typeof z !== 'number') return out;
     for (const entry of entries.values()) {
       if (!entry.door || !entry.isOpen) continue;
-      if (Math.hypot(entry.door.x - x, entry.door.z - z) <= maxDist) {
+      if (hypot2(entry.door.x - x, entry.door.z - z) <= maxDist) {
         out.push(entry.door);
       }
     }
@@ -1684,7 +1688,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
         if (!isEnterableBuilding(b)) continue;
         const dx = b.x - px;
         const dz = b.z - pz;
-        const dist = Math.hypot(dx, dz);
+        const dist = hypot2(dx, dz);
         if (dist > TIER1_MAX_DIST) continue;
         // Normalize plain building lot into a cached door-like descriptor if needed
         let door = item.building ? item : b._seamlessFallbackDoor;
@@ -1710,7 +1714,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
           _candPool[candIdx] = slot;
         }
         candIdx++;
-        const dDoorCand = Math.hypot((door.x != null ? door.x : b.x) - px, (door.z != null ? door.z : b.z) - pz);
+        const dDoorCand = hypot2((door.x != null ? door.x : b.x) - px, (door.z != null ? door.z : b.z) - pz);
         slot.door = door;
         slot.dist = Math.min(dist, dDoorCand);
         _candidates.push(slot);
@@ -1749,7 +1753,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
     _evictList.length = 0;
     for (const entry of entries.values()) {
       if (entry.lastSeenFrame !== frameCounter) {
-        const dist = Math.hypot(entry.cx - px, entry.cz - pz);
+        const dist = hypot2(entry.cx - px, entry.cz - pz);
         if (dist > TIER1_MAX_DIST + 8) {
           _evictList.push(entry);
         }
@@ -1819,7 +1823,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
           entry.pedDoorTimer = 0;
           entry.doorTargetAngle = 0;
         } else {
-          const dDoor = Math.hypot(px - entry.door.x, pz - entry.door.z);
+          const dDoor = hypot2(px - entry.door.x, pz - entry.door.z);
           if (dDoor < DOOR_AUTO_OPEN_DIST || entry.forcedOpen || entry.pedDoorTimer > 0) {
             // B02 (P1): Swing INWARD into -Z interior space (+DOOR_OPEN_ANGLE)
             entry.doorTargetAngle = +DOOR_OPEN_ANGLE;
@@ -1865,7 +1869,7 @@ export function createSeamlessInteriorManager({ scene, worldGroup, ground, strea
           updateKeeperHeadTracking(t3.keeper, lookTarget, safeDt);
           // E02: Shopkeeper greets player with 3D bubble upon entering (dist < 6.0 m, ~18 s cooldown)
           if (npcBubbles && openNow && entry.keeperGreetCooldown <= 0 && typeof npcBubbles.spawn === 'function') {
-            const dKeeper = Math.hypot(px - t3.keeper.x, pz - t3.keeper.z);
+            const dKeeper = hypot2(px - t3.keeper.x, pz - t3.keeper.z);
             if (dKeeper < KEEPER_GREET_DIST && (blend > 0.12 || dKeeper < 4.5)) {
               const pool = KEEPER_GREETINGS[langKey];
               const line = pool[(entry.seedId + (t3.keeper.visitCount || 0) + frameCounter) % pool.length];

@@ -742,9 +742,10 @@ body:not(.psx-hud-full).psx-sandbox-open .sb-drawer { top: 174px; max-height: ca
 body:not(.psx-hud-full) .sb-drawer { top: 42px; }
 
 /* ---- on-foot mobile touch layout (FOOT-04) ---- */
-#psx-touch .t-jump, #psx-touch .t-use { display: none; }
+#psx-touch .t-jump, #psx-touch .t-use, #psx-touch .t-punch { display: none; }
 body.on-foot #psx-touch .t-hand { display: none; }
 body.on-foot #psx-touch .t-jump { display: grid; right: 122px; bottom: 130px; width: 84px; height: 64px; border-radius: 2px; }
+body.on-foot #psx-touch .t-punch { display: grid; right: 214px; bottom: 130px; width: 64px; height: 64px; border-radius: 2px; }
 body.on-foot #psx-touch .t-use { display: grid; right: 18px; bottom: 166px; width: 92px; height: 52px; border-radius: 2px; }
 
 body.psx-hud-full .sb-drawer { top: 234px; max-height: calc(100vh - 246px); }
