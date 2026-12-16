@@ -780,8 +780,55 @@ export function createStreamer(region, parent, mats, opts = {}) {
     }
   }
 
+  // R11: a far chunk whose nearest point is past the fog's far plane renders as flat fog color.
+  // Linear fog uses view depth (-mvPosition.z), so test the 8 box corners against the camera's
+  // forward axis; if even the nearest corner is beyond fogFar the chunk adds nothing but draws.
+  const _fogBox = { minY: 0, maxY: 0 };
+  function chunkYRange(v) {
+    if (v.yRange) return v.yRange;
+    let lo = Infinity, hi = -Infinity;
+    v.group.traverse((o) => {
+      const g = o.geometry;
+      if (!g || !o.isMesh) return;
+      if (!g.boundingBox) g.computeBoundingBox();
+      const bb = g.boundingBox;
+      if (!bb || !Number.isFinite(bb.min.y)) return;
+      const oy = o.position ? o.position.y : 0;
+      if (bb.min.y + oy < lo) lo = bb.min.y + oy;
+      if (bb.max.y + oy > hi) hi = bb.max.y + oy;
+    });
+    if (!(lo <= hi)) { lo = 0; hi = 0; }
+    v.yRange = { minY: lo, maxY: hi };
+    return v.yRange;
+  }
+  function cullFogged(camPos, camFwd, fogFar) {
+    let hidden = 0;
+    const ok = Number.isFinite(fogFar) && fogFar > 0;
+    for (const v of loaded.values()) {
+      if (v.lod !== 2) continue;
+      let show = true;
+      if (ok && v.fadeStartMs < 0) {
+        const yr = chunkYRange(v) || _fogBox;
+        const x0 = v.cx * SIZE, z0 = v.cz * SIZE;
+        let minDepth = Infinity;
+        for (let c = 0; c < 8; c++) {
+          const px = (c & 1 ? x0 + SIZE : x0) - camPos.x;
+          const py = (c & 2 ? yr.maxY : yr.minY) - camPos.y;
+          const pz = (c & 4 ? z0 + SIZE : z0) - camPos.z;
+          const d = px * camFwd.x + py * camFwd.y + pz * camFwd.z;
+          if (d < minDepth) minDepth = d;
+        }
+        show = minDepth <= fogFar + 24; // slack for props that overhang the chunk edge
+      }
+      if (v.group.visible !== show) v.group.visible = show;
+      if (!show) hidden++;
+    }
+    return hidden;
+  }
+
   return {
     colliders,
+    cullFogged,
     collidersNear,
     collectColliders: collidersNear,
     preloadAround,

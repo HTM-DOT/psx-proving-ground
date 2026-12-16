@@ -220,6 +220,7 @@ import './game/survival_and_photomode.js';
       engineSeized: false, turboBoost: 0, nitroActive: false, glassStage: 0,
       rainIntensity: 0, zones: {}
     };
+    const _fogCullFwd = new THREE.Vector3();
     const _hudUiStateScratch = {
       carKey: 'sedan90', carName: '', mapId: 'proving', activeTrack: null, zoneName: '',
       targetMode: 'IDLE', aiCount: 0, camIndex: 0, xray: false, slowMo: false,
@@ -4926,6 +4927,11 @@ import './game/survival_and_photomode.js';
       for (let i = 0; i < aiSims.length; i++) {
         const v = aiSims[i] && aiSims[i].visuals;
         if (v && v.cullHiddenInternals) v.cullHiddenInternals(pipe.camera.position);
+      }
+      // R11: far chunks already fully inside the fog are not drawn
+      if (track && track.streamer && track.streamer.cullFogged && pipe.scene.fog && pipe.scene.fog.isFog) {
+        pipe.camera.getWorldDirection(_fogCullFwd);
+        track.streamer.cullFogged(pipe.camera.position, _fogCullFwd, pipe.scene.fog.far);
       }
       pipe.renderer.render(pipe.scene, pipe.camera);
       _lastFrameWorkMs = performance.now() - _frameStartMs;
