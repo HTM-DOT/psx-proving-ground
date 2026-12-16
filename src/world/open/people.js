@@ -611,79 +611,187 @@ export function residentsOf(door, seed) {
 const walkSecs = (p, q, speed) => (hypot2(q.x - p.x, q.z - p.z) * 1.35 + 6) / speed;
 const toGame = (sec) => (sec * CLOCK_RATE) / 60;
 
+/** Days 5 and 6 of every week are the weekend: no work or study, more time out. */
+export const isWeekend = (day) => (((day % 7) + 7) % 7) >= 5;
+
+// Shops that open early or stay open late set their staff's hours.
+const EARLY_SHIFT = { cafe: 1, diner: 1, grocery: 1 };
+const LATE_SHIFT = { bar: 1, video: 1 };
+
+const lives = new WeakMap();
+
+/**
+ * The fixed part of a resident's life, the same every day: where they work or study and on
+ * which shift, the bus stop they use, and their usual café, lunch place, bench and shop.
+ * Picked once from the resident's id, so a worker goes to the same door every morning.
+ */
+export function lifeOf(region, res) {
+  let byId = lives.get(region);
+  if (!byId) { byId = new Map(); lives.set(region, byId); }
+  const known = byId.get(res.id);
+  if (known && known.home === res.home.door) return known;
+  const C = city(region), H = res.home;
+  const rng = makeRng((region.seed ^ Math.imul(res.id + 11, 0x2f6b1d35) ^ 0x51f3a7) >>> 0);
+  const R = 300;
+  const life = { home: res.home.door, work: null, shift: 'day', away: false, busStop: null, study: null, favEat: null, favCafe: null, favBench: null, favErrand: null, favNight: null };
+  life.busStop = pick(C, 'busStop', H.x, H.z, 220, rng);
+  if (res.role === 'worker') {
+    life.work = pick(C, 'work', H.x, H.z, R, rng);
+    const shop = life.work && life.work.door && life.work.door.use === 'shop' ? life.work.door.shop.type : null;
+    life.shift = shop && LATE_SHIFT[shop] ? 'late' : (shop && EARLY_SHIFT[shop] ? 'early' : 'day');
+  } else if (res.role === 'commuter') {
+    // works outside the district: rides the bus from the stop nearest home
+    life.away = Boolean(life.busStop);
+    if (!life.away) life.work = pick(C, 'work', H.x, H.z, R, rng);
+  } else if (res.role === 'student') {
+    life.study = pick(C, 'study', H.x, H.z, R, rng) || pick(C, 'cafeTable', H.x, H.z, R, rng) || pick(C, 'work', H.x, H.z, R, rng);
+  }
+  life.favEat = pick(C, 'eat', H.x, H.z, 240, rng);
+  life.favCafe = pick(C, 'cafeTable', H.x, H.z, 240, rng);
+  life.favBench = pick(C, 'bench', H.x, H.z, 200, rng);
+  life.favErrand = pick(C, 'errand', H.x, H.z, 260, rng);
+  life.favNight = pick(C, 'night', H.x, H.z, 280, rng);
+  if (byId.size > 4096) byId.delete(byId.keys().next().value);
+  byId.set(res.id, life);
+  return life;
+}
+
 /**
  * One resident's day as a list of stays: [{place, until, stay}] where stay is 'inside' (behind a
- * door), 'sit' or 'stand'. The first stay is home until they head out, the last is home for the
- * night; between stays they walk, and `until` leaves time for the walk to the place.
+ * door, or gone off on the bus), 'sit' or 'stand'. The first stay is home until they head out,
+ * the last is home for the night; between stays they walk, and `until` leaves time for the walk.
+ *
+ * Who does what:
+ * - workers go to the same workplace every weekday, on the shift that place keeps (cafés and
+ *   diners open early, bars and the video store close late), with a lunch break near work;
+ * - commuters work outside the district: they walk to their bus stop, wait, ride off and come
+ *   back on the bus in the evening;
+ * - students study at the same place every weekday;
+ * - at weekends, and for shoppers, retirees and the rest, the day is outings, mostly to their
+ *   usual places, sometimes a bus ride out of the district;
+ * - runners run a loop of waypoints with short stretching stops, not sit-downs.
  */
 export function daySchedule(region, res, day) {
   const schedKey = res.pairGroupId != null ? res.pairGroupId : res.id;
   const C = city(region), rng = makeRng((region.seed ^ Math.imul(schedKey + 7, 0x51ed27) ^ Math.imul(day + 3, 0x6c8e9cf5)) >>> 0);
   const H = res.home, acts = [];
+  const life = lifeOf(region, res);
+  const weekend = isWeekend(day);
   let t = 0, here = H;
   const R = 300;
   const stayOf = (p) => (p.kind === 'door' ? 'inside' : p.spot === 'busStop' ? 'stand' : 'sit');
-  const go = (p, dwell, until) => {
+  const pairGroup = res.pairGroupId != null ? res.pairGroupId : null;
+  const go = (p, dwell, until, stay) => {
     if (!p || (p !== H && t > 21.5 * 60)) return;
+    if (p === here && acts.length && (!stay || stay === acts[acts.length - 1].stay)) {
+      // already there: stay longer instead of a walk of zero metres
+      t = Math.max(t + (dwell || 0), until || 0);
+      acts[acts.length - 1].until = t;
+      return;
+    }
     t += toGame(walkSecs(here, p, res.speed));
     t = Math.max(t + dwell, until || 0);
-    acts.push({ place: p, until: t, stay: stayOf(p), pairGroup: res.pairGroupId != null ? res.pairGroupId : null });
+    acts.push({ place: p, until: t, stay: stay || stayOf(p), pairGroup });
     here = p;
   };
   const near = (kind, r = R) => pick(C, kind, here.x, here.z, r, rng, here);
+  // their usual place most days, somewhere new now and then
+  const usual = (fav, kind, r = R, p = 0.65) => (fav && fav !== here && rng() < p ? fav : near(kind, r));
+  // walk to the stop, wait for the bus, be gone (not simulated) until the ride back drops them off
+  const busRide = (backAt) => {
+    const stop = life.busStop;
+    if (!stop || t > 20.5 * 60) return false;
+    go(stop, 2 + rng() * 6, 0, 'stand');
+    if (here !== stop) return false;
+    acts.push({ place: stop, until: (t = Math.max(t + 30, backAt)), stay: 'inside', bus: true, pairGroup });
+    return true;
+  };
   const outing = () => {
     const r = rng();
     if (res.role === 'shopper') {
-      if (r < 0.55) go(near('errand'), 12 + rng() * 22);
-      else if (r < 0.78) go(near('cafeTable'), 18 + rng() * 25);
-      else go(near('bench', 200), 12 + rng() * 25);
+      if (r < 0.55) go(usual(life.favErrand, 'errand', R, 0.5), 12 + rng() * 22);
+      else if (r < 0.78) go(usual(life.favCafe, 'cafeTable'), 18 + rng() * 25);
+      else go(usual(life.favBench, 'bench', 200), 12 + rng() * 25);
       return;
     }
-    if (res.role === 'runner') {
-      if (r < 0.6) go(near('bench', 280), 4 + rng() * 6);
-      else go(near('busStop', 300), 3 + rng() * 5);
-      return;
-    }
-    if (r < 0.3) go(near('errand'), 10 + rng() * 20);
-    else if (r < 0.5) go(near('bench', 200), 15 + rng() * 40);
-    else if (r < 0.65) go(near('cafeTable'), 20 + rng() * 30);
-    else if (r < 0.78) go(near('eat'), 25 + rng() * 30);
-    else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80);
-    else go(near('busStop', 260), 6 + rng() * 10);
+    if (r < 0.28) go(usual(life.favErrand, 'errand', R, 0.5), 10 + rng() * 20);
+    else if (r < 0.46) go(usual(life.favBench, 'bench', 200), 15 + rng() * 40);
+    else if (r < 0.62) go(usual(life.favCafe, 'cafeTable'), 20 + rng() * 30);
+    else if (r < 0.76) go(usual(life.favEat, 'eat'), 25 + rng() * 30);
+    else if (r < 0.9) go(near('homes', 260), 40 + rng() * 80); // visiting someone
+    else busRide(t + 90 + rng() * 150); // a trip out of the district
   };
-  const wakeHour = { worker: 6.6, commuter: 6.8, retiree: 8.4, elder: 8.4, idle: 8.6, student: 7.2, runner: 6.3, jogger: 6.3, shopper: 9.0, night_owl: 11.5 }[res.role] || 8.0;
-  const wake = wakeHour * 60 + rng() * 100;
-  acts.push({ place: H, until: (t = wake), stay: 'inside' });
-  if (res.role === 'worker' || res.role === 'commuter' || res.role === 'student') {
-    const studentKind = res.role === 'student' ? (rng() < 0.45 ? 'study' : rng() < 0.72 ? 'cafeTable' : 'bench') : 'work';
-    const work = res.role === 'student'
-      ? (pick(C, studentKind, H.x, H.z, R, rng) || pick(C, 'study', H.x, H.z, R, rng) || pick(C, 'cafeTable', H.x, H.z, R, rng) || pick(C, 'bench', H.x, H.z, R, rng) || pick(C, 'work', H.x, H.z, R, rng))
-      : pick(C, 'work', H.x, H.z, R, rng);
-    if (rng() < 0.3) go(near(rng() < 0.5 ? 'cafeTable' : 'eat'), 8 + rng() * 12);
-    if (work) {
-      go(work, 0, 12 * 60 + rng() * 50);
-      const lunch = rng();
-      if (lunch < 0.4) go(near('eat'), 30 + rng() * 15);
-      else if (lunch < 0.6) go(near('cafeTable'), 25 + rng() * 15);
-      else if (lunch < 0.8) go(near('bench', 200), 20 + rng() * 15);
-      go(work, 0, (res.role === 'student' ? 15.5 : 16.8) * 60 + rng() * 100);
+  const runLoop = () => {
+    // a run: three to five waypoints, a short stretch at each, then home
+    const n = 3 + Math.floor(rng() * 3);
+    const used = [here];
+    for (let i = 0; i < n; i++) {
+      // each stretch stop somewhere new and a fair way on, so the run goes somewhere instead of back and forth
+      let w = null;
+      for (let tries = 0; tries < 5 && !w; tries++) {
+        const c = near(rng() < 0.75 ? 'bench' : 'cafeTable', 260);
+        if (c && !used.includes(c) && Math.hypot(c.x - here.x, c.z - here.z) > 45) w = c;
+      }
+      if (!w) continue;
+      used.push(w);
+      go(w, 0.6 + rng() * 1.2, 0, 'stand');
     }
+    go(H, 20 + rng() * 40);
+  };
+  const lateShift = life.shift === 'late';
+  const wakeHour = lateShift ? 10.2 : (life.shift === 'early' ? 5.6 : ({ worker: 6.6, commuter: 6.8, retiree: 8.4, elder: 8.4, idle: 8.6, student: 7.2, runner: 6.3, jogger: 6.3, shopper: 9.0, night_owl: 11.5 }[res.role] || 8.0));
+  const wake = (weekend ? wakeHour + 1.2 : wakeHour) * 60 + rng() * 100;
+  acts.push({ place: H, until: (t = wake), stay: 'inside' });
+  const worksToday = !weekend && (res.role === 'worker' || res.role === 'commuter' || res.role === 'student');
+  if (worksToday && res.role === 'commuter' && life.away) {
+    if (rng() < 0.25) go(usual(life.favCafe, 'cafeTable', 200), 6 + rng() * 8);
+    busRide(17.4 * 60 + rng() * 80);
     const after = rng();
-    if (after < 0.45) go(near('errand'), 10 + rng() * 20);
-    else if (after < 0.7) go(near('bench', 200), 15 + rng() * 30);
-    else if (after < 0.85) go(near('busStop', 260), 6 + rng() * 8);
+    if (after < 0.4) go(usual(life.favErrand, 'errand', 260), 10 + rng() * 20);
+    else if (after < 0.55) go(usual(life.favEat, 'eat', 260), 25 + rng() * 20);
+  } else if (worksToday && (life.work || life.study)) {
+    const work = res.role === 'student' ? life.study : (life.work || pick(C, 'work', H.x, H.z, R, rng));
+    const start = lateShift ? 16.4 : (life.shift === 'early' ? 6.2 : (res.role === 'student' ? 8.0 : 8.4));
+    const lunchAt = lateShift ? 19.5 : (life.shift === 'early' ? 10.5 : 12.0);
+    const end = lateShift ? 23.3 : (life.shift === 'early' ? 14.4 : (res.role === 'student' ? 15.5 : 16.8));
+    if (lateShift) { outing(); if (rng() < 0.5) outing(); }
+    else if (rng() < 0.3) go(usual(life.favCafe, 'cafeTable', 200), 8 + rng() * 12);
+    go(work, 0, start * 60 + rng() * 30);
+    go(work, 0, lunchAt * 60 + rng() * 50);
+    if (!lateShift) {
+      const lunch = rng();
+      if (lunch < 0.45) go(near('eat', 200), 30 + rng() * 15);
+      else if (lunch < 0.65) go(near('cafeTable', 200), 25 + rng() * 15);
+      else if (lunch < 0.8) go(near('bench', 200), 20 + rng() * 15);
+    }
+    go(work, 0, end * 60 + rng() * 60);
+    if (lateShift) { go(H, 0); acts[acts.length - 1].until = Math.max(DAY + 1, acts[acts.length - 2].until + 1); return acts; }
+    const after = rng();
+    if (after < 0.45) go(usual(life.favErrand, 'errand', R), 10 + rng() * 20);
+    else if (after < 0.7) go(usual(life.favBench, 'bench', 200), 15 + rng() * 30);
+  } else if (res.role === 'runner') {
+    runLoop();
+    const n = 1 + Math.floor(rng() * 2);
+    for (let k = 0; k < n; k++) outing();
+    if (rng() < 0.45) { go(H, 60, 16.5 * 60 + rng() * 60); runLoop(); }
   } else {
-    const n = res.role === 'retiree' ? 2 + Math.floor(rng() * 2) : (res.role === 'runner' ? 4 + Math.floor(rng() * 3) : 3 + Math.floor(rng() * 3));
+    const n = res.role === 'retiree' ? 2 + Math.floor(rng() * 2) : 3 + Math.floor(rng() * 3) + (weekend ? 1 : 0);
     for (let k = 0; k < n; k++) {
       outing();
       if (res.role === 'retiree' && k === 0 && t < 12 * 60) { go(H, 40, 12.2 * 60 + rng() * 60); }
     }
   }
   go(H, 0, Math.max(t, (res.role === 'retiree' ? 16.5 : 17.5) * 60 + rng() * 120));
-  const nightProb = res.role === 'night_owl' ? 0.88 : (res.role === 'retiree' ? 0.15 : 0.35);
-  if (rng() < nightProb && t < (res.role === 'night_owl' ? 23 * 60 : 21 * 60)) {
-    go(near('night'), 60 + rng() * 80, (res.role === 'night_owl' ? 20.5 : 19.2) * 60 + rng() * 90);
-    if (rng() < 0.4) go(near('bench', 200), 10 + rng() * 15);
+  const nightProb = res.role === 'night_owl' ? 0.88 : (res.role === 'retiree' ? 0.15 : (weekend ? 0.55 : 0.35));
+  if (rng() < nightProb && t < (res.role === 'night_owl' ? 21.4 * 60 : 21 * 60)) {
+    // a night out: night owls stay at the bar until close to midnight, others leave earlier
+    const lastCall = res.role === 'night_owl' ? Math.min(23.4, 21.9 + rng() * 1.6) : Math.min(23.0, (weekend ? 21.0 : 20.0) + rng() * 1.6);
+    const venue = usual(life.favNight, 'night', R, 0.6);
+    // some stand out by the door first (a smoke, waiting for friends), and some come out for a last chat
+    if (rng() < 0.4) go(venue, 8 + rng() * 14, 0, 'stand');
+    go(venue, 50 + rng() * 40, lastCall * 60, 'inside');
+    if (rng() < 0.35) go(venue, 6 + rng() * 12, 0, 'stand');
+    if (rng() < 0.3 && t < 21.5 * 60) go(near('bench', 200), 10 + rng() * 15);
     go(H, 0);
   }
   acts[acts.length - 1].until = Math.max(DAY + 1, acts.length > 1 ? acts[acts.length - 2].until + 1 : 0);

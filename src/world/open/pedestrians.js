@@ -457,6 +457,14 @@ export function createPedestrians(region, scene, opts = {}) {
   let extSignalTime = null;
   let lastRain = false;
   let lastFocusX = 0;
+  let lastCamFx = 0, lastCamFz = 0;
+  /** Someone the player is close to and looking at: a bus rider keeps waiting instead of vanishing. */
+  function watchedByPlayer(a, range = 45) {
+    const dx = a.x - lastFocusX, dz = a.z - lastFocusZ, d = hypot2(dx, dz);
+    if (d > range) return false;
+    if (d < 12) return true;
+    return (dx * lastCamFx + dz * lastCamFz) / d > -0.2;
+  }
   let lastFocusZ = 0;
   let lastCars = null;
   let currentTimePeriod = 'midday';
@@ -561,7 +569,27 @@ export function createPedestrians(region, scene, opts = {}) {
     if (!s || s.day !== day) { s = { day, acts: daySchedule(region, res, day), routes: [] }; schedules.set(res.id, s); }
     return s;
   }
+  // Who already went in (or rode off) ahead of their timetable, say after running from a scare:
+  // without this the next evaluate would put them back on the pavement where the clock says they
+  // should be, and they would come out of the door and walk the last stretch again.
+  const wentInside = new Map();
+  let wentInsideDay = -1;
+  function markInside(a) {
+    if (wentInsideDay !== lastEvalDay) { wentInside.clear(); wentInsideDay = lastEvalDay; }
+    wentInside.set(a.res.id, a.k);
+  }
+  function alreadyInside(id, day, k) {
+    if (wentInsideDay !== day) return false;
+    const kk = wentInside.get(id);
+    return kk !== undefined && k <= kk;
+  }
+
   function route(res, s, k) {
+    if (s.routes[k] === undefined && k > 0 && (s.acts[k].bus || s.acts[k].place === s.acts[k - 1].place)) {
+      // riding the bus, or going in through the door they stood at: no walk, they move on from where they stand
+      const pl = s.acts[k].place;
+      s.routes[k] = { pts: [{ x: pl.x, z: pl.z, cross: false, nodeId: -1 }], cum: [0], len: 0 };
+    }
     if (s.routes[k] === undefined) s.routes[k] = k > 0 ? walkRoute(region, s.acts[k - 1].place, s.acts[k].place, res.off) : null;
     return s.routes[k];
   }
@@ -831,6 +859,7 @@ export function createPedestrians(region, scene, opts = {}) {
       crawlGoalX: 0, crawlGoalZ: 0, crawlGoalT: 0, hasCrawlGoal: false,
       emsDispatched: false,
       sitting: false,
+      busWait: false,
       ragdollActive: false,
       rainShelterTried: false,
       panicHopEmitted: false,
@@ -863,6 +892,7 @@ export function createPedestrians(region, scene, opts = {}) {
 
   /** Every so often: who should be out near the player now, and who is gone. */
   function evaluate(px, pz, minute, camFx, camFz) {
+    lastCamFx = camFx || 0; lastCamFz = camFz || 0;
     if (!candAt || hypot2(px - candAt.x, pz - candAt.z) > 60) {
       candidates = residentsNear(region, px, pz, HOME_RADIUS, homes).sort((p, q) => hypot2(p.home.x - px, p.home.z - pz) - hypot2(q.home.x - px, q.home.z - pz));
       candAt = { x: px, z: pz };
@@ -899,6 +929,7 @@ export function createPedestrians(region, scene, opts = {}) {
       const s = schedule(res, day);
       const st = stateAt(s.acts, m);
       if (st.k === 0 || st.walked === Infinity) continue;
+      if (alreadyInside(res.id, day, st.k)) continue;
       const from = s.acts[st.k - 1].place, to = s.acts[st.k].place;
       if (distToSeg(px, pz, from.x, from.z, to.x, to.z) > LIVE + 60) continue;
       if (s.routes[st.k] === undefined) budget -= 2;
@@ -2821,7 +2852,16 @@ export function createPedestrians(region, scene, opts = {}) {
           }
         }
       }
+      if (a.busWait && !watchedByPlayer(a, 55)) {
+        // gone on the bus once the player is not watching
+        a.busWait = false;
+        markInside(a);
+        releaseSeat(a);
+        a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC;
+        return;
+      }
       if (m >= act.until || a.restLeft || (rain && act.stay === 'sit')) {
+        a.busWait = false;
         releaseSeat(a);
         a.encounterRole = null;
         a.phoneT = 0;
@@ -2892,7 +2932,15 @@ export function createPedestrians(region, scene, opts = {}) {
     }
     const activeR = a.route;
     if (activeR.pts.length < 2 || activeR.len <= 0.01) {
-      if (act.stay === 'inside') { a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return; }
+      if (act.stay === 'inside' && act.bus && watchedByPlayer(a)) {
+        // the bus has not come yet as far as the player can tell: keep waiting at the stop
+        a.mode = 'rest';
+        a.seat = claimSeat(a.res, act.place);
+        a.seatKey = a.seat.key;
+        a.busWait = true;
+        return;
+      }
+      if (act.stay === 'inside') { markInside(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return; }
       a.mode = 'rest';
       a.seat = claimSeat(a.res, act.place);
       a.seatKey = a.seat.key;
@@ -3140,7 +3188,7 @@ export function createPedestrians(region, scene, opts = {}) {
         if (act.place && act.place.door && act.place.door.use === 'shop' && (a.res.id % 3 === 0)) {
           emitBark(a, 'shop_enter');
         }
-        breakSocial(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return;
+        breakSocial(a); markInside(a); a.fadeDir = -1; a.fadeDur = DOOR_FADE_SEC; return;
       }
       breakSocial(a);
       a.mode = 'rest';
@@ -4355,7 +4403,15 @@ export function createPedestrians(region, scene, opts = {}) {
       const out = [];
       for (const a of live.values()) {
         if (a.gone) continue;
-        out.push({ id: a.res && a.res.id, x: a.x, z: a.z, isDriver: !!a.isDriver, waiting: (a.wait || 0) > 0.1, fleeing: (a.fleeT || 0) > 0, confront: (a.confrontT || 0) > 0, officer: !!a.officer });
+        const act = a.s && a.s.acts ? a.s.acts[a.k] : null;
+        const pl = act ? act.place : null;
+        out.push({
+          id: a.res && a.res.id, x: a.x, z: a.z, isDriver: !!a.isDriver, waiting: (a.wait || 0) > 0.1, fleeing: (a.fleeT || 0) > 0, confront: (a.confrontT || 0) > 0, officer: !!a.officer,
+          // debug view of the routine: what they are doing and where they are headed
+          mode: a.mode, role: a.res && a.res.role, k: a.k, speed: a.speed, dist: a.dist, routeLen: a.route ? a.route.len : 0,
+          stay: act ? act.stay : '', place: pl ? (pl.kind === 'door' ? 'door:' + ((pl.door && (pl.door.use === 'shop' ? (pl.door.shop && pl.door.shop.type) : pl.door.use)) || '?') : (pl.spot || pl.kind)) : '',
+          until: act ? act.until : 0, chat: !!a.chatPartner, encounter: a.encounterRole || '', shopVisit: !!a.shopVisit, panic: a.panic || 0, witness: a.witnessState || '', state: a.state,
+        });
       }
       return out;
     },
