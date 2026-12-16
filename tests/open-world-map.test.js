@@ -24,7 +24,7 @@ describe('open-world map', () => {
     const before = track.spawns.aiSpawns;
     track.update(800, 300, 0, 0.016);
     expect(track.spawns.aiSpawns).toBe(before);
-    expect(track.spawns.aiSpawns.length).toBe(4);
+    expect(track.spawns.aiSpawns.length).toBe(8); // two per quadrant, for more pursuit units
     for (const s of track.spawns.aiSpawns) {
       const d = Math.hypot(s.x - 800, s.z - 300);
       expect(d).toBeGreaterThanOrEqual(150);
@@ -34,7 +34,9 @@ describe('open-world map', () => {
     let len = 0;
     for (let i = 1; i < track.targetPath.length; i++) len += Math.hypot(track.targetPath[i].x - track.targetPath[i - 1].x, track.targetPath[i].z - track.targetPath[i - 1].z);
     expect(len).toBeGreaterThan(1500);
-    expect(Math.hypot(track.targetPath[0].x - 800, track.targetPath[0].z - 300)).toBeLessThan(300);
+    // the target route is laid once from the start, not rebuilt every time the player moves
+    const p0 = track.spawns.player;
+    expect(Math.hypot(track.targetPath[0].x - p0.x, track.targetPath[0].z - p0.z)).toBeLessThan(300);
   });
   it('respawns from the sea onto a paved road on land', () => {
     const r = track.respawnPoint(4300, 0);

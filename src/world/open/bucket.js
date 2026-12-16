@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { hypot2 } from '../../shared/math.js';
 
 /** A26 / P47: Authoritative road & streetscape layer lift hierarchy (mirrored identically from ground.js; CROSSWALK 0.088 < SIDEWALK 0.200). */
 export const ROAD_LAYER_LIFT = Object.freeze({
@@ -264,7 +265,7 @@ export class Bucket {
       const n2 = ((k + 1) & 3) << 1;
       const ax = _cornersXZ[k2], az = _cornersXZ[k2 + 1];
       const bx = _cornersXZ[n2], bz = _cornersXZ[n2 + 1];
-      const len = Math.hypot(bx - ax, bz - az);
+      const len = hypot2(bx - ax, bz - az);
       const ur = uvScale ? len / uvScale : 1;
       const a = this.v(ax, y0, az, 0, 0, col);
       const b = this.v(bx, y0, bz, ur, 0, col);
